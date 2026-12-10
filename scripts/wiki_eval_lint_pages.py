@@ -143,7 +143,7 @@ run_case(
     # citation-tag: Tier-1 fails the explicit source tags that the evidence
     # sampler's parser (_evidence_fidelity.extract_evidence_source_slugs)
     # rejects. Without the check both seeded tags below pass lint and only
-    # build_evidence_sample.py stops on them, late in a run.
+    # wiki_evidence.py stops on them, late in a run.
     "citation-tag-singular-multi-link-fires",
     lambda r: edit(r, "wiki/concepts/alpha.md",
                    "Alpha body text for the lint eval fixture.",

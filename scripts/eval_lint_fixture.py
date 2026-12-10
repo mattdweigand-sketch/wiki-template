@@ -28,6 +28,7 @@ from typing import Callable, Optional
 
 import lint as lint_module
 from _wiki_parse import META_PAGES, frontmatter_block, get_entity_pages
+from wiki_lint_contract import FOLDER_TYPE
 from wiki_lint_frontmatter import source_items, source_repo_references
 from wiki_provenance import build_backfill_manifest
 
@@ -48,6 +49,8 @@ def _template_root() -> Path:
         shutil.copytree(FIXTURE / "wiki", tmpl / "wiki")
         shutil.copytree(FIXTURE / "scripts", tmpl / "scripts")
         shutil.copy2(REPO_ROOT / "scripts/capture-policy.json", tmpl / "scripts/capture-policy.json")
+        for folder in FOLDER_TYPE:
+            (tmpl / "wiki" / folder).mkdir(parents=True, exist_ok=True)
         (tmpl / "raw" / "notes").mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q"], cwd=tmpl, check=True)
         subprocess.run(["git", "add", "."], cwd=tmpl, check=True)

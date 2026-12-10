@@ -486,6 +486,74 @@ with tempfile.TemporaryDirectory(prefix="wiki-provenance-missing-baseline-blob-"
     )
 
 
+with tempfile.TemporaryDirectory(prefix="wiki-provenance-shallow-source-") as source_directory:
+    source = Path(source_directory)
+    _initialize_repository(source)
+    _install_artifact(source)
+    trusted_base = _commit_all(source, "accepted fixture")
+    (source / "README.md").write_text("next revision\n", encoding="utf-8")
+    _commit_all(source, "next revision")
+    with tempfile.TemporaryDirectory(prefix="wiki-provenance-shallow-clone-") as clone_directory:
+        clone = Path(clone_directory) / "repository"
+        subprocess.run(
+            ["git", "clone", "--quiet", "--depth", "1", source.as_uri(), str(clone)],
+            check=True,
+        )
+        shallow_issues = validate_ci_provenance(clone, trusted_base)
+        _record("ci-initial-push-rejects-shallow-history", bool(validate_ci_provenance(clone, "0" * 40)))
+        _git(clone, "fetch", "--quiet", "--unshallow")
+        full_history_issues = validate_ci_provenance(clone, trusted_base)
+    _record(
+        "ci-trusted-base-requires-fetched-history",
+        bool(shallow_issues) and full_history_issues == (),
+    )
+
+
+for defect in ("manifest-revert", "transient-raw", "merge-deletion", "merge-rebinding", "initial-push", "root-transient-raw-initial-push"):
+    with tempfile.TemporaryDirectory(prefix="wiki-provenance-history-") as directory:
+        root = Path(directory)
+        _initialize_repository(root)
+        if defect == "root-transient-raw-initial-push":
+            (root / "raw/fixtures").mkdir(parents=True, exist_ok=True)
+            (root / "raw/fixtures/secret.pdf").write_bytes(b"secret in root commit\n")
+            _git(root, "add", "-f", "raw/fixtures/secret.pdf")
+            base = _commit_all(root, "root commit with leaked raw")
+            _git(root, "rm", "--cached", "raw/fixtures/secret.pdf")
+            _commit_all(root, "conceal root leak")
+            issues = validate_ci_provenance(root, "0" * 40)
+            _record(defect, any("must not be tracked" in issue for issue in issues))
+            continue
+        base = _commit_all(root, "trusted empty base")
+        _install_artifact(root)
+        accepted = _commit_all(root, "accepted identity")
+        manifest = (root / "scripts/raw-artifacts.json").read_bytes()
+        if defect == "manifest-revert":
+            _install_artifact(root, b"rewritten identity\n")
+            _commit_all(root, "rewrite")
+            (root / "scripts/raw-artifacts.json").write_bytes(manifest)
+            _commit_all(root, "conceal rewrite")
+        elif defect == "transient-raw":
+            _git(root, "add", "-f", "raw/fixtures/source.txt")
+            _commit_all(root, "expose raw")
+            _git(root, "rm", "--cached", "raw/fixtures/source.txt")
+            _commit_all(root, "remove exposure")
+        elif defect.startswith("merge-"):
+            _git(root, "checkout", "-qb", "side", base)
+            (root / "README.md").write_text("side edit\n", encoding="utf-8")
+            _commit_all(root, "side")
+            _git(root, "merge", "--no-commit", "--no-ff", accepted)
+            if defect == "merge-deletion":
+                _write_json(root / "scripts/raw-artifacts.json", {"artifacts": [], "schema_version": 1})
+                (root / "wiki/sources/fixture-source.md").unlink()
+            else:
+                _install_artifact(root, b"rebound in merge\n")
+            _commit_all(root, "invalid merge resolution")
+        (root / "raw/fixtures/source.txt").unlink(missing_ok=True)
+        issues = validate_ci_provenance(root, "0" * 40 if defect == "initial-push" else base)
+        fragment = "must not be tracked" if defect == "transient-raw" else "accepted raw artifact"
+        _record(defect, issues == () if defect == "initial-push" else any(fragment in issue for issue in issues))
+
+
 failed = [name for name, passed in results if not passed]
 print(f"\nSummary: {len(results) - len(failed)} passed, {len(failed)} failed")
 raise SystemExit(1 if failed else 0)

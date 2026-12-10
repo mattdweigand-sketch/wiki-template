@@ -290,7 +290,7 @@ PERSON_RECOMPILE_BODY = (
 
 def seed_person_recompile_candidate(root):
     edit(root, "wiki/sources/gamma.md", "updated: 2026-06-01", "updated: 2026-06-10")
-    (root / "wiki" / "people").mkdir()
+    (root / "wiki" / "people").mkdir(exist_ok=True)
     (root / "wiki" / "people" / "fixture-person.md").write_text(
         '---\ntitle: "Fixture Person"\ntype: person\ncreated: 2026-06-01\n'
         'updated: 2026-06-01\nsources: ["experience: lint eval fixture"]\n'
@@ -566,7 +566,7 @@ run_case(
     args=(), absent=("concepts/alpha.md  +  concepts/beta.md",),
 )
 
-# ---- Tier 2: 665 home-record isolation ----
+# ---- Tier 2: record-isolation ----
 HOME_RECORD_BODY = (
     "This fixture source represents a concrete post-close home-service record "
     "for the Harbor House operations cluster. It is deliberately long enough to "
@@ -802,12 +802,12 @@ run_case(
 run_case(
     "home-record-isolation-tag-only-not-in-scope",
     lambda r: (
-        write_home_record_source(r, name="tag-only-665", candidate=False),
-        write_records_index(r, link_source=False, source_name="tag-only-665"),
-        write_home_operations_consumer(r, source_name="tag-only-665"),
-        append(r, "wiki/concepts/alpha.md", "- Related: [[tag-only-665]]\n"),
+        write_home_record_source(r, name="tag-only-harbor-house", candidate=False),
+        write_records_index(r, link_source=False, source_name="tag-only-harbor-house"),
+        write_home_operations_consumer(r, source_name="tag-only-harbor-house"),
+        append(r, "wiki/concepts/alpha.md", "- Related: [[tag-only-harbor-house]]\n"),
     ),
-    args=(), absent=("sources/tag-only-665.md:",),
+    args=(), absent=("sources/tag-only-harbor-house.md:",),
 )
 run_case(
     "home-record-isolation-suppressed",

@@ -366,7 +366,7 @@ def check_synthesis_not_cited(ctx: PageContext) -> LintFailures:
 
 def check_citation_tags(ctx: PageContext) -> LintFailures:
     """Explicit source citation tags must parse the way the evidence sampler
-    parses them. build_evidence_sample.py reads every non-source entity page
+    parses them. wiki_evidence.py (via _evidence_fidelity.py) reads every non-source entity page
     through evidentiary_line_views and stops on a tag that
     extract_evidence_source_slugs rejects, so Tier-1 fails the same tag first.
     The check calls that parser and that line view directly, so code spans,

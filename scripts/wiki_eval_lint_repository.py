@@ -243,7 +243,7 @@ GOAL_BODY = (
 
 
 def seed_goal_without_review_by(root):
-    (root / "wiki" / "goals").mkdir()
+    (root / "wiki" / "goals").mkdir(exist_ok=True)
     (root / "wiki" / "goals" / "target.md").write_text(
         '---\ntitle: "Target"\ntype: goal\ncreated: 2026-06-01\nupdated: 2026-06-01\n'
         'sources: ["experience: lint eval fixture"]\ntags: [fixture]\nconfidence: medium\n'
@@ -265,7 +265,7 @@ run_case(
 def seed_resolved_prediction(root: Path) -> None:
     seed_goal_without_review_by(root)
     edit(root, "wiki/goals/target.md", "type: goal", "type: decision")
-    (root / "wiki/decisions").mkdir()
+    (root / "wiki/decisions").mkdir(exist_ok=True)
     (root / "wiki/goals/target.md").rename(root / "wiki/decisions/target.md")
     edit(root, "wiki/index.md", "goals/target.md", "decisions/target.md")
     edit(root, "wiki/decisions/target.md", "confidence: medium",
@@ -446,6 +446,13 @@ def check_raw_tracked_case_variant_fires():
 
 
 # ---- Phase 5: fail-closed structure and governed Tier-1 data ----
+run_case(
+    "configured-layout-drift-fails-tier1",
+    lambda r: (r / "wiki/teams").rmdir(),
+    expect_code=1,
+    expect=("entity-configuration", "governed entity folders missing: teams"),
+    absent=("Traceback",),
+)
 run_case(
     "direct-entity-junk-file-fails",
     lambda r: (r / "wiki/concepts/illegal.bin").write_bytes(b"junk"),

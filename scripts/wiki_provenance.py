@@ -566,15 +566,25 @@ def _tracked_raw_issues(view: _RepositoryView) -> tuple[str, ...]:
     )
 
 
+ZERO_BASE_RE = re.compile(r"0{40,64}\Z")
+
+
 def _history_tracked_raw_issues(repo_root: Path, trusted_base: str) -> tuple[str, ...]:
     """Detect any private raw/ file committed anywhere in trusted_base..HEAD (even if later git-rm'd)."""
     resolved_head = _git(repo_root, ("rev-parse", "--verify", "HEAD^{commit}"))
-    resolved_base = _git(repo_root, ("rev-parse", "--verify", f"{trusted_base}^{{commit}}"))
-    head_sha = resolved_head.stdout.decode("ascii").strip() if resolved_head.returncode == 0 else ""
-    base_sha = resolved_base.stdout.decode("ascii").strip() if resolved_base.returncode == 0 else ""
-    if base_sha and base_sha == head_sha:
-        return ()
-    rev_range = "HEAD" if not base_sha else f"{base_sha}..HEAD"
+    if resolved_head.returncode != 0:
+        return ("cannot resolve HEAD for tracked raw history check",)
+    head_sha = resolved_head.stdout.decode("ascii").strip()
+    if ZERO_BASE_RE.fullmatch(trusted_base):
+        rev_range = "HEAD"
+    else:
+        resolved_base = _git(repo_root, ("rev-parse", "--verify", f"{trusted_base}^{{commit}}"))
+        if resolved_base.returncode != 0:
+            return (f"cannot resolve trusted base {trusted_base!r} for tracked raw history check",)
+        base_sha = resolved_base.stdout.decode("ascii").strip()
+        if base_sha == head_sha:
+            return ()
+        rev_range = f"{base_sha}..HEAD"
     log = _git(
         repo_root,
         ("log", "-m", "--diff-filter=d", "--pretty=format:", "-z", "--name-only", rev_range, "--", ":(icase)raw"),
@@ -719,23 +729,101 @@ def validate_staged_provenance(repo_root: Path) -> tuple[str, ...]:
 
 
 def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...]:
-    """Validate HEAD and every intermediate commit in trusted_base..HEAD."""
+    """Validate HEAD and every introduced parent edge in trusted_base..HEAD (or all of HEAD for 0*40)."""
     root = repo_root.resolve()
-    ancestry = _git(root, ("merge-base", "--is-ancestor", trusted_base, "HEAD"))
-    if ancestry.returncode != 0:
-        return (f"trusted base {trusted_base!r} is not an ancestor of HEAD",)
     try:
+        if not trusted_base or trusted_base.startswith("-"):
+            raise ValueError("an explicit trusted base is required")
+        initial_push = bool(ZERO_BASE_RE.fullmatch(trusted_base))
+        if not initial_push:
+            ancestry = _git(root, ("merge-base", "--is-ancestor", trusted_base, "HEAD"))
+            if ancestry.returncode != 0:
+                return (f"trusted base {trusted_base!r} is not an ancestor of HEAD",)
+        else:
+            shallow = _git(root, ("rev-parse", "--is-shallow-repository"))
+            if shallow.returncode != 0 or shallow.stdout.decode("ascii", "replace").strip() == "true":
+                raise ValueError("initial-push provenance requires complete non-shallow Git history")
+
         blob_cache: dict[str, bytes] = {}
+        views: dict[str, _RepositoryView] = {}
+
+        def view(revision: str) -> _RepositoryView:
+            if revision not in views:
+                views[revision] = _revision_view(root, revision, blob_cache=blob_cache)
+            return views[revision]
+
+        def empty_prior(proposed: _RepositoryView) -> _RepositoryView:
+            return _RepositoryView(
+                {RAW_BUCKETS_PATH: proposed.files.get(RAW_BUCKETS_PATH, b"")},
+                {RAW_BUCKETS_PATH: "100644"},
+            )
+
+        head = view("HEAD")
+        baseline = empty_prior(head) if initial_push else view(trusted_base)
         history_issues = _history_tracked_raw_issues(root, trusted_base)
-        return _validate_against_baseline(
-            _revision_view(root, "HEAD", blob_cache=blob_cache),
-            _revision_view(root, trusted_base, blob_cache=blob_cache),
-            proposed_has_raw_bytes=False,
-            baseline_has_raw_bytes=False,
-            proposed_is_git_view=True,
-            baseline_is_git_view=True,
-            extra_issues=history_issues,
+        issues = list(
+            _validate_against_baseline(
+                head,
+                baseline,
+                proposed_has_raw_bytes=False,
+                baseline_has_raw_bytes=False,
+                proposed_is_git_view=True,
+                baseline_is_git_view=True,
+                extra_issues=history_issues,
+            )
         )
+
+        rev_range = "HEAD" if initial_push else f"{trusted_base}..HEAD"
+        revisions = _git(root, ("rev-list", "--reverse", "--topo-order", rev_range))
+        if revisions.returncode != 0:
+            raise ValueError("introduced Git history is unreadable")
+        validated_unchanged: set[str] = set()
+        for commit in revisions.stdout.decode("ascii").splitlines():
+            if not commit:
+                continue
+            raw_commit = _git(root, ("cat-file", "-p", commit))
+            if raw_commit.returncode != 0:
+                raise ValueError(f"Git commit {commit} is unreadable")
+            header = raw_commit.stdout.decode("utf-8", "replace").split("\n\n", 1)[0]
+            parents = [
+                line.split()[1]
+                for line in header.splitlines()
+                if line.startswith("parent ")
+            ]
+            if not parents and not initial_push:
+                raise ValueError("unexpected root commit inside an ancestral provenance range")
+            proposed = view(commit)
+            baselines = [view(parent) for parent in parents] or [empty_prior(proposed)]
+            for prior in baselines:
+                if (
+                    initial_push
+                    and MANIFEST_PATH not in proposed.files
+                    and MANIFEST_PATH not in prior.files
+                ):
+                    # Historical template commits prior to raw-artifacts.json introduction:
+                    # still enforce zero tracked raw files on every commit.
+                    issues.extend(f"{commit[:12]}: {issue}" for issue in _tracked_raw_issues(proposed))
+                    continue
+                if (
+                    proposed.files == prior.files
+                    and proposed.modes == prior.modes
+                    and not proposed.issues
+                    and not prior.issues
+                    and commit in validated_unchanged
+                ):
+                    continue
+                edge_issues = _validate_against_baseline(
+                    proposed,
+                    prior,
+                    proposed_has_raw_bytes=False,
+                    baseline_has_raw_bytes=False,
+                    proposed_is_git_view=True,
+                    baseline_is_git_view=True,
+                )
+                issues.extend(f"{commit[:12]}: {issue}" for issue in edge_issues)
+                if not edge_issues:
+                    validated_unchanged.add(commit)
+        return tuple(dict.fromkeys(issues))
     except (OSError, ValueError) as exc:
         return (f"provenance validation failed: {exc}",)
 

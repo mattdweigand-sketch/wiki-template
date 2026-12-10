@@ -18,6 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import rotate_log  # noqa: E402
 from eval_lib import Results  # noqa: E402
+from wiki_lint_contract import FOLDER_TYPE  # noqa: E402
 
 
 ROTATE = REPO_ROOT / "scripts" / "rotate_log.py"
@@ -420,6 +421,8 @@ def case_archive_ignored_by_lint(root: Path) -> None:
     shutil.copytree(LINT_FIXTURE / "wiki", root / "wiki")
     shutil.copytree(LINT_FIXTURE / "scripts", root / "scripts")
     shutil.copy2(REPO_ROOT / "scripts/capture-policy.json", root / "scripts/capture-policy.json")
+    for folder in FOLDER_TYPE:
+        (root / "wiki" / folder).mkdir(parents=True, exist_ok=True)
     (root / "raw/notes").mkdir(parents=True)
     entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
     write_log(root, entries)

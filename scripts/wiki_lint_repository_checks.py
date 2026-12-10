@@ -22,10 +22,11 @@ from _wiki_parse import (
     parse_log_entry_date,
     parse_log_entry_type,
 )
-from wiki_entity_catalog import CatalogError, read_domain_configuration
+from wiki_entity_catalog import validate_configured_layout
 from wiki_lint_contract import (
     ADJUDICATIONS_PATH,
     DATE_RE,
+    ENTITY_CATALOG,
     FOLDER_TYPE,
     KEBAB_RE,
     LintFailures,
@@ -105,12 +106,12 @@ def check_meta_utf8(meta_texts: dict[str, str] | None = None) -> LintFailures:
 
 
 def check_domain_configuration() -> LintFailures:
-    """Require wiki/domain.md status=configured in every live wiki tree."""
-    try:
-        read_domain_configuration(Path.cwd().resolve())
-    except CatalogError as exc:
-        return [("entity-configuration", "wiki/domain.md", str(exc))]
-    return []
+    """Require wiki/domain.md status=configured and every governed entity folder."""
+    validation = validate_configured_layout(Path.cwd().resolve(), ENTITY_CATALOG)
+    return [
+        ("entity-configuration", "wiki/domain.md", problem)
+        for problem in validation.errors
+    ]
 
 
 # --------------------------- Tier 1 ---------------------------

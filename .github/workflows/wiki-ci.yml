@@ -39,8 +39,8 @@ jobs:
         env:
           TRUSTED_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
-          if [[ -z "$TRUSTED_BASE" || "$TRUSTED_BASE" =~ ^0+$ ]]; then
-            TRUSTED_BASE="$(git merge-base HEAD origin/main 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -n 1)"
+          if [[ -z "$TRUSTED_BASE" ]]; then
+            TRUSTED_BASE="0000000000000000000000000000000000000000"
           fi
           scripts/wiki-run python3 scripts/wiki_provenance.py staged
           scripts/wiki-run python3 scripts/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
