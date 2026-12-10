@@ -93,6 +93,8 @@ def install_evidence_fixture(root: Path, additional_sources: tuple[str, ...] = (
         encoding="utf-8",
     )
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+    subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "eval@example.invalid"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "Wiki Eval"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)
@@ -592,6 +594,8 @@ with tempfile.TemporaryDirectory(prefix="wiki-evidence-population-") as td:
         encoding="utf-8",
     )
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+    subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.email", "eval@example.invalid"], cwd=root, check=True)
     subprocess.run(["git", "config", "user.name", "Wiki Eval"], cwd=root, check=True)
     subprocess.run(["git", "add", "."], cwd=root, check=True)

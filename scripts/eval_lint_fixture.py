@@ -53,6 +53,8 @@ def _template_root() -> Path:
             (tmpl / "wiki" / folder).mkdir(parents=True, exist_ok=True)
         (tmpl / "raw" / "notes").mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q"], cwd=tmpl, check=True)
+        subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=tmpl, check=True)
+        subprocess.run(["git", "config", "gc.auto", "0"], cwd=tmpl, check=True)
         subprocess.run(["git", "add", "."], cwd=tmpl, check=True)
         subprocess.run(
             [

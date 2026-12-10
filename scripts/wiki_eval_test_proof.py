@@ -49,6 +49,8 @@ def fixture(td: str) -> Path:
     repo = Path(td) / "repo"
     (repo / "scripts").mkdir(parents=True)
     git(repo, "init", "-q")
+    git(repo, "config", "maintenance.auto", "false")
+    git(repo, "config", "gc.auto", "0")
     (repo / tp.MANIFEST).write_text('{"artifacts":[]}\n')
     (repo / "page.md").write_text("one\n")
     git(repo, "add", "-A")

@@ -49,6 +49,8 @@ def _source_page(raw_path: str) -> str:
 
 def _initialize_repository(root: Path, *, manifest: bool = True) -> None:
     _git(root, "init", "-q")
+    _git(root, "config", "maintenance.auto", "false")
+    _git(root, "config", "gc.auto", "0")
     _git(root, "config", "user.email", "eval@example.invalid")
     _git(root, "config", "user.name", "Wiki Eval")
     (root / "scripts").mkdir()
