@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Shared fixture helpers for the split lint eval suites.
+"""Shared fixture runner for the focused lint regression suites.
 
-The split suites exercise the page-check registries, repository checks in
-run_tier1_lint(), and TIER2_SIGNALS. Each rule gets a seeded violation that
-must fire, and the adjudication/suppression machinery gets positive and
-negative cases. A check that cannot fail is indistinguishable from no check;
-this suite exists so a future lint edit cannot silently disarm one.
+Guards lint's checks against going vacuous: the page registries in
+wiki_lint_page_checks, the runner in wiki_lint_tier1, and TIER2_SIGNALS
+in wiki_lint_signals own the checks. Each check gets a seeded violation
+that must fire. Adjudication and suppression get positive and negative cases. A check that cannot fail is indistinguishable from no check;
+these suites exist so a future lint edit cannot silently disarm one.
 
 Runs against the fixture mini-wiki in scripts/fixtures/wiki-lint/, copied to
 a system temp directory per case. Writes nothing inside the repo.
@@ -14,106 +14,135 @@ a system temp directory per case. Writes nothing inside the repo.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
+import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Callable, Optional
 
-from wiki_lint_contract import ADJUDICATION_CATEGORY_FIELDS, FOLDER_TYPE
+import lint as lint_module
+from _wiki_parse import META_PAGES, frontmatter_block, get_entity_pages
+from wiki_lint_frontmatter import source_items, source_repo_references
+from wiki_provenance import build_backfill_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LINT = REPO_ROOT / "scripts" / "lint.py"
 FIXTURE = REPO_ROOT / "scripts" / "fixtures" / "wiki-lint"
 
 results: list[tuple[str, bool]] = []
-_FIXTURE_REPOSITORY_TEMP: tempfile.TemporaryDirectory[str] | None = None
-_FIXTURE_REPOSITORY: Path | None = None
+_TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
 
 
-def _build_lint_fixture_repository() -> tuple[tempfile.TemporaryDirectory[str], Path]:
-    """Build one configured Git baseline that individual lint cases can copy."""
-    temporary = tempfile.TemporaryDirectory(prefix="wiki-lint-baseline-")
-    root = Path(temporary.name) / "repo"
-    shutil.copytree(FIXTURE / "wiki", root / "wiki")
-    shutil.copytree(FIXTURE / "scripts", root / "scripts")
-    profiles = root / "workflows/maintenance/refresh/profiles"
-    profiles.mkdir(parents=True)
-    registry = json.loads((root / "scripts/retired-claims.json").read_text())
-    for profile in registry["profiles"]:
-        (profiles / f"{profile}.md").write_text(f"# {profile} fixture\n")
-    for folder in FOLDER_TYPE:
-        (root / "wiki" / folder).mkdir(exist_ok=True)
-    raw_registry = json.loads(
-        (root / "scripts/raw-buckets.json").read_text(encoding="utf-8")
+def _template_root() -> Path:
+    global _TEMPLATE_DIR
+    if _TEMPLATE_DIR is None:
+        _TEMPLATE_DIR = tempfile.TemporaryDirectory(prefix="wiki-lint-template-")
+        atexit.register(_TEMPLATE_DIR.cleanup)
+        tmpl = Path(_TEMPLATE_DIR.name)
+        shutil.copytree(FIXTURE / "wiki", tmpl / "wiki")
+        shutil.copytree(FIXTURE / "scripts", tmpl / "scripts")
+        shutil.copy2(REPO_ROOT / "scripts/capture-policy.json", tmpl / "scripts/capture-policy.json")
+        (tmpl / "raw" / "notes").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=tmpl, check=True)
+        subprocess.run(["git", "add", "."], cwd=tmpl, check=True)
+        subprocess.run(
+            [
+                "git", "-c", "user.name=Wiki Lint Eval",
+                "-c", "user.email=wiki-lint-eval@example.invalid",
+                "commit", "-q", "-m", "fixture baseline",
+            ],
+            cwd=tmpl,
+            check=True,
+        )
+    return Path(_TEMPLATE_DIR.name)
+
+
+def copy_fixture(root: Path) -> None:
+    """Materialize the fixture mini-wiki (wiki/ + scripts/ + .git) under `root`."""
+    shutil.copytree(_template_root(), root, dirs_exist_ok=True)
+
+
+def sync_fixture_provenance(root: Path) -> None:
+    """Bind seeded raw files before cases that test a different lint rule."""
+    raw_files = sorted(
+        path.relative_to(root).as_posix()
+        for path in (root / "raw").rglob("*")
+        if path.is_file() and path.name != ".gitkeep"
     )
-    for bucket in raw_registry["buckets"]:
-        (root / "raw" / bucket).mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "lint-fixture@example.invalid"],
-        cwd=root,
-        check=True,
+    owned = set()
+    for page in sorted((root / "wiki" / "sources").glob("*.md")):
+        block = frontmatter_block(page.read_text(encoding="utf-8"))
+        for item in source_items(block):
+            references, _errors = source_repo_references(item, repo_root=root)
+            for kind, reference in references:
+                if kind != "raw":
+                    continue
+                candidate = root / reference
+                if candidate.is_dir():
+                    owned.update(
+                        child.relative_to(root).as_posix()
+                        for child in candidate.rglob("*") if child.is_file()
+                    )
+                elif candidate.is_file():
+                    owned.add(reference)
+    unowned = sorted(set(raw_files) - owned)
+    if unowned:
+        gamma = root / "wiki" / "sources" / "gamma.md"
+        text = gamma.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if line.startswith("sources:"))
+        current = source_items(line)
+        replacement = "sources: [" + ", ".join(
+            json.dumps(item) for item in [*current, *unowned]
+        ) + "]"
+        gamma.write_text(text.replace(line, replacement, 1), encoding="utf-8")
+    manifest, issues = build_backfill_manifest(root)
+    assert manifest is not None and not issues, "; ".join(issues)
+    (root / "scripts" / "raw-artifacts.json").write_text(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8",
     )
-    subprocess.run(
-        ["git", "config", "user.name", "Lint Fixture"],
-        cwd=root,
-        check=True,
-    )
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "lint fixture baseline"], cwd=root, check=True
-    )
-    return temporary, root
 
 
-def setup_lint_fixture_repository() -> None:
-    """Create the shared disposable baseline only when a suite requests it."""
-    global _FIXTURE_REPOSITORY_TEMP, _FIXTURE_REPOSITORY
-    if _FIXTURE_REPOSITORY is None:
-        _FIXTURE_REPOSITORY_TEMP, _FIXTURE_REPOSITORY = _build_lint_fixture_repository()
-        atexit.register(cleanup_lint_fixture_repository)
-
-
-def cleanup_lint_fixture_repository() -> None:
-    """Release the suite's baseline while keeping helper imports read-only."""
-    global _FIXTURE_REPOSITORY_TEMP, _FIXTURE_REPOSITORY
-    if _FIXTURE_REPOSITORY_TEMP is not None:
-        _FIXTURE_REPOSITORY_TEMP.cleanup()
-        _FIXTURE_REPOSITORY_TEMP = None
-        _FIXTURE_REPOSITORY = None
-
-
-def copy_lint_fixture(root: Path) -> None:
-    """Materialize the fixture mini-wiki (wiki/ + scripts/) under `root`."""
-    setup_lint_fixture_repository()
-    assert _FIXTURE_REPOSITORY is not None
-    shutil.copytree(_FIXTURE_REPOSITORY, root, dirs_exist_ok=True)
-
-
-def run_lint_fixture_case(
+def run_case(
     name: str,
-    mutate: Callable[[Path], object] | None,
-    args: Sequence[str] = ("--tier1",),
+    mutate: Optional[Callable[[Path], object]],
+    args: tuple[str, ...] = ("--tier1",),
     expect_code: int = 0,
-    expect: Sequence[str] = (),
-    absent: Sequence[str] = (),
+    expect: tuple[str, ...] = (),
+    absent: tuple[str, ...] = (),
+    *,
+    sync_provenance: bool = False,
 ) -> None:
     """Copy the fixture, apply `mutate(root)`, run lint, assert on output."""
     with tempfile.TemporaryDirectory(prefix="wiki-lint-eval-") as td:
         root = Path(td)
-        copy_lint_fixture(root)
+        copy_fixture(root)
         if mutate:
             mutate(root)
-        proc = subprocess.run(
-            [sys.executable, str(LINT), *args],
-            cwd=root, text=True, capture_output=True,
-        )
-        output = proc.stdout + proc.stderr
-        ok = proc.returncode == expect_code
+        if sync_provenance:
+            sync_fixture_provenance(root)
+        prev_cwd = os.getcwd()
+        prev_argv = sys.argv
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        try:
+            os.chdir(root)
+            sys.argv = [str(LINT), *args]
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                try:
+                    returncode = lint_module.main()
+                except SystemExit as exc:
+                    returncode = exc.code if isinstance(exc.code, int) else 1
+        finally:
+            os.chdir(prev_cwd)
+            sys.argv = prev_argv
+        output = buf_out.getvalue() + buf_err.getvalue()
+        ok = returncode == expect_code
         for marker in expect:
             ok = ok and marker in output
         for marker in absent:
@@ -121,14 +150,13 @@ def run_lint_fixture_case(
         results.append((name, ok))
         if not ok:
             print(f"FAIL {name}")
-            print(f"  exit {proc.returncode} (expected {expect_code})")
+            print(f"  exit {returncode} (expected {expect_code})")
             for marker in expect:
                 if marker not in output:
                     print(f"  missing: {marker!r}")
             for marker in absent:
                 if marker in output:
                     print(f"  unexpected: {marker!r}")
-            print("  output: " + output[:2000].replace("\n", " | "))
         else:
             print(f"PASS {name}")
 
@@ -138,6 +166,15 @@ def append(root: Path, rel: str, text: str) -> None:
     p.write_text(p.read_text() + text)
 
 
+def add_index_row(root: Path, relative_path: str, summary: str) -> None:
+    """Add one fixture page row to the compiled index."""
+    append(
+        root,
+        "wiki/index.md",
+        f"| [{Path(relative_path).name}]({relative_path}) | {summary} |\n",
+    )
+
+
 def edit(root: Path, rel: str, old: str, new: str) -> None:
     p = root / rel
     t = p.read_text()
@@ -145,81 +182,86 @@ def edit(root: Path, rel: str, old: str, new: str) -> None:
     p.write_text(t.replace(old, new, 1))
 
 
-def add_index_row(root: Path, rel: str, summary: str) -> None:
-    append(root, "wiki/index.md", f"| [{Path(rel).name}]({rel}) | {summary} |\n")
-
-
 def write_adjudications(root: Path, **kwargs: object) -> None:
-    base = {field: [] for field in ADJUDICATION_CATEGORY_FIELDS.values()}
+    base = {"accepted_orphans": [], "hub_pages": [], "skipped_crossref_pairs": [],
+            "reviewed_confidence_low": [], "reviewed_near_duplicates": [],
+            "reviewed_status_drift": [], "reviewed_recompile_candidates": [],
+            "reviewed_home_record_isolation": [], "reviewed_quotes": [],
+            "reviewed_authority_missing": [], "reviewed_glossary_volatile": [],
+            "reviewed_unconsumed_sources": []}
     base.update(kwargs)
     (root / "scripts" / "lint-adjudications.json").write_text(json.dumps(base))
 
 
-def seed_current_state_owner(root: Path) -> None:
-    """Enroll one neutral owner with a newer status than the fixture corpus."""
-    (root / "scripts/current-state-owners.json").write_text(json.dumps({
-        "schema_version": 1, "enabled": True, "owners": ["concepts/alpha.md"],
-    }))
-    add_authority(root, "wiki/concepts/alpha.md", "authority_kind: none",
-                  "authority_freshness: current-state")
-    edit(root, "wiki/concepts/alpha.md", "updated: 2026-06-01", "updated: 2026-07-01")
-    append(root, "wiki/concepts/alpha.md", "\n**Status (2026-07-01):** Current fixture wording.\n")
+def write_current_state_owners(root: Path, owners: list[str]) -> None:
+    (root / "scripts" / "current-state-owners.json").write_text(json.dumps(owners))
 
 
-def seed_retired_claim(root: Path) -> None:
-    """Retire an exact phrase after enrolling its neutral replacement owner."""
-    seed_current_state_owner(root)
-    path = root / "scripts/retired-claims.json"
-    value = json.loads(path.read_text())
-    value["claims"] = [{
-        "id": "fixture-retirement", "profile": "product-availability",
-        "retired_on": "2026-07-01", "phrases": ["Retired fixture wording"],
-        "replacement": "Current fixture wording", "replacement_ref": "wiki/concepts/alpha.md",
-        "reason": "The reviewed fixture changed on the stated date.",
-    }]
-    path.write_text(json.dumps(value))
+def write_home_registry(root: Path, **updates: object) -> None:
+    path = root / "scripts" / "home-records.json"
+    data = json.loads(path.read_text())
+    data.update(updates)
+    path.write_text(json.dumps(data))
+
+
+def register_home_records(root: Path, **updates: object) -> None:
+    """Update the fixture home-record registry without changing other fields."""
+    write_home_registry(root, **updates)
 
 
 def write_raw_buckets(root: Path, value: object) -> None:
     (root / "scripts" / "raw-buckets.json").write_text(json.dumps(value))
 
 
-def write_registered_raw_fixture(
-    root: Path,
-    relative: str,
-    content: str = "raw fixture",
-) -> None:
-    """Write one raw file and bind it to the gamma source in the fixture manifest."""
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content_bytes = content.encode("utf-8")
-    path.write_bytes(content_bytes)
-    manifest = {
-        "artifacts": [
-            {
-                "captured_at": "2026-06-01",
-                "files": [
-                    {
-                        "path": relative,
-                        "sha256": hashlib.sha256(content_bytes).hexdigest(),
-                        "size": len(content_bytes),
-                    }
-                ],
-                "source_slug": "gamma",
-            }
-        ],
-        "schema_version": 1,
-    }
-    (root / "scripts/raw-artifacts.json").write_text(
-        json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n",
-        encoding="utf-8",
+def write_sourcing_queue(root: Path, *markers: str) -> None:
+    """Replace the fixture sourcing queue with exact count markers."""
+    (root / "wiki/sourcing-queue.md").write_text(
+        "# Sourcing Queue\n\n" + "\n".join(markers) + "\n"
     )
+
+
+def seed_raw_path_with_spaces(root: Path) -> None:
+    raw_rel = "raw/notes/Source File (Final).txt"
+    raw_path = root / raw_rel
+    raw_path.write_text("raw fixture\n", encoding="utf-8")
     edit(
         root,
         "wiki/sources/gamma.md",
         'sources: ["experience: lint eval fixture"]',
-        f"sources: [{relative}]",
+        f'sources: ["{raw_rel}"]',
     )
+    manifest = {
+        "schema_version": 1,
+        "artifacts": [{
+            "source_slug": "gamma",
+            "captured_at": "2026-06-01",
+            "files": [{
+                "path": raw_rel,
+                "size": raw_path.stat().st_size,
+                "sha256": hashlib.sha256(raw_path.read_bytes()).hexdigest(),
+            }],
+        }],
+    }
+    (root / "scripts" / "raw-artifacts.json").write_text(
+        json.dumps(manifest, sort_keys=True), encoding="utf-8"
+    )
+
+
+def add_source_profile(root: Path, name: str) -> None:
+    """Add an indexed source with alpha/beta's three-link co-citation profile."""
+    path = root / "wiki" / "sources" / f"{name}.md"
+    path.write_text(
+        f'---\ntitle: "{name.replace("-", " ").title()}"\ntype: source\n'
+        'created: 2026-06-01\nupdated: 2026-06-01\n'
+        'sources: ["experience: lint eval fixture"]\ntags: [fixture]\n'
+        'confidence: medium\nsource_type: notes\nagent_use_cases:\n'
+        '  - lint eval fixture\n---\n\n'
+        'Source profile fixture for cross-reference detector precision.\n\n'
+        '## Related pages\n\n'
+        '- [[delta-one]]\n- [[delta-two]]\n- [[delta-three]]\n'
+    )
+    append(root, "wiki/index.md",
+           f"| [{name}.md](sources/{name}.md) | Source profile fixture |\n")
 
 
 def add_authority(root: Path, rel: str, *lines: str) -> None:
@@ -230,26 +272,11 @@ def add_authority(root: Path, rel: str, *lines: str) -> None:
     p.write_text(t.replace(marker, marker + "\n".join(lines) + "\n", 1))
 
 
-def write_peer_source(root: Path, source_name: str = "gamma") -> None:
-    (root / "wiki" / "sources" / "peer-source.md").write_text(
-        '---\ntitle: "Peer Source"\ntype: source\ncreated: 2026-06-01\n'
-        'updated: 2026-06-01\nsources: ["experience: lint eval fixture"]\n'
-        'tags: [fixture]\nconfidence: medium\nsource_type: other\n'
-        'agent_use_cases:\n  - lint eval fixture\n---\n\n'
-        f'This peer source links [[{source_name}]], but source-to-source links '
-        'must not satisfy the source consumption invariant.\n\n'
-        '## Open questions / gaps\n\n- Fixture page; no real questions.\n'
-    )
-    add_index_row(root, "sources/peer-source.md", "fixture peer source")
-    append(root, "wiki/concepts/alpha.md", "\n- Related: [[peer-source]]\n")
-
-
-
 def fail_prerequisite(
     name: str,
     detail: str,
     *,
-    sink: list[tuple[str, bool]] | None = None,
+    sink: Optional[list[tuple[str, bool]]] = None,
     emit: bool = True,
 ) -> None:
     """Record an unavailable eval prerequisite as a real failed case."""
@@ -260,9 +287,8 @@ def fail_prerequisite(
 
 
 def finish_lint_eval() -> int:
-    """Print this suite's result count and return its exit code."""
+    """Print this suite result count and return its exit code."""
     print()
     failed = [name for name, ok in results if not ok]
     print(f"Summary: {len(results) - len(failed)} passed, {len(failed)} failed")
-    cleanup_lint_fixture_repository()
     return 1 if failed else 0

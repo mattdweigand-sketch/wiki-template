@@ -26,45 +26,55 @@
   "related_labels": [
     {
       "label": "Supports",
-      "meaning": "Strengthens, evidences, or confirms the linked page."
+      "meaning": "This page strengthens, evidences, or confirms the linked page."
     },
     {
       "label": "Contradicts",
-      "meaning": "Conflicts with or materially challenges the linked page."
+      "meaning": "This page conflicts with or materially challenges the linked page."
     },
     {
       "label": "Depends on",
-      "meaning": "Requires the linked page to be understood or true."
+      "meaning": "This page requires the linked page to be understood or true."
     },
     {
       "label": "Derived from",
-      "meaning": "Was created or synthesized from the linked page."
+      "meaning": "This page was created from, generalized from, or synthesized out of the linked page."
     },
     {
       "label": "Part of",
-      "meaning": "Is a component of the linked larger system."
+      "meaning": "This page is a component of the linked larger system, project, or framework."
     },
     {
       "label": "Related",
-      "meaning": "Has a useful link when no stronger label fits."
+      "meaning": "Meaningful connection, but no stronger typed relationship fits."
     }
   ],
   "source_types": [
-    "help-doc",
-    "slack-thread",
-    "call-transcript",
-    "exec-memo",
-    "deck",
-    "crm-export",
-    "strategy-doc",
-    "release-note",
-    "press",
     "analyst-report",
-    "competitor-collateral",
-    "sales-battlecard",
-    "product-spec",
+    "article",
     "board-doc",
+    "book",
+    "call-transcript",
+    "competitor-collateral",
+    "conversation",
+    "course",
+    "crm-export",
+    "deck",
+    "exec-memo",
+    "help-doc",
+    "journal",
+    "notes",
+    "podcast",
+    "press",
+    "product-spec",
+    "receipt",
+    "release-note",
+    "research",
+    "sales-battlecard",
+    "slack-thread",
+    "strategy-doc",
     "synthesis",
+    "video",
     "other"
   ]
 }

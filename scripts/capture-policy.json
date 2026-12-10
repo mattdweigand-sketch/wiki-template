@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "description": "Current capture admission rules owned by workflows/maintenance/artifact-promotion.md and workflows/research/analysis-capture.md. Historical ledger schemas keep their frozen format rules. A semantic change needs an explicit record compatibility plan.",
+  "minimum_analysis_words": 301,
+  "minimum_synthesized_pages": 3,
+  "promotion_triggers": [
+    "reusable_distinction",
+    "ranking_or_framework",
+    "open_question_resolution",
+    "future_agent_behavior",
+    "existing_page_update"
+  ]
+}

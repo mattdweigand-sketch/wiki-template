@@ -1,18 +1,15 @@
 {
-  "schema_version": 1,
-  "description": "Generated wiki shortcut wrappers; canonical behavior lives in workflows/.",
+  "schema_version": 2,
+  "description": "Generated agent wiki shortcut wrappers; canonical behavior lives in workflows/.",
   "shortcuts": {
     "wiki-ask": {
       "name": "wiki-ask",
       "workflow_refs": [
-        "workflows/research/CONTEXT.md",
-        "workflows/research/ask.md"
+        "workflows/research/CONTEXT.md"
       ],
       "script_hint": null,
-      "claude_description": "Answer an ordinary question from the smallest relevant part of the wiki",
-      "codex_description": "Run the default lightweight wiki question workflow. Use for ordinary questions, comparisons, explanations, and lookups from the wiki unless the user requests claim-level independent verification or invokes wiki-research.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Optional shortcut to the research workspace's default answer contract. Use for ordinary questions, comparisons, explanations, and lookups from the wiki unless the user explicitly invokes wiki-research.",
+      "authorization": "none"
     },
     "wiki-capture": {
       "name": "wiki-capture",
@@ -21,10 +18,8 @@
         "workflows/maintenance/capture.md"
       ],
       "script_hint": null,
-      "claude_description": "Capture a decision or lived experience into the wiki",
-      "codex_description": "Run the wiki first-person capture workflow. Use when the user says $wiki-capture, wiki-capture, capture this decision, remember this experience, or wants a decision or lived experience saved into the wiki.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the wiki first-person capture workflow. Use when the user says /wiki-capture, wiki-capture, capture this decision, remember this experience, or wants a decision or lived experience saved into the wiki.",
+      "authorization": "none"
     },
     "wiki-eval": {
       "name": "wiki-eval",
@@ -33,10 +28,8 @@
         "workflows/maintenance/eval.md"
       ],
       "script_hint": null,
-      "claude_description": "Run the wiki tooling eval workflow",
-      "codex_description": "Run the wiki tooling eval workflow. Use when the user says $wiki-eval, wiki-eval, run wiki evals, run the live evals, verify wiki guardrails, or wants to check that the wiki tools still work.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the wiki tooling eval workflow. Use when the user says /wiki-eval, wiki-eval, run wiki evals, run the live evals, verify wiki guardrails, or wants to check that the wiki tools still work.",
+      "authorization": "none"
     },
     "wiki-export": {
       "name": "wiki-export",
@@ -44,11 +37,9 @@
         "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/export.md"
       ],
-      "script_hint": "python3 scripts/export_wiki.py --date YYYY-MM-DD",
-      "claude_description": "Create a complete verified private backup of the local wiki tree",
-      "codex_description": "Run the wiki export workflow. Use when the user says $wiki-export, wiki-export, export the wiki, back up the wiki, or wants a complete verified private backup.",
-      "authorization": "none",
-      "claude_arguments": true
+      "script_hint": "scripts/wiki-run python3 scripts/export_wiki.py --dry-run",
+      "codex_description": "Run the wiki export workflow. Use when the user says /wiki-export, wiki-export, export the wiki, back up the wiki, or wants a complete verified private backup.",
+      "authorization": "none"
     },
     "wiki-ingest": {
       "name": "wiki-ingest",
@@ -56,10 +47,8 @@
         "workflows/ingest/CONTEXT.md"
       ],
       "script_hint": null,
-      "claude_description": "Ingest a new source from raw/ into the wiki",
-      "codex_description": "Run the wiki ingest workflow. Use when the user says $wiki-ingest, wiki-ingest, ingest a source, drop into raw and ingest, or wants a raw artifact turned into wiki pages.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the wiki ingest workflow. Use when the user says /wiki-ingest, wiki-ingest, ingest a source, drop into raw and ingest, or wants a raw artifact turned into wiki pages.",
+      "authorization": "none"
     },
     "wiki-lint": {
       "name": "wiki-lint",
@@ -68,10 +57,8 @@
         "workflows/maintenance/lint.md"
       ],
       "script_hint": null,
-      "claude_description": "Lint the wiki, including deterministic checks, judgment candidates, and the verifier evidence check",
-      "codex_description": "Run the wiki lint workflow, including its verifier-agent evidence check. Use when the user says $wiki-lint, wiki-lint, lint the wiki, run lint, or wants deterministic and judgment-oriented wiki checks.",
-      "authorization": "lint-evidence-check",
-      "claude_arguments": true
+      "codex_description": "Run the wiki lint workflow, including its verifier-agent evidence check. Use when the user says /wiki-lint, wiki-lint, lint the wiki, run lint, or wants deterministic and judgment-oriented wiki checks.",
+      "authorization": "lint-evidence-check"
     },
     "wiki-promote": {
       "name": "wiki-promote",
@@ -80,22 +67,8 @@
         "workflows/maintenance/artifact-promotion.md"
       ],
       "script_hint": null,
-      "claude_description": "Route a useful artifact to the right durable wiki home",
-      "codex_description": "Run the wiki artifact-promotion router. Use when the user says $wiki-promote, wiki-promote, promote, save this artifact, file this, or asks where a useful output belongs in the wiki.",
-      "authorization": "none",
-      "claude_arguments": true
-    },
-    "wiki-refresh": {
-      "name": "wiki-refresh",
-      "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
-        "workflows/maintenance/refresh/CONTEXT.md"
-      ],
-      "script_hint": null,
-      "claude_description": "Review changing claims and retire superseded wording while preserving source history",
-      "codex_description": "Run the wiki refresh workflow. Use when the user says wiki-refresh, refresh current-state claims, or asks to review changing facts or messaging and retire superseded wording.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the wiki artifact-promotion router. Use when the user says /wiki-promote, wiki-promote, promote, save this artifact, file this, or asks where a useful output belongs in the wiki.",
+      "authorization": "none"
     },
     "wiki-research": {
       "name": "wiki-research",
@@ -104,10 +77,8 @@
         "workflows/research/research.md"
       ],
       "script_hint": null,
-      "claude_description": "Run claim-level independent verification when explicitly requested or invoked by name",
-      "codex_description": "Run the reviewed wiki research workflow. Use only when the user says $wiki-research, wiki-research, /wiki-research, or explicitly asks for claim-level independent verification from this repository.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the manual high-rigor wiki research workflow with claim-level independent verification. Use only when the user explicitly says $wiki-research, wiki-research, or /wiki-research.",
+      "authorization": "none"
     },
     "wiki-setup": {
       "name": "wiki-setup",
@@ -116,10 +87,8 @@
         "workflows/maintenance/setup.md"
       ],
       "script_hint": null,
-      "claude_description": "Configure wiki/domain.md and offer optional GitHub and private-backup connection help",
-      "codex_description": "Run the initial wiki setup interview. Use when the user says $wiki-setup, wiki-setup, or setup in a fresh clone and wants to configure the context name, scope, and example questions, with optional GitHub and private-backup connection help after domain setup.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the initial wiki setup interview. Use when the user says /wiki-setup, wiki-setup, or setup in a fresh clone and wants to configure the context name, scope, and example questions, with optional GitHub and private-backup connection help after domain setup.",
+      "authorization": "none"
     },
     "wiki-synthesize": {
       "name": "wiki-synthesize",
@@ -128,10 +97,8 @@
         "workflows/maintenance/synthesize.md"
       ],
       "script_hint": null,
-      "claude_description": "Run a memo-first synthesis pass that surfaces corpus distillation candidates for review",
-      "codex_description": "Run the wiki synthesis workflow. Use when the user says $wiki-synthesize, wiki-synthesize, synthesize the wiki, run synthesis, or wants a corpus distillation pass.",
-      "authorization": "none",
-      "claude_arguments": true
+      "codex_description": "Run the wiki synthesis workflow. Use when the user says /wiki-synthesize, wiki-synthesize, synthesize the wiki, run synthesis, or wants a corpus distillation pass.",
+      "authorization": "none"
     }
   }
 }

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Regression checks for the governed schema vocabulary record."""
+"""Regression checks for the governed wiki schema vocabulary record."""
 
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 from pathlib import Path
 
 from eval_lib import Results
+import wiki_lint_contract
 from wiki_schema_vocabularies import (
     SCHEMA_VOCABULARIES_PATH,
     SchemaVocabularyError,
@@ -19,56 +19,64 @@ from wiki_schema_vocabularies import (
 results = Results()
 
 
-def schema_vocabulary_payload() -> dict[str, object]:
-    """Return one mutable copy of the live governed record."""
+def payload() -> dict[str, object]:
     return json.loads(SCHEMA_VOCABULARIES_PATH.read_text(encoding="utf-8"))
 
 
-def schema_vocabulary_case_rejects(
-    name: str,
-    payload: dict[str, object] | str,
-    expected_error: str,
-) -> None:
-    """Record one malformed record that the loader must reject."""
+def reject_case(name: str, value: dict[str, object] | str, expected: str) -> None:
     with tempfile.TemporaryDirectory(prefix="wiki-schema-vocab-") as directory:
         path = Path(directory) / "schema-vocabularies.json"
-        text = payload if isinstance(payload, str) else json.dumps(payload)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
         try:
             load_wiki_schema_vocabularies(path)
         except SchemaVocabularyError as exc:
-            results.record(name, expected_error in str(exc), str(exc))
+            results.record(name, expected in str(exc), str(exc))
         else:
-            results.record(name, False, "malformed vocabulary record was accepted")
+            results.record(name, False, "malformed registry was accepted")
 
 
 live = load_wiki_schema_vocabularies()
 results.record(
     "live-schema-vocabularies-load",
-    bool(live.confidence and live.source_types and live.related_labels),
+    "book" in live.source_types
+    and "receipt" in live.source_types
+    and "help-doc" in live.source_types,
     repr(live),
 )
-
-duplicate_confidence = schema_vocabulary_payload()
-duplicate_confidence["confidence"] = ["high", "high"]
-schema_vocabulary_case_rejects(
-    "duplicate-schema-vocabulary-value-fails",
-    duplicate_confidence,
-    "must not contain duplicates",
+results.record(
+    "lint-consumers-use-shared-registry",
+    wiki_lint_contract.VALID_CONFIDENCE == set(live.confidence)
+    and wiki_lint_contract.VALID_SOURCE_TYPE == set(live.source_types)
+    and wiki_lint_contract.VALID_AUTHORITY_KIND == set(live.authority_kinds)
+    and wiki_lint_contract.VALID_AUTHORITY_FRESHNESS == set(live.authority_freshness)
+    and wiki_lint_contract.RELATED_LABELS == set(live.related_label_names)
+    and wiki_lint_contract.STATUS_DRIFT_RELATED_LABELS
+    == set(live.related_label_names) - {"Related"},
+    "one or more lint constants drifted from the shared registry",
 )
 
-bad_label = schema_vocabulary_payload()
-bad_label["related_labels"] = [{"label": "Related"}]
-schema_vocabulary_case_rejects(
-    "malformed-related-label-fails",
-    bad_label,
-    "fields are invalid",
-)
+for field in ("confidence", "source_types", "authority_kinds", "authority_freshness"):
+    duplicate = payload()
+    values = list(duplicate[field])
+    duplicate[field] = values + [values[0]]
+    reject_case(f"duplicate-{field}-value-fails", duplicate, "must not contain duplicates")
 
-schema_vocabulary_case_rejects(
-    "duplicate-schema-vocabulary-key-fails",
+unknown = payload()
+unknown["extra"] = []
+reject_case("unknown-top-level-field-fails", unknown, "fields differ")
+reject_case(
+    "duplicate-json-key-fails",
     '{"schema_version":1,"schema_version":1}',
     "duplicate schema vocabulary key",
 )
 
-sys.exit(results.finish())
+bad_label = payload()
+bad_label["related_labels"] = [{"label": "Supports"}]
+reject_case("bad-related-label-fields-fail", bad_label, "fields are invalid")
+
+duplicate_label = payload()
+labels = list(duplicate_label["related_labels"])
+duplicate_label["related_labels"] = labels + [labels[0]]
+reject_case("duplicate-related-label-fails", duplicate_label, "must be unique")
+
+raise SystemExit(results.finish())

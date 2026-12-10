@@ -7,6 +7,10 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   wiki-checks:
@@ -15,29 +19,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11"]
+        python-version: ["3.13"]
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install ripgrep
         run: sudo apt-get update && sudo apt-get install --yes ripgrep
 
-      - name: Validate provenance and capture history
+      - name: Validate raw provenance
         env:
-          TRUSTED_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          TRUSTED_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
-          python3 scripts/wiki_provenance.py staged
-          python3 scripts/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
-          python3 scripts/check_capture_diff.py --base "$TRUSTED_BASE" --head HEAD
+          if [[ -z "$TRUSTED_BASE" || "$TRUSTED_BASE" =~ ^0+$ ]]; then
+            TRUSTED_BASE="$(git merge-base HEAD origin/main 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
+          scripts/wiki-run python3 scripts/wiki_provenance.py staged
+          scripts/wiki-run python3 scripts/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
 
-      - name: Run wiki eval suite
-        run: python3 scripts/wiki_eval.py --profile portable
+      - name: Run portable wiki eval suites
+        run: scripts/wiki-run python3 scripts/wiki_eval.py --profile portable

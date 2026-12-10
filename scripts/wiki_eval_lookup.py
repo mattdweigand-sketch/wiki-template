@@ -1,223 +1,255 @@
 #!/usr/bin/env python3
-"""Exercise bounded navigation, pagination, and large-entry behavior."""
+"""Check lookup discovery, exact excerpts, bounds, and read-only path isolation.
+
+Synthetic fixtures live outside the wiki. No private corpus is needed in CI.
+"""
 from __future__ import annotations
 
-import sys
+import random
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-from eval_lib import Results
-from wiki_lint_contract import FOLDER_TYPE
-from wiki_lookup import lookup_wiki_content, lookup_wiki_index, lookup_wiki_log
+from eval_lib import NON_MARKDOWN_LINE_SEPARATORS, Results
+from wiki_lookup import lookup_wiki_content, lookup_wiki_index
+
+
+LOOKUP_SCRIPT = Path(__file__).with_name("wiki_lookup.py")
+
+
+def snapshot(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def source_window(output: str) -> tuple[str, str]:
+    rendered = output.split("\n  ", 1)[1].removesuffix("\n")
+    source = rendered.split(" [excerpt truncated]", 1)[0]
+    if "[excerpt truncated]" in rendered:
+        source = source.removeprefix("… ").removesuffix(" …")
+    return source, rendered
 
 
 def main() -> int:
     results = Results()
-    with tempfile.TemporaryDirectory(prefix="wiki-lookup-") as directory:
-        root = Path(directory)
-        (root / "wiki").mkdir()
-        index = root / "wiki/index.md"
-        index.write_text("# Empty catalog\n")
-        (root / "wiki/log.md").write_text("# Empty log\n")
-        results.record("empty-template-catalog", "Matches: 0" in lookup_wiki_index(root))
-        results.record("empty-template-content", "Matching pages: 0;" in lookup_wiki_content(root, "widget"))
-        results.record("empty-template-log", "Entries: 0" in lookup_wiki_log(root))
-        try:
-            lookup_wiki_index(root, limit=1000)
-        except ValueError:
-            results.record("excessive-catalog-limit-rejected", True)
-        else:
-            results.record("excessive-catalog-limit-rejected", False)
-        index.write_text("# Index\n\n## Products\n" + "\n".join(
-            f"| [Widget {i}](products/widget-{i}.md) | Product {i} | medium |"
-            for i in range(60)
-        ) + "\n## Sources\n| [Widget source](sources/widget-source.md) | source | high |\n")
-        output = lookup_wiki_index(root, "widget", "products", limit=2, offset=3)
-        results.record("index-filters-and-paginates", "Matches: 60" in output and "widget-3.md" in output and "widget-4.md" in output and "widget-5.md" not in output)
-        sections = lookup_wiki_index(root)
-        results.record("empty-query-returns-catalog-not-content", "## Products" in sections and "widget-0.md" not in sections)
-        index.write_text("\n".join(f"| [Entry]({folder}/entry.md) | neutral |" for folder in FOLDER_TYPE))
-        results.record("every-configured-folder-can-be-filtered", all(
-            "Matches: 1" in lookup_wiki_index(root, folder=folder) for folder in FOLDER_TYPE))
-        index.write_text("| [Huge](products/huge.md) | " + "x" * 50000 + " |\n")
-        output = lookup_wiki_index(root, "huge")
-        results.record("oversized-index-row-is-bounded-and-marked", len(output) <= 12000 and "Output truncated" in output)
-        log = root / "wiki/log.md"
-        log.write_text("# Log\n\n## [2026-09-03] workflow | New\nNew entry.\n\n## [2026-09-02] ingest | Older\nOld entry.\n")
-        output = lookup_wiki_log(root, count=1)
-        results.record("log-loads-only-requested-entries", "New entry." in output and "Old entry." not in output)
-        results.record("log-pagination-reaches-older-entry", "Old entry." in lookup_wiki_log(root, count=1, offset=1))
-        log.write_text("## [2026-09-03] workflow | Huge\n" + "x" * 50000)
-        output = lookup_wiki_log(root)
-        results.record("long-log-lines-cannot-exceed-budget", len(output) <= 12000 and "Output truncated" in output)
-        try:
-            lookup_wiki_log(root, count=1000)
-        except ValueError:
-            results.record("unbounded-log-request-rejected", True)
-        else:
-            results.record("unbounded-log-request-rejected", False)
-    with tempfile.TemporaryDirectory(prefix="wiki-content-lookup-") as directory:
+    with tempfile.TemporaryDirectory(prefix="wiki-lookup-eval-") as directory:
         root = Path(directory)
         wiki = root / "wiki"
-        (wiki / "features").mkdir(parents=True)
+        (wiki / "concepts").mkdir(parents=True)
         (wiki / "sources").mkdir()
+        (root / "raw").mkdir()
         index = wiki / "index.md"
+        page = wiki / "concepts/choice.md"
         catalog = (
-            "| [Hybrid](features/hybrid.md) | Local processing | high |\n"
-            "| [Guide](sources/guide.md) | Setup | high |\n"
-            "| [Log](log.md) | Activity | high |\n"
+            "# Index\n## Concepts\n"
+            "| [Choice](concepts/choice.md) | Local processing |\n"
+            "## Sources\n| [Guide](sources/guide.md) | Setup |\n"
+            "## Core\n| [Log](log.md) | Activity |\n"
         )
-        index.write_text(catalog)
-        page = wiki / "features/hybrid.md"
-        page.write_text(
-            "---\ntitle: Hybrid\ntags: [metadata-only]\n---\n"
-            "# Hybrid\n## Privacy choices\nUsers can skip the file.\n"
-            "## Related pages\nrelated-only\n"
-            "## Referenced by\nbacklink-only\n"
+        index.write_text(catalog, encoding="utf-8")
+        page_text = (
+            "---\ntitle: Choice\ntags: [metadata-only]\nagent_use_cases:\n"
+            "  - When evaluating vendor claims about reliability\n---\n"
+            "# Choice\n## Privacy choices\nUsers can skip the file.\n"
+            "Users skip another file.\n## Related pages\nrelated-only\n"
+            "### Child\nrelated-child-only\n## Referenced by\nbacklink-only\n"
+            "## After links\nrestored-evidence\n"
         )
-        (wiki / "sources/guide.md").write_text("# Guide\nSkip this file.\n")
-        (wiki / "log.md").write_text("# Log\nSkip the file.\n")
-        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-        output = lookup_wiki_content(root, "skip file", "features")
-        results.record("content-recovers-catalog-miss",
-                       "Matches: 0;" in lookup_wiki_index(root, "skip file")
-                       and "features/hybrid.md:7: Hybrid — Privacy choices" in output
-                       and "Users can skip the file." in output and "sources/guide.md" not in output)
+        page.write_text(page_text, encoding="utf-8")
+        (wiki / "sources/guide.md").write_text("# Guide\nSkip this file.\n", encoding="utf-8")
+        (wiki / "concepts/unlisted.md").write_text("unlisted-only skip file\n", encoding="utf-8")
+        (wiki / "log.md").write_text("root-only skip file\n", encoding="utf-8")
+        (root / "raw/private.md").write_text("raw-only skip file\n", encoding="utf-8")
+        before = snapshot(root)
+        output = lookup_wiki_content(root, "SKIP file", "concepts")
+        results.record("body-recovers-catalog-miss", "Matches: 0;" in lookup_wiki_index(root, "skip file")
+                       and "Matching pages: 1;" in output
+                       and "wiki/concepts/choice.md:9 | Choice | Privacy choices" in output
+                       and "Users can skip the file." in output)
+        results.record("one-match-per-page", "another file" not in output)
         output = lookup_wiki_content(root, "skip file", limit=1, offset=1)
-        results.record("content-pagination-and-root-exclusion",
-                       "Matching pages: 2;" in output and "sources/guide.md:2" in output
-                       and "features/hybrid.md:" not in output and "wiki/log.md:" not in output)
-        for query in ("metadata-only", "related-only", "backlink-only", "zzq_nonexistent_7391"):
-            results.record("content-excludes-" + query,
-                           "Matching pages: 0;" in lookup_wiki_content(root, query))
-        results.record("content-read-only", before == {
-            p: p.read_bytes() for p in root.rglob("*") if p.is_file()
-        })
-        for kwargs in ({"query": ""}, {"query": " "},
-                       {"query": "skip", "limit": 0},
-                       {"query": "skip", "folder": "../features"}, {"query": "skip", "folder": "typo"},
-                       {"query": "skip", "limit": 13}, {"query": "skip", "offset": -1}):
-            try:
-                lookup_wiki_content(root, **kwargs)
-            except ValueError:
-                results.record("content-rejects-invalid-" + str(kwargs), True)
-            else:
-                results.record("content-rejects-invalid-" + str(kwargs), False)
-        for relative in ("../outside.md", str(root / "outside.md"), "features/../sources/guide.md", "features/escape.md", "features/cross.md"):
-            (root / "outside.md").write_text("skip file")
-            if relative == "features/escape.md":
-                (wiki / relative).symlink_to(root / "outside.md")
-            elif relative == "features/cross.md":
-                (wiki / relative).symlink_to(wiki / "sources/guide.md")
-            index.write_text(f"| [Escape]({relative}) | Test | low |\n")
-            try:
-                lookup_wiki_content(root, "skip file")
-            except ValueError:
-                results.record("content-confines-" + relative, True)
-            else:
-                results.record("content-confines-" + relative, False)
-        index.write_text(catalog)
-        page.write_text("---\ntitle: Unclosed\nskip file\n")
+        results.record("content-pagination", "Matching pages: 2;" in output
+                       and "wiki/sources/guide.md:2" in output and "choice.md:" not in output)
+        results.record("wrong-folder-miss", "Matching pages: 0;" in lookup_wiki_content(root, "skip file", "projects"))
+        results.record("broadening-recovers", "Matching pages: 2;" in lookup_wiki_content(root, "skip file"))
+        for query in ("metadata-only", "related-only", "related-child-only", "backlink-only",
+                      "unlisted-only", "root-only", "raw-only", "zzq_nonexistent_7391"):
+            results.record("exclude-" + query, "Matching pages: 0;" in lookup_wiki_content(root, query))
+        results.record("evidence-after-excluded-section", "choice.md:18" in lookup_wiki_content(root, "restored-evidence"))
+        results.record("metadata-is-navigation-only",
+                       "vendor claims" in page_text and "Matching pages: 0;" in lookup_wiki_content(root, "vendor claims reliability"))
+        results.record("no-filter-index-headings", "## Concepts" in lookup_wiki_index(root) and "choice.md" not in lookup_wiki_index(root))
+        output = lookup_wiki_index(root, "", "sources")
+        results.record("index-folder-filter", "guide.md" in output and "choice.md" not in output)
+        output = lookup_wiki_index(root, "", "concepts", offset=1)
+        results.record("index-offset-past-end", "returned: 0" in output and "next page" not in output)
+        results.record("root-catalog-navigation", "log.md" in lookup_wiki_index(root, "activity"))
+        results.record("lookup-does-not-write", before == snapshot(root))
+
+        for kind, lookup in (("index", lookup_wiki_index), ("content", lookup_wiki_content)):
+            for kwargs in ({"folder": "typo"}, {"folder": "concepts/"}, {"folder": "../raw"},
+                           {"limit": 13}, {"limit": 0}, {"offset": -1}):
+                try:
+                    lookup(root, "skip", **kwargs)
+                except ValueError:
+                    results.record(f"{kind}-rejects-{kwargs}", True)
+                else:
+                    results.record(f"{kind}-rejects-{kwargs}", False)
         try:
-            lookup_wiki_content(root, "skip file")
+            lookup_wiki_content(root, " \t")
         except ValueError:
-            results.record("content-rejects-malformed-frontmatter", True)
+            results.record("content-rejects-empty-query", True)
         else:
-            results.record("content-rejects-malformed-frontmatter", False)
-        page.write_text("# Hybrid\nskip file " + "x" * 20000)
-        output = lookup_wiki_content(root, "skip file", "features")
-        results.record("content-bounds-excerpt", "[excerpt truncated]" in output and len(output) < 1500)
-        for name, line, query, missing in (
+            results.record("content-rejects-empty-query", False)
+
+        unsafe_paths = ("../outside.md", str(root / "outside.md"), "concepts/../sources/guide.md",
+                        "concepts//choice.md", "concepts/./choice.md", "concepts\\choice.md",
+                        "concepts/missing.md", "concepts/escape.md", "concepts/cross-folder.md")
+        (root / "outside.md").write_text("skip file", encoding="utf-8")
+        (wiki / "concepts/escape.md").symlink_to(root / "outside.md")
+        (wiki / "concepts/cross-folder.md").symlink_to(wiki / "sources/guide.md")
+        for relative in unsafe_paths:
+            index.write_text(f"| [Unsafe]({relative}) | skip file |\n", encoding="utf-8")
+            for kind, lookup in (("index", lookup_wiki_index), ("content", lookup_wiki_content)):
+                try:
+                    lookup(root, "skip file")
+                except ValueError as exc:
+                    results.record(f"{kind}-rejects-path-{relative}", bool(str(exc)))
+                else:
+                    results.record(f"{kind}-rejects-path-{relative}", False)
+        index.write_text(catalog, encoding="utf-8")
+        page.write_text("---\ntitle: Unclosed\nskip file\n", encoding="utf-8")
+        failed = subprocess.run([sys.executable, "-B", str(LOOKUP_SCRIPT), "content", "--query", "skip file"],
+                                cwd=root, capture_output=True, text=True)
+        results.record("cli-malformed-page-names-path", failed.returncode == 2
+                       and "wiki/concepts/choice.md" in failed.stderr and "closing" in failed.stderr
+                       and "Traceback" not in failed.stderr)
+
+        # Every returned source window must be a literal substring of its source.
+        cases = [
             ("late", "x" * 700 + " privacy gate " + "z" * 100, "privacy gate", False),
             ("dispersed", "privacy " + "x" * 700 + " gate", "privacy gate", True),
             ("repeated", "privacy " + "x" * 700 + " privacy gate", "privacy gate", False),
             ("unicode", "ß" * 600 + " Straße gate " + "z" * 600, "STRASSE gate", False),
             ("overlapping", "x" * 600 + " ababa " + "z" * 600, "aba bab", False),
-            ("duplicate-terms", "x" * 700 + " privacy gate", "privacy privacy gate", False),
+            ("duplicates", "x" * 700 + " privacy gate", "privacy privacy gate", False),
+            ("whitespace", "  privacy gate  \t", "privacy gate", False),
             ("short", "privacy gate choices", "privacy gate", False),
-            ("whitespace", "  privacy gate choices  ", "privacy gate", False),
-            ("oversized-term", "q" * 501, "q" * 501, True),
-            ("closest", "privacy " + "x" * 200 + " gate " + "z" * 600 + "privacy gate", "privacy gate", False),
-        ):
-            page.write_text("# Hybrid\n## Choices\n" + line + "\n")
-            output = lookup_wiki_content(root, query, "features")
-            excerpt = output.split("\n  ", 1)[1].rstrip("\n")
-            source = excerpt.split(" [excerpt truncated]", 1)[0]
-            if source.startswith("… "):
-                source = source[2:]
-            if source.endswith(" …"):
-                source = source[:-2]
-            results.record("content-window-" + name,
-                           "features/hybrid.md:3:" in output
-                           and source in line and len(source) == min(len(line), 500)
-                           and (name != "closest" or "privacy gate" in source)
-                           and ("[some query terms omitted; open source line]" in excerpt) == missing
+            ("long-term", "x" * 600 + "q" * 501, "q" * 501, True),
+        ]
+        for name, line, query, missing in cases:
+            page.write_text("# Choice\n## Choices\n" + line + "\n", encoding="utf-8")
+            output = lookup_wiki_content(root, query, "concepts")
+            source, rendered = source_window(output)
+            results.record("exact-window-" + name,
+                           "choice.md:3 | choice | Choices" in output
+                           and source in line and len(source) <= 500
+                           and ("[some query terms omitted; open source line]" in rendered) == missing
                            and (missing or all(word in source.casefold() for word in query.casefold().split()))
-                           and (len(line) > 500 or excerpt == line))
-        page.write_text("---\ntitle: " + "x" * 20000 + "\n---\nskip file\n")
-        output = lookup_wiki_content(root, "skip file", "features")
-        results.record("content-bounds-total-output", len(output) <= 12000 and "Output truncated" in output)
-        page.write_text("# Hybrid\nskip\nfile\n")
-        results.record("content-requires-same-line", "Matching pages: 0;" in
-                       lookup_wiki_content(root, "skip file", "features"))
-        page.write_text("# Hybrid\n## Related pages\n### Child\nnested-hidden\n"
-                        "## Evidence\nrestored-visible\n")
-        results.record("content-section-boundaries", "Matching pages: 0;" in
-                       lookup_wiki_content(root, "nested-hidden", "features")
-                       and "features/hybrid.md:6:" in
-                       lookup_wiki_content(root, "restored-visible", "features"))
-        for malformed in ("---broken\nskip file", "---\ntitle: A\ntitle: B\n---\nskip file",
-                          '---\ntitle: "Unclosed\n---\nskip file'):
-            page.write_text(malformed)
-            try:
-                lookup_wiki_content(root, "skip file", "features")
-            except ValueError:
-                results.record("content-malformed-parser-contract", True)
-            else:
-                results.record("content-malformed-parser-contract", False)
-        rows = []
-        for i in range(13):
-            relative = f"features/item-{i}.md"
-            (wiki / relative).write_text("# Item\nskip file\nskip file again\n")
-            rows.append(f"| [Item]({relative}) | fixture |")
-        index.write_text("\n".join(rows + rows[:1]))
+                           and (len(line) > 500 or source == line))
+
+        rng = random.Random(7391)
+        generated_ok = True
+        for _ in range(100):
+            line = "ß" * rng.randrange(800) + " Straße " + "x" * rng.randrange(700) + " gate " + "z" * rng.randrange(800)
+            page.write_text("# Choice\n" + line + "\n", encoding="utf-8")
+            output = lookup_wiki_content(root, "strasse gate", "concepts")
+            source, rendered = source_window(output)
+            missing = not all(word in source.casefold() for word in ("strasse", "gate"))
+            can_fit = line.index("gate") + 4 - line.index("Straße") <= 500
+            generated_ok &= (source in line and len(source) <= 500
+                             and ("[some query terms omitted; open source line]" in rendered) == missing
+                             and (not can_fit or not missing) and "choice.md:2" in output)
+        results.record("100-seeded-unicode-source-windows", generated_ok)
+
+        page.write_bytes(b"---\r\ntitle: Choice\r\n---\r\n## Real section\r\n```md\r\n# False heading\r\n```\r\n  privacy gate  \r\n")
+        output = lookup_wiki_content(root, "privacy gate", "concepts")
+        results.record("crlf-and-fenced-heading", "choice.md:8 | Choice | Real section" in output
+                       and source_window(output)[0] == "  privacy gate  ")
+        # Only LF, CRLF and CR end a line. Another separator inside a line must
+        # not shift the reported line number, relabel the section, or open an
+        # excluded generated section.
+        for sep in NON_MARKDOWN_LINE_SEPARATORS:
+            code = f"U+{ord(sep):04X}"
+            page.write_text(
+                "# Choice\n## Real section\nalpha" + sep + "## Fake heading\nsepneedle here\n",
+                encoding="utf-8",
+            )
+            output = lookup_wiki_content(root, "sepneedle", "concepts")
+            results.record(f"separator-{code}-keeps-line-number-and-section",
+                           "choice.md:4 | choice | Real section" in output, output)
+            page.write_text(
+                "# Choice\n## Real section\nbefore" + sep + "## Referenced by\nsepneedle here\n",
+                encoding="utf-8",
+            )
+            output = lookup_wiki_content(root, "sepneedle", "concepts")
+            results.record(f"separator-{code}-does-not-open-excluded-section",
+                           "Matching pages: 1;" in output
+                           and "choice.md:4 | choice | Real section" in output, output)
+        # Catalog line numbers follow the same line model as page line numbers.
+        for sep in NON_MARKDOWN_LINE_SEPARATORS:
+            code = f"U+{ord(sep):04X}"
+            index.write_text(
+                "# Index\n## Concepts\n"
+                "| [Choice](concepts/choice.md) | Local" + sep + "catalogword |\n"
+                "| [Guide](sources/guide.md) | catnum-needle |\n"
+                "## Sources\n",
+                encoding="utf-8",
+            )
+            results.record(f"separator-{code}-catalog-row-stays-whole",
+                           "wiki/index.md:3:" in lookup_wiki_index(root, "catalogword"),
+                           lookup_wiki_index(root, "catalogword"))
+            results.record(f"separator-{code}-keeps-catalog-row-number",
+                           "wiki/index.md:4:" in lookup_wiki_index(root, "catnum-needle"),
+                           lookup_wiki_index(root, "catnum-needle"))
+            results.record(f"separator-{code}-keeps-catalog-heading-number",
+                           "wiki/index.md:5: ## Sources" in lookup_wiki_index(root),
+                           lookup_wiki_index(root))
+        index.write_text(catalog, encoding="utf-8")
+        page.write_text("# Choice\nprivacy\ngate\n", encoding="utf-8")
+        results.record("same-line-only", "Matching pages: 0;" in lookup_wiki_content(root, "privacy gate"))
+        page.write_text("# Choice\nEnforced by `scripts/capture_gate.py` in prose.\n```\n`fenced_decoy.py`\n```\n", encoding="utf-8")
+        results.record(
+            "content-matches-inline-code-but-not-fenced-code",
+            "Matching pages: 1;" in lookup_wiki_content(root, "capture_gate.py")
+            and "Matching pages: 0;" in lookup_wiki_content(root, "fenced_decoy.py"),
+        )
+
+        index.write_text("## Concepts\n" + "".join(
+            f"| [Page {n}](concepts/page-{n}.md) | Test entry |\n" for n in range(15)
+        ), encoding="utf-8")
+        for n in range(15):
+            (wiki / f"concepts/page-{n}.md").write_text("# Page\nskip file\n", encoding="utf-8")
         output = lookup_wiki_content(root, "skip file")
-        results.record("content-default-limit-order-and-deduplication",
-                       "Matching pages: 13; offset: 0; returned: 12." in output
-                       and "--offset 12" in output and "item-12.md:" not in output
-                       and output.count("wiki/features/item-0.md:") == 1
-                       and output.index("item-2.md:") < output.index("item-10.md:"))
-        results.record("content-last-and-empty-page",
-                       "item-12.md:2:" in lookup_wiki_content(root, "skip file", offset=12)
-                       and "returned: 0." in lookup_wiki_content(root, "skip file", offset=13))
-        outside = root / "external-folder"
-        outside.mkdir()
-        (outside / "item.md").write_text("skip file")
-        (wiki / "concepts").symlink_to(outside, target_is_directory=True)
-        index.write_text("| [Escape](concepts/item.md) | fixture |")
+        results.record("twelve-page-default", "returned: 12" in output and "page-11.md:" in output and "page-12.md:" not in output)
+        results.record("catalog-order", output.index("page-2.md:") < output.index("page-10.md:"))
+        output = lookup_wiki_index(root, "test", limit=2, offset=3)
+        results.record("index-pagination", "page-3.md" in output and "page-4.md" in output and "page-5.md" not in output)
+        index.write_text(catalog + "| [Duplicate](concepts/choice.md) | Test |\n", encoding="utf-8")
+        page.write_text("skip file", encoding="utf-8")
+        results.record("duplicate-path-deduplication", "Matching pages: 2;" in lookup_wiki_content(root, "skip file"))
+        page.write_text("---\ntitle: " + "x" * 20000 + "\n---\nskip file\n", encoding="utf-8")
+        output = lookup_wiki_content(root, "skip file")
+        results.record("content-output-cap", len(output) <= 12000 and "Output truncated" in output)
+        index.write_text("| [Choice](concepts/choice.md) | " + "x" * 20000 + " |\n", encoding="utf-8")
+        output = lookup_wiki_index(root, "choice")
+        results.record("index-output-cap", len(output) <= 12000 and "Output truncated" in output)
+
+        index.write_text("# Empty index\n", encoding="utf-8")
+        results.record("empty-catalog", "Matches: 0;" in lookup_wiki_index(root)
+                       and "Matching pages: 0;" in lookup_wiki_content(root, "skip"))
+        index.unlink()
+        failed = subprocess.run([sys.executable, "-B", str(LOOKUP_SCRIPT), "index"], cwd=root, capture_output=True, text=True)
+        results.record("missing-catalog-error", failed.returncode == 2 and "wiki/index.md" in failed.stderr and "Traceback" not in failed.stderr)
+        index.symlink_to(root / "outside.md")
         try:
-            lookup_wiki_content(root, "skip file")
+            lookup_wiki_content(root, "skip")
         except ValueError:
-            results.record("content-confines-folder-symlink", True)
+            results.record("catalog-symlink-rejected", True)
         else:
-            results.record("content-confines-folder-symlink", False)
-        index.write_text("# Empty template\n")
-        (wiki / "domain.md").write_text("---\norg: <Organization name>\n---\n")
-        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-        command = [sys.executable, "-B", str(Path(__file__).with_name("wiki_lookup.py").resolve()), "content"]
-        for args in ([], ["--query", ""], ["--query", "skip", "--limit", "0"],
-                     ["--query", "skip", "--limit", "13"], ["--query", "skip", "--limit", "abc"],
-                     ["--query", "skip", "--offset", "-1"], ["--query", "skip", "--folder", "raw"]):
-            proc = subprocess.run(command + args, cwd=root, capture_output=True, text=True)
-            results.record("content-cli-invalid-" + repr(args), proc.returncode == 2 and not proc.stdout)
-        proc = subprocess.run(command + ["--query", "skip"], cwd=root, capture_output=True, text=True)
-        results.record("content-cli-unconfigured-template", proc.returncode == 0 and "Matching pages: 0;" in proc.stdout)
-        results.record("content-cli-read-only", before == {
-            p: p.read_bytes() for p in root.rglob("*") if p.is_file()
-        })
+            results.record("catalog-symlink-rejected", False)
     return results.finish()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

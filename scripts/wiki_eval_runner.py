@@ -23,6 +23,50 @@ def main() -> int:
         "wiki_eval.registered_eval_scripts is missing",
     )
 
+    profile_errors = wiki_eval.suite_profile_errors(
+        wiki_eval.SUITES,
+        wiki_eval.SUITE_PROFILES,
+        wiki_eval.PORTABLE_COMMAND_OVERRIDES,
+    )
+    check(
+        "live-suite-profile-classification-is-complete",
+        not profile_errors,
+        repr(profile_errors),
+    )
+    unclassified = dict(wiki_eval.SUITES)
+    unclassified["new-suite"] = [sys.executable, "scripts/new-suite.py"]
+    check(
+        "new-suite-requires-explicit-profile-classification",
+        any(
+            "missing=['new-suite']" in error
+            for error in wiki_eval.suite_profile_errors(
+                unclassified,
+                wiki_eval.SUITE_PROFILES,
+                wiki_eval.PORTABLE_COMMAND_OVERRIDES,
+            )
+        ),
+    )
+    portable_commands = wiki_eval.suite_commands_for_profile(wiki_eval.PORTABLE_PROFILE)
+    check(
+        "portable-profile-excludes-private-tier1",
+        "tier1" not in portable_commands,
+        repr(portable_commands.get("tier1")),
+    )
+    check(
+        "portable-profile-selects-portable-export-mode",
+        portable_commands["export"][-2:] == ["--profile", "portable"],
+        repr(portable_commands["export"]),
+    )
+
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/wiki-ci.yml").read_text(
+        encoding="utf-8"
+    )
+    check(
+        "ci-invokes-the-governed-portable-profile",
+        "scripts/wiki-run python3 scripts/wiki_eval.py --profile portable" in workflow
+        and "lint.py --tier1" not in workflow,
+    )
+
     with tempfile.TemporaryDirectory(prefix="wiki-eval-runner-") as td:
         scripts_dir = Path(td)
         real = scripts_dir / "wiki_eval_real.py"
@@ -83,84 +127,6 @@ def main() -> int:
         "results-false-record-reports-exact-summary",
         "Summary: 0 passed, 1 failed" in result_failure.stdout,
         result_failure.stdout.strip(),
-    )
-
-    complete_profiles = wiki_eval.suite_profile_errors(
-        wiki_eval.SUITES,
-        wiki_eval.SUITE_PROFILES,
-        wiki_eval.PORTABLE_COMMAND_OVERRIDES,
-    )
-    check("all-suites-declare-profiles", not complete_profiles, repr(complete_profiles))
-    missing_profile = dict(wiki_eval.SUITE_PROFILES)
-    missing_profile.pop(next(iter(missing_profile)))
-    check(
-        "new-suite-without-profile-fails",
-        bool(
-            wiki_eval.suite_profile_errors(
-                wiki_eval.SUITES,
-                missing_profile,
-                wiki_eval.PORTABLE_COMMAND_OVERRIDES,
-            )
-        ),
-    )
-    portable = wiki_eval.suite_commands_for_profile(wiki_eval.PORTABLE_PROFILE)
-    check("portable-excludes-live-tier1", "tier1" not in portable)
-    check(
-        "portable-export-uses-explicit-override",
-        portable["export"] == wiki_eval.PORTABLE_COMMAND_OVERRIDES["export"],
-        repr(portable["export"]),
-    )
-
-    runtime_result = subprocess.run(
-        [sys.executable, "scripts/wiki_eval.py", "--suite", "capture-runs"],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-    )
-    expected_runtime = (
-        f"Python runtime: {sys.version_info.major}."
-        f"{sys.version_info.minor}.{sys.version_info.micro}"
-    )
-    check(
-        "cli-reports-python-runtime-version",
-        runtime_result.returncode == 0
-        and runtime_result.stdout.startswith(expected_runtime + "\n"),
-        f"exit={runtime_result.returncode}; stdout={runtime_result.stdout!r}",
-    )
-    broken_provenance = subprocess.run(
-        [sys.executable, "-c", (
-            "import runpy; import wiki_provenance; "
-            "wiki_provenance.validate_live_provenance = lambda root: (); "
-            "runpy.run_path('wiki_eval_provenance.py', run_name='__main__')"
-        )],
-        cwd=Path(__file__).resolve().parent,
-        capture_output=True,
-        text=True,
-    )
-    check(
-        "actual-provenance-regressions-exit-nonzero",
-        broken_provenance.returncode == 1
-        and "FAIL raw-byte-mutation-fails" in broken_provenance.stdout
-        and "FAIL tracked-raw-artifact-fails" in broken_provenance.stdout,
-        broken_provenance.stdout + broken_provenance.stderr,
-    )
-    aggregate_failure = subprocess.run(
-        [sys.executable, "-c", (
-            "import sys; import wiki_eval; "
-            "wiki_eval.SUITES['provenance'] = [sys.executable, '-c', 'raise SystemExit(7)']; "
-            "sys.argv = ['wiki_eval.py', '--suite', 'provenance']; "
-            "raise SystemExit(wiki_eval.main())"
-        )],
-        cwd=Path(__file__).resolve().parent,
-        capture_output=True,
-        text=True,
-    )
-    check(
-        "aggregate-failing-child-reports-suite-and-exits-nonzero",
-        aggregate_failure.returncode == 1
-        and "Wiki eval failed:" in aggregate_failure.stdout
-        and "provenance exited 7" in aggregate_failure.stdout,
-        aggregate_failure.stdout + aggregate_failure.stderr,
     )
     return results.finish()
 

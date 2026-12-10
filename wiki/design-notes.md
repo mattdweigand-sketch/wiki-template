@@ -2,7 +2,7 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-09-03
+updated: 2026-12-10
 ---
 
 # Design Notes
@@ -11,53 +11,38 @@ Durable reasons for the live wiki design.
 
 ## Ready-to-use clone
 
-A fresh clone is operational immediately. The user customizes `wiki/domain.md` through ordinary edits instead of running a separate initializer.
+A fresh clone is operational immediately. The user customizes [`domain.md`](domain.md) through `wiki-setup` or ordinary edits instead of running a structural migration.
 
 ## Governed entity catalog
 
-`scripts/entity-catalog.json` owns supported entity types and folder mappings. `scripts/wiki_entity_catalog.py` validates and exposes it.
+`scripts/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `scripts/wiki_entity_catalog.py` validates and exposes it, and `scripts/check_schema_doc_parity.py` keeps documentation enumerations aligned.
 
 Every governed entity folder ships with the template. Unused folders stay empty, so changing the domain does not change workflow capabilities or require structural migration.
 
 ## Raw artifacts stay immutable
 
-Raw source bytes stay local and read-only after placement. The wiki interprets sources without rewriting them.
+Raw source bytes stay local and read-only after placement. Git tracks exact path, size, and SHA-256 identities in `scripts/raw-artifacts.json` and source summaries in `wiki/sources/`, never private source bytes.
 
 ## Source pages are the citation surface
 
-Entity pages cite `wiki/sources/` pages where possible. Source pages give agents a short evidence view before they open raw files.
+Entity pages cite `wiki/sources/` pages where possible. Source pages give agents a dense evidence view before they open raw files.
 
 ## Confidence and contradictions are first class
 
 Pages state confidence. Conflicting claims go in [[contradictions]] before an owner page changes.
 
-## Moving facts have one owner
+## Single-source current-state convention
 
-Statuses, dates, prices, targets, and other changing values live on one owner page. Other pages link to that owner.
+Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one registered owner page (`scripts/current-state-owners.json`) with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, `wiki/primer.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
 
-## Backlinks are generated
+## Catalog and backlinks are synchronized deterministically
 
-Agents write `## Related pages`. `scripts/rebuild_referenced_by.py` owns `## Referenced by`.
+Agents write `## Related pages`. `scripts/rebuild_referenced_by.py` owns `## Referenced by`, and `scripts/rebuild_index.py` synchronizes `wiki/index.md` while preserving curated row order and summaries.
 
-## No app is required
+## Durable writes without a separate transaction directory
 
-The wiki uses Markdown, Python, and vendor-neutral workflows.
+`scripts/_durable_files.py` provides `O_NOFOLLOW` single-link regular-file reads, stable advisory locks, synced temp-file replacements, and rollback-capable `atomic_write_batch` installations. `scripts/capture_gate.py` prepares, previews, and atomically installs approved capture targets alongside `scripts/capture-runs.jsonl`.
 
+## Bounded navigation and commit-bound test proof
 
-## Reviewed text remains tied to its evidence
-
-Independent review checks claim support and scope. Deterministic validation checks that the cited files belong to the captured source closure and actually contain the decisive quotation. Response drafts select claim IDs; the renderer supplies captured text and source links. Neither hash agreement nor a matching quotation proves semantic support.
-
-## Validate history where a change entered
-
-Capture records describe a particular application. Checking their introducing commits permits later routine corrections while detecting invalid captures even after a revert. Provenance uses the same historical scope within its existing owner, `wiki_provenance.py`, without adding a second raw registry or tracking private source bytes. Legacy capture records cannot prove file modes they never recorded.
-
-## Two finishes with one log renderer
-
-Routine work finishes through backlink generation, a serialized log write, and one full lint run. Approved work stages all those postimages before approval and finishes with validation only. Both paths use the same log rendering rules and existing durable write primitives; the approval gate remains the only transactional capture engine.
-
-Complete archives can validate their present raw/source closure and finish routine work without Git. They cannot reconstruct uncommitted changes or historical raw bytes. Failed routine finalization is retryable but does not roll back prior authored work.
-
-## Navigation reads the authored catalog
-
-Bounded catalog and log lookup reduces default loading without adding an index registry or cache. Explicit audits can still read whole files. The configured domain, setup flow, and entity catalog remain independent of these helpers.
+`scripts/wiki_lookup.py` (`index`, `content`, `glossary`) bounds catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `scripts/wiki-run` pins Python 3.13 execution, and `scripts/test_proof.py` records commit-bound full-profile evaluation proof in `.git/` enforced by `scripts/hooks/pre-push`.

@@ -13,9 +13,9 @@ from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
 
 
 PROMPT_ARTIFACT_REGISTRY = Path("scripts/prompt-artifacts.json")
+# Retired Claude paths remain discoverable in older restored backups.
 ROOT_PROMPT_PATHS = {
-    "AGENTS.md", "CLAUDE.md", "CONTEXT.md", "README.md", "REFERENCES.md",
-    "wiki/domain.md", "scripts/CONTEXT.md",
+    "AGENTS.md", "CLAUDE.md", "CONTEXT.md", "GEMINI.md", "README.md", "REFERENCES.md",
 }
 GENERATED_PROMPT_ROOTS = (Path(".agents/skills"), Path(".claude/commands"))
 REVIEW_TRIGGERS = ["harness-change", "model-change"]
@@ -27,7 +27,9 @@ COLLECTION_FIELDS = {
 
 def expected_prompt_artifact_paths(repo_root: Path) -> list[str]:
     """Return every canonical prompt path governed by the registry."""
-    paths = {path for path in ROOT_PROMPT_PATHS if (repo_root / path).is_file()}
+    paths = {
+        path for path in ROOT_PROMPT_PATHS if (repo_root / path).is_file()
+    }
     paths.update(
         path.relative_to(repo_root).as_posix()
         for path in (repo_root / "workflows").rglob("*.md")

@@ -7,8 +7,9 @@ import re
 from datetime import date
 from pathlib import Path
 
+from _evidence_fidelity import EvidenceError, extract_evidence_source_slugs
 from _repo_paths import EXISTING_FILE, RepoPathError, is_http_url, resolve_repo_path
-from _wiki_parse import authored_body_view, dangling_slugs, evidentiary_view, section_body
+from _wiki_parse import LINK_RE
 from wiki_lint_contract import (
     AUTHORITY_ANCHOR_FIELDS,
     AUTHORITY_METADATA_FIELDS,
@@ -329,11 +330,16 @@ def check_source_refs(ctx: PageContext) -> LintFailures:
 def check_dangling_links(ctx: PageContext) -> LintFailures:
     """Wikilinks resolve to a real page. Code spans are stripped (a [[link]]
     inside a code example is not a failure); the shared dangling_slugs helper
-    keeps this in lockstep with the meta-page dangling check."""
+    keeps this in lockstep with the Tier-2 meta-page dangling check."""
     if ctx.frontmatter_error:
         return []
+    slugs = [
+        slug
+        for slug in LINK_RE.findall(ctx.parsed.authored_link_view)
+        if not slug.endswith("/") and slug not in ctx.valid_slugs
+    ]
     return [("dangling-link", ctx.rel, f"[[{slug}]] resolves to nothing")
-            for slug in dangling_slugs(ctx.text, ctx.valid_slugs)]
+            for slug in slugs]
 
 
 def check_synthesis_not_cited(ctx: PageContext) -> LintFailures:
@@ -351,23 +357,47 @@ def check_synthesis_not_cited(ctx: PageContext) -> LintFailures:
             if item == "synthesis" or "[[synthesis]]" in item:
                 fails.append(("synthesis-as-source", ctx.rel,
                               "sources: cites the synthesis ledger; cite the original pages"))
-    scan = evidentiary_view(ctx.text)
+    scan = ctx.parsed.evidentiary_view
     for _ in re.finditer(r"\(sources?:[^)]*\[\[synthesis\]\]", scan, re.I):
         fails.append(("synthesis-as-source", ctx.rel,
                       "body cites [[synthesis]] as a source; cite the original pages"))
     return fails
 
 
+def check_citation_tags(ctx: PageContext) -> LintFailures:
+    """Explicit source citation tags must parse the way the evidence sampler
+    parses them. build_evidence_sample.py reads every non-source entity page
+    through evidentiary_line_views and stops on a tag that
+    extract_evidence_source_slugs rejects, so Tier-1 fails the same tag first.
+    The check calls that parser and that line view directly, so code spans,
+    fenced examples, frontmatter, and generated Referenced by sections are
+    masked exactly as the sampler masks them and the two cannot drift.
+    sources/ pages are exempt: they quote original material, which can carry
+    an attribution such as "(source: Redis CEO quote cited in video)", and the
+    sampler never reads them. Meta pages are outside the entity registries and
+    outside the sampler."""
+    if ctx.folder == "sources":
+        return []
+    fails = []
+    for line_number, _line, visible in ctx.parsed.evidentiary_line_views():
+        try:
+            extract_evidence_source_slugs(visible)
+        except EvidenceError as exc:
+            fails.append(("citation-tag", ctx.rel, f"line {line_number}: {exc}"))
+    return fails
+
+
 def check_related_labels(ctx: PageContext) -> LintFailures:
-    """Related-pages labels come from the governed schema vocabulary. A bullet
+    """Related-pages relationship labels come from the fixed vocabulary
+    (RELATED_LABELS here; the meanings table lives in REFERENCES.md). A bullet
     may be untyped ("- [[page]]"), but a "Label:" prefix on a bullet that carries
     a [[link]] must be one of the six labels. A plain prose bullet ("- Note:
     ...", a page-to-create) is permitted by SCHEMA and is not an attempted
     typed label."""
     fails = []
-    related = section_body(ctx.text, "Related pages")
+    related = ctx.parsed.section_body("Related pages")
     if related is not None:
-        for line in authored_body_view(related).splitlines():
+        for line in related.splitlines():
             lm = re.match(r"^-\s+([A-Za-z][A-Za-z ]*?):\s", line)
             if lm and "[[" in line and lm.group(1) not in RELATED_LABELS:
                 fails.append(("related-label", ctx.rel,
@@ -382,7 +412,7 @@ def check_open_questions(ctx: PageContext) -> LintFailures:
     so it gates like the other structural mandates."""
     if ctx.folder == "sources":
         return []
-    if not re.search(r"^##+ Open questions", evidentiary_view(ctx.text), re.M | re.I):
+    if not re.search(r"^##+ Open [Qq]uestions", ctx.text, re.M):
         return [("open-questions", ctx.rel, "missing Open questions / gaps section")]
     return []
 
@@ -399,13 +429,11 @@ def check_confidence_restate(ctx: PageContext) -> LintFailures:
     fails = []
     conf = ctx.fm.get("confidence")
     if conf in ("low", "contested"):
-        ab = evidentiary_view(ctx.text)
+        ab = ctx.parsed.evidentiary_view
         if not re.search(r"confidence", ab, re.I):
             fails.append(("confidence-restate", ctx.rel,
                           f"confidence '{conf}' not restated in body"))
-        if conf == "contested" and not re.search(
-            r"^##[ \t]+Disagreement(?:[ \t]+#+)?[ \t]*$", ab, re.M | re.I
-        ):
+        if conf == "contested" and "## Disagreement" not in ab:
             fails.append(("confidence-restate", ctx.rel,
                           "contested page lacks a Disagreement section"))
     return fails
@@ -438,6 +466,7 @@ TIER1_PAGE_CHECKS: tuple[Tier1Check, ...] = (
     check_source_refs,
     check_dangling_links,
     check_synthesis_not_cited,
+    check_citation_tags,
     check_related_labels,
     check_open_questions,
     check_confidence_restate,

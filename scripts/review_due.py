@@ -45,7 +45,8 @@ def collect_due_reviews(
     root: Path,
     today: date,
 ) -> tuple[list[tuple[int, str, str]], list[tuple[str, str]]]:
-    due, bad = [], []
+    due: list[tuple[int, str, str]] = []
+    bad: list[tuple[str, str]] = []
     for p in get_entity_pages(root):
         try:
             fm = frontmatter_block(p.read_text(encoding="utf-8"))
@@ -56,6 +57,8 @@ def collect_due_reviews(
             continue
         rel = str(p.relative_to(root))
         val = m.group(1).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1].strip()
         if not val:
             continue  # bare 'review_by:' means not enrolled; lint skips it too
         if not DATE_RE.match(val):
@@ -89,6 +92,9 @@ def main() -> int:
         for rel, val in bad:
             print(f"  {rel}: '{val}'")
     return 0  # informational: a review backlog is not a failure
+
+
+__all__ = ["collect_due_reviews"]
 
 
 if __name__ == "__main__":

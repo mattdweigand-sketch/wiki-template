@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Review clock and removal evidence for template agent-facing prompt artifacts.",
+  "description": "Review clock and removal evidence for canonical agent-facing prompt artifacts.",
   "review_triggers": [
     "harness-change",
     "model-change"
@@ -16,69 +16,48 @@
         ".agents/skills/wiki-ingest/SKILL.md",
         ".agents/skills/wiki-lint/SKILL.md",
         ".agents/skills/wiki-promote/SKILL.md",
-        ".agents/skills/wiki-refresh/SKILL.md",
         ".agents/skills/wiki-research/SKILL.md",
         ".agents/skills/wiki-setup/SKILL.md",
         ".agents/skills/wiki-synthesize/SKILL.md",
-        ".claude/commands/wiki-ask.md",
-        ".claude/commands/wiki-capture.md",
-        ".claude/commands/wiki-eval.md",
-        ".claude/commands/wiki-export.md",
-        ".claude/commands/wiki-ingest.md",
-        ".claude/commands/wiki-lint.md",
-        ".claude/commands/wiki-promote.md",
-        ".claude/commands/wiki-refresh.md",
-        ".claude/commands/wiki-research.md",
-        ".claude/commands/wiki-setup.md",
-        ".claude/commands/wiki-synthesize.md",
         "scripts/wiki-wrapper-contract.json"
       ],
       "owner": "workflows/maintenance/eval.md",
-      "reason": "The contract and generated Claude and Codex routes keep shortcuts thin and preserve template setup behavior.",
-      "last_reviewed": "2026-09-24",
-      "last_useful": "2026-09-24",
+      "reason": "The contract and its generated skill wrappers keep shortcuts exact, thin, and routed to canonical workflows.",
+      "last_reviewed": "2026-12-10",
+      "last_useful": "2026-12-10",
       "review_interval_days": 90,
-      "removal_test": "Remove only if every supported agent can discover the same template workflows without generated shortcut surfaces."
+      "removal_test": "Remove only if supported agents discover the same workflows cleanly without generated shortcut skills."
     },
     {
       "artifact_id": "maintainer-maps",
       "paths": [
         "README.md",
-        "REFERENCES.md",
-        "scripts/CONTEXT.md"
+        "REFERENCES.md"
       ],
       "owner": "workflows/maintenance/audit-docs.md",
-      "reason": "These files explain the reusable template and stable detail when a routed maintenance task needs it.",
-      "last_reviewed": "2026-09-24",
-      "last_useful": "2026-09-24",
+      "reason": "Explains the operating model and cross-reference rules when a routed task needs maintainer context.",
+      "last_reviewed": "2026-12-10",
+      "last_useful": "2026-12-10",
       "review_interval_days": 180,
-      "removal_test": "Remove a map only if no routed workflow loads it and no unique template operating claim would be lost."
+      "removal_test": "Remove a map only if no routed workflow loads it and no unique operating claim would be lost."
     },
     {
       "artifact_id": "startup-routing",
       "paths": [
         "AGENTS.md",
-        "CLAUDE.md",
-        "CONTEXT.md",
-        "wiki/domain.md"
+        "CONTEXT.md"
       ],
       "owner": "workflows/maintenance/audit-docs.md",
-      "reason": "These files define permanent boundaries, configure clone scope, and route each task into the smallest relevant workflow.",
-      "last_reviewed": "2026-09-24",
-      "last_useful": "2026-09-24",
+      "reason": "Defines permanent boundaries and routes each task into the smallest relevant workflow.",
+      "last_reviewed": "2026-12-10",
+      "last_useful": "2026-12-10",
       "review_interval_days": 90,
-      "removal_test": "Remove text when its stable boundary or setup role is owned elsewhere and it no longer changes a required route or safety stop."
+      "removal_test": "Remove disputed text when its permanent boundary is owned elsewhere or the text no longer changes a required route or safety stop."
     },
     {
       "artifact_id": "workflow-contracts",
       "paths": [
-        "workflows/_templates/CONTEXT.md",
-        "workflows/_templates/review-coverage.md",
-        "workflows/_templates/run/request.md",
-        "workflows/_templates/run/status.md",
-        "workflows/_templates/run/verification.md",
         "workflows/ingest/CONTEXT.md",
-        "workflows/ingest/ingest.md",
         "workflows/ingest/transcript-evidence.md",
         "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/artifact-promotion.md",
@@ -90,31 +69,20 @@
         "workflows/maintenance/export.md",
         "workflows/maintenance/lint.md",
         "workflows/maintenance/refresh-sourcing-queue.md",
-        "workflows/maintenance/refresh/01-assess/CONTEXT.md",
-        "workflows/maintenance/refresh/02-propose/CONTEXT.md",
-        "workflows/maintenance/refresh/03-apply/CONTEXT.md",
-        "workflows/maintenance/refresh/CONTEXT.md",
-        "workflows/maintenance/refresh/profiles/pricing-and-entitlements.md",
-        "workflows/maintenance/refresh/profiles/product-availability.md",
-        "workflows/maintenance/refresh/profiles/security-and-retention.md",
-        "workflows/maintenance/refresh/profiles/talk-track.md",
-        "workflows/maintenance/refresh/templates/assessment.md",
-        "workflows/maintenance/refresh/templates/proposal.md",
         "workflows/maintenance/review.md",
         "workflows/maintenance/rotate-log.md",
         "workflows/maintenance/setup.md",
         "workflows/maintenance/synthesize.md",
         "workflows/research/CONTEXT.md",
-        "workflows/research/ask.md",
-        "workflows/research/research.md",
-        "workflows/run-workspace.md"
+        "workflows/research/analysis-capture.md",
+        "workflows/research/research.md"
       ],
       "owner": "workflows/maintenance/audit-docs.md",
-      "reason": "These files carry task-specific judgment, setup, and loading rules that deterministic tools cannot choose.",
-      "last_reviewed": "2026-09-24",
-      "last_useful": "2026-09-24",
+      "reason": "Carries task-specific judgment and loading rules that deterministic tools cannot choose.",
+      "last_reviewed": "2026-12-10",
+      "last_useful": "2026-12-10",
       "review_interval_days": 90,
-      "removal_test": "Remove a workflow when no active route or task depends on it and no unique template authority boundary would be lost."
+      "removal_test": "Remove a workflow when no active route or task depends on it and no unique authority boundary would be lost."
     }
   ]
 }

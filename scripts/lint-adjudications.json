@@ -1,8 +1,3 @@
 {
-  "accepted_orphans": [],
-  "reviewed_quotes": [],
-  "reviewed_authority_missing": [],
-  "reviewed_glossary_volatile": [],
-  "reviewed_unconsumed_sources": [],
-  "reviewed_status_drift": []
+  "_description": "Settled Tier-2 lint judgments with reasons and dates; see REFERENCES.md and workflows/maintenance/lint.md."
 }

@@ -1,76 +1,70 @@
 # Wiki Eval
 
-Run this workflow when the task is to verify the wiki system itself. It covers scripts, durable writes, capture transactions, exact application, backlinks, backup and restore, evidence runs, wrapper parity, schema data, document routing, and Tier-1 lint. The `SUITES` registry in `scripts/wiki_eval.py` is the full list.
+## Load / Skip
 
-The tooling supports Python 3.9 and newer. The eval runner prints the exact runtime version in its first line. The full local profile is the default and source of truth. It includes live Tier 1 and the real local export and restore block, including any private raw bytes present in that clone.
+- **Load:** `scripts/wiki_eval.py`; `scripts/render_wiki_wrappers.py` when the task concerns wrapper parity; `scripts/entity-catalog.json`, `scripts/wiki_entity_catalog.py`, and `scripts/check_schema_doc_parity.py` when the task concerns entity types or schema docs; `scripts/document-reachability.json` and `scripts/check_document_reachability.py` when the task concerns document routing; any failing suite output if a run fails.
+- **Skip:** wiki entity pages, raw sources, unrelated workflow files, and Tier-2/Tier-3 content review.
 
-The explicit portable profile is for clean checkouts without private raw bytes:
+Run this workflow when the task is to verify the wiki system itself: scripts, gates, ledgers, index and backlink rebuilds, export and restore behavior, wrapper parity, schema-doc parity, entity-catalog behavior, operational-document reachability, and the deterministic Tier-1 gate. The `SUITES` registry in `scripts/wiki_eval.py` is the authoritative list of what runs.
 
-```bash
-python3 scripts/wiki_eval.py --profile portable
-```
+The full local run is the source of truth. Deterministic CI is an extra clean-checkout check, not a dependency. It also validates the prompt-artifact registry. It does not run models.
 
-Every suite declares its allowed profiles. Portable uses an explicit export-suite override with a complete neutral backup fixture instead of exporting the local corpus. It still runs portable archive and restore safety checks, but it does not prove private raw closure or a restore of private bytes. Optional GitHub CI runs this governed portable profile on Python 3.9 and 3.11. GitHub is not required to use or verify the repository.
+Before publishing or merging any change, tooling or wiki content, run the full local profile on the exact commit being merged. A rebase, amend, or merge from the base branch replaces the tested commit, so rerun it afterward. Record the tested commit, Python version, eval result, Tier-1 result, and the Linux CI run link (when hosted on GitHub) in the pull request. A missing or stale record means the change is not ready to merge.
 
-This is different from `wiki-lint`: lint checks wiki content; eval checks the tools that check and protect the wiki.
+`scripts/test_proof.py` makes that record mechanical. An unfiltered full-profile run on a clean tree where `HEAD` did not change during the run, followed by passing live raw provenance, records proof keyed by commit in the clone's git directory, never in the tree. It binds the commit, tree, SHA-256 of `scripts/raw-artifacts.json`, exact Python version, and passing suite set. A filtered, portable, failed, or dirty-tree run records nothing. The `scripts/hooks/pre-push` hook refuses any pushed commit whose proof is missing or stale, verifies no commit in the pushed range tracks `raw/` artifacts, and re-checks live raw bytes against the manifest. `scripts/wiki-run python3 scripts/test_proof.py status` prints the proof to copy into a pull request. Install both hooks once per clone with `git config core.hooksPath scripts/hooks`. Never bypass hooks with `--no-verify`. The `test-proof` suite proves recording, acceptance, and rejection.
+
+The tooling targets Python 3.13. Run wiki commands through `scripts/wiki-run`, as in `scripts/wiki-run python3 scripts/wiki_eval.py`. The launcher checks for an installed Python 3.13 and refuses to run without one, runs the command with that same checked interpreter, and puts the selected Python 3.13 directory (plus macOS Homebrew tool directories when present) first on `PATH` for that command only. It changes no shell profile or global `PATH`. A bare `python3 scripts/...` call may resolve another interpreter and is unsupported. The `launcher` suite proves these behaviors. The eval runner prints its exact runtime version before running suites so cross-runtime results remain attributable. `scripts/wiki-run python3 scripts/wiki_eval.py` runs the full local profile, including complete repository backup and restore and live Tier 1. `.github/workflows/wiki-ci.yml` runs `scripts/wiki-run python3 scripts/wiki_eval.py --profile portable` on Python 3.13. That profile runs the export checks that do not need private raw bytes and excludes live Tier 1. It never claims to prove raw-reference closure or restoration of private local bytes.
+
+`SUITE_PROFILES` classifies every suite. `PORTABLE_COMMAND_OVERRIDES` owns the portable export command. A new suite with no explicit profile fails the eval-runner checks instead of silently entering CI.
+
+This is different from `/wiki-lint`: lint checks wiki content; eval checks the tools that check and protect the wiki.
+
+Lint regressions are split by owner into `lint-pages`, `lint-repository`, `lint-signals`, and `lint-policies`. The first three use `scripts/eval_lint_fixture.py` for the common mini-wiki runner. Parser coverage is split into `parse-primitives`, `repo-paths`, and `parse-callers`. Run one named suite while developing, then run the full profile before finishing.
 
 ## Wrapper Surface Contract
 
-The live convenience surfaces are `.claude/commands/wiki-*.md` and `.agents/skills/wiki-*/SKILL.md`. `scripts/wiki-wrapper-contract.json` is the sole wrapper-name, description, route, and command-hint authority. The README command table must match it. `AGENTS.md` points to the contract without repeating the shortcut set.
+`.agents/skills/wiki-*/SKILL.md` are generated thin pointers. `scripts/wiki-wrapper-contract.json` is their sole authority, and canonical procedure stays in `workflows/`. To change a wrapper, edit the manifest, run `scripts/wiki-run python3 scripts/render_wiki_wrappers.py --render`, then `--check`. Never hand-edit a wrapper: any prose drift is a byte mismatch. The `wrapper-parity` suite owns the full list of enforced invariants, including name-set parity with the `README.md` table and the `AGENTS.md` `wrapper-names` block.
 
-Canonical procedure belongs in `workflows/`. A wrapper is a deterministic render: canonical routing paths plus at most one `scripts/*.py` command hint. Deleting wrapper folders does not remove the underlying wiki workflow; it only removes that agent surface's shortcut.
+## Reliability Suites and Recovery Authority
 
-Use `python3 scripts/render_wiki_wrappers.py --render` after changing the manifest or renderer. `python3 scripts/render_wiki_wrappers.py --check` and `python3 scripts/check_wrapper_parity.py` enforce the contract; the `wrapper-parity` suite runs adversarial fixtures so the checks cannot go vacuous:
+The suite modules in `scripts/wiki_eval_*.py` own what each suite proves; `SUITES` in `scripts/wiki_eval.py` lists them. Full local `export` includes byte-and-mode-exact corpus restore and raw-closure round-trip verification. Portable `export` stops before local-corpus restore. Upload tests use fake remotes.
 
-- both wrapper surfaces cover exactly the manifest names
-- every tracked wrapper is byte-for-byte equal to the current manifest render
-- every manifest workflow path exists and every optional command hint names a real `scripts/*.py` file
-- the README command table exposes exactly the manifest shortcut set
+Cross-platform coverage requires separately recorded macOS and Linux runs. A portable profile on macOS does not prove Linux behavior. Record the actual Python version and any unrun platform.
 
-Do not hand-edit generated wrappers. Change canonical procedure in `workflows/`; change wrapper metadata or routing in the manifest; change output structure in the renderer.
+## Policy-Constant Placement Contract
 
-## Durable Update Contract
+A chosen-policy value (a vocabulary, threshold, enum, or registry) that a script enforces and a workflow names may live as a named constant in that script rather than a governed JSON file. Default placement is the code constant while all of these hold: it is small enough to review in a diff, exactly one script owns it, the owning workflow file names it, and eval or Tier-1 coverage exercises it.
 
-Approved multi-file capture uses the recovery authority under `.wiki-transactions/`. The transaction CLI is the operator surface:
+Migrate it to a governed `scripts/*.json` file when any one of these fires:
 
-```bash
-python3 scripts/wiki_transactions.py status
-python3 scripts/wiki_transactions.py recover
-python3 scripts/wiki_transactions.py diagnose <transaction-id>
-```
+1. Routine maintenance extends the value, so agents edit it as data (the `scripts/home-records.json` precedent).
+2. A second script needs the same value.
+3. Governed data such as `scripts/lint-adjudications.json` must validate against it.
+4. Growth makes review, ownership, or extension materially better as JSON than as a named constant.
 
-`status` is read-only and does not create the authority. `recover` applies only the deterministic recorded policy. `diagnose` reports paths, states, and hashes without dumping file contents. Never delete or empty `.wiki-transactions/` to make a guard pass. A clean interrupted transaction can be recovered; a conflict or corrupt record is preserved for diagnosis. Tier 1, pre-commit, and export fail closed while the authority is nonclean.
+A migration keeps the shape of the existing registries: a `description` field naming the purpose and owning workflow, Tier-1 validation of the config shape, existing eval coverage preserved against the new source, and doc pointers updated. When a vocabulary migrates to JSON, docs point at the file rather than re-enumerating it; deliberate duplication for authoring convenience requires a parity marker (see the Schema Doc Parity Contract). Record the migration in `wiki/log.md` with the trigger that fired.
 
-The `durable-files` suite checks guarded atomic replacement. The `transactions` suite checks capture writes and recovery. Backlink, serialized log, and log rotation suites check interruption, concurrent edits, and safe reruns without transaction journals.
+Current capture admission values live in `scripts/capture-policy.json`. The approval ledger's schema header is frozen as exact bytes: `FROZEN_LEGACY_PREFIX` in `scripts/capture_ledger.py` owns its line count, byte length, and SHA-256, and `validate_capture_ledger_text` is the single entry point the CLI and the gate share. Any change to those header bytes, and any legacy `capture_approval` or `synthesis_approval` record appended after the frozen prefix, fails validation. Modern `capture_application` records keep strict schema validation. A future change to admission meaning needs an explicit record compatibility plan, not an unversioned policy edit.
 
-Do not copy these repo-local skills into `~/.agents/skills/`. Identical personal installs can create duplicate skill entries; if duplicates appear, keep the tracked repo-local copy and remove the personal duplicate by hand.
+## Schema Doc Parity Contract
 
-## Governed Schema Data
-
-`scripts/entity-catalog.json` owns entity folders, frontmatter types, and authoring semantics. `scripts/schema-vocabularies.json` owns confidence, source type, authority, and related-link vocabularies. Docs point to these records instead of copying their full lists. The `entity-catalog` and `schema-vocabularies` suites validate both records and their loaders.
+`scripts/entity-catalog.json` owns entity folders, types, and catalog guidance. `scripts/schema-vocabularies.json` owns frontmatter vocabularies and related-page labels. `scripts/wiki-run python3 scripts/check_schema_doc_parity.py` enforces the docs that mirror them. A document may explain current vocabulary values, but it must name the JSON file as the authority. Do not add a second Python-owned list or a new parity marker for those values.
 
 ## Operational Document Reachability Contract
 
-`scripts/document-reachability.json` declares graph roots, operational directories, exclusions, and intentional standalone documents. `scripts/check_document_reachability.py` follows local Markdown links and ATX heading fragments (including same-file links, percent encoding, punctuation/inline-code headings, and duplicate suffixes), ignores fenced and inline code examples and HTML comments, and fails on missing targets or fragments or operational documents that no declared route reaches. Change the manifest only when routing scope changes; do not add an obsolete document as standalone merely to silence the check.
-
-## Load / Skip
-
-- **Load:** `scripts/wiki_eval.py`; wrapper files when the task concerns wrappers; `scripts/wiki_transactions.py` when the task concerns recovery state; the entity catalog and schema vocabulary files when the task concerns schema; the document reachability files when the task concerns routing; and any failing suite output.
-- **Skip:** wiki entity pages, raw sources, unrelated workflow files, and Tier-2/Tier-3 content review.
-
-For tooling changes, start with the relevant [change-impact row](../../REFERENCES.md#tooling-change-impact), then inspect the named owner and affected callers. The table identifies focused checks; the full registered suite remains the final validation for tooling changes.
+`scripts/document-reachability.json` declares graph roots, operational directories, exclusions, and intentional standalone documents. `scripts/check_document_reachability.py` follows local Markdown links and fails on missing targets or operational documents that no declared route reaches. Change the manifest only when routing scope changes; do not register obsolete material as standalone merely to silence the check.
 
 ## Steps
 
 1. From the repo root, run:
 
    ```bash
-   python3 scripts/wiki_eval.py
+   scripts/wiki-run python3 scripts/wiki_eval.py
    ```
 
-2. For a clean-checkout portability check, also run `python3 scripts/wiki_eval.py --profile portable`.
+2. For a clean-checkout portability check, also run `scripts/wiki-run python3 scripts/wiki_eval.py --profile portable`.
 3. If it fails, inspect only the failing suite and make the narrowest fix.
-4. Re-run the affected profile until it passes or a blocker is clear.
+4. Re-run `scripts/wiki-run python3 scripts/wiki_eval.py` until it passes or a blocker is clear.
 5. Run `git diff --check` before finishing when files changed.
 
 ## Failure -> Eval Escalation
@@ -80,10 +74,3 @@ When a real tool or workflow failure repeats, has high blast radius, or could si
 ## Report
 
 Report whether `wiki_eval.py` passed, which suite failed if any, what was fixed, and whether `git diff --check` passed when relevant.
-
-
-## Ported reliability checks
-
-The `evidence-fidelity`, `lookup`, `wiki-log`, `finalize`, `capture-diff`, and `provenance` suites use self-contained neutral fixtures and run in both profiles. They cover response binding, bounded navigation, concurrent logging, full staged postimages, routine/archive finishes, and introduced Git history. CI passes an explicit PR base or push-before SHA to provenance and capture-range checks; an all-zero initial-push base is empty prior state. These checks do not require private raw bytes in CI.
-
-Current-state configuration, retired phrases, and hash-bound drift reviews are covered by the existing lint repository/signals suites. The finalize suite covers recorded results and refresh application through the existing gate. Finalization records remain disposable run status.

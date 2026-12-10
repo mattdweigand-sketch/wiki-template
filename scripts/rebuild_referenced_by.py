@@ -2,9 +2,9 @@
 """Rebuild generated ``## Referenced by`` sections for wiki entity pages.
 
 The rebuild is deliberately planned from one immutable UTF-8 snapshot. Every
-page is read and transformed before the first write. Changed pages use guarded
-atomic replacement and a rerun converges after interruption. Generated sections
-and code spans never feed the reverse link graph back into itself.
+page is read and transformed before the first write, and every changed output
+uses a guarded per-page atomic replacement. Generated sections and
+code spans never feed the reverse link graph back into itself.
 """
 
 from __future__ import annotations
@@ -34,18 +34,17 @@ class RebuildError(RuntimeError):
     """A controlled read, transform, or write failure."""
 
 
-@dataclass(frozen=True)
-class PageSnapshot:
-    text: str
-    content: bytes
-    sha256: str
-    mode: int
-
-
 def parser() -> argparse.ArgumentParser:
     return argparse.ArgumentParser(
         description="Rebuild generated Referenced by sections for entity pages."
     )
+
+
+@dataclass(frozen=True)
+class PageSnapshot:
+    text: str
+    sha256: str
+    mode: int
 
 
 def load_page_texts(all_pages: list[Path]) -> dict[Path, PageSnapshot]:
@@ -60,7 +59,6 @@ def load_page_texts(all_pages: list[Path]) -> dict[Path, PageSnapshot]:
             text = content.decode("utf-8")
             snapshot[page] = PageSnapshot(
                 text=text,
-                content=content,
                 sha256=sha256_bytes(content),
                 mode=stat.S_IMODE(info.st_mode),
             )
@@ -108,7 +106,8 @@ def build_referenced_by_block(refs: dict[str, list[str]]) -> str:
     lines = ["## Referenced by\n"]
     for directory_label in sorted(refs):
         links = ", ".join(sorted(refs[directory_label]))
-        lines.append(f"\n**{directory_label}/**  {links}\n")
+        header = "**wiki/**" if directory_label == "wiki root" else f"**{directory_label}/**"
+        lines.append(f"\n{header}  {links}\n")
     return "\n".join(lines) + "\n"
 
 
@@ -145,7 +144,7 @@ def render_page(authored_page: str, new_block: str) -> str:
     return authored_page.rstrip("\n") + "\n\n" + new_block.rstrip("\n") + "\n"
 
 
-def build_backlink_rebuild_plan(
+def build_plan(
     snapshot: dict[Path, PageSnapshot], wiki_root: Path = WIKI_ROOT
 ) -> tuple[dict[Path, str], dict[Path, int]]:
     """Compute changed outputs and inbound counts from the original snapshot."""
@@ -170,7 +169,7 @@ def build_backlink_rebuild_plan(
     return changed, inbound_counts
 
 
-def apply_backlink_rebuild_plan(
+def apply_plan(
     changed_only: dict[Path, str],
     snapshot: dict[Path, PageSnapshot],
     *,
@@ -199,8 +198,7 @@ def apply_backlink_rebuild_plan(
             raise RebuildError(str(exc)) from exc
         if fault is not None:
             fault(f"after_page:{index}")
-    for page, text in changed_only.items():
-        if page.read_bytes() != text.encode("utf-8"):
+        if target.read_bytes() != text.encode("utf-8"):
             raise RebuildError(f"installed backlink output failed verification: {page}")
     return []
 
@@ -219,8 +217,8 @@ def main() -> int:
     print(f"Found {len(all_pages)} entity pages.")
     try:
         snapshot = load_page_texts(all_pages)
-        changed, inbound_counts = build_backlink_rebuild_plan(snapshot)
-        apply_backlink_rebuild_plan(
+        changed, inbound_counts = build_plan(snapshot)
+        apply_plan(
             changed,
             snapshot,
             repo_root=Path.cwd().resolve(),
@@ -233,6 +231,9 @@ def main() -> int:
         print(f"  {page}  ({inbound_counts[page]} inbound links)")
     print(f"\nDone. Processed {len(all_pages)} pages; changed {len(changed)}.")
     return 0
+
+
+__all__ = []
 
 
 if __name__ == "__main__":

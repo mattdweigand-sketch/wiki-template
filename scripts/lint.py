@@ -9,8 +9,8 @@ match, dangling [[links]], index coverage. (Em dashes are allowed in the wiki
 corpus by decision, so they are not checked.)
 
 Tier 2 (expert-checkable): ranked candidates, not verdicts. The script computes
-signals a maintainer cannot eyeball across hundreds of pages (orphans, uncited
-pages, compiled pages with newer source inputs, review dates,
+signals a maintainer cannot eyeball across hundreds of pages (near-duplicates,
+orphans, uncited pages, compiled pages with newer source inputs, review dates,
 log growth, and sourcing-queue count drift) and surfaces them for a human or
 agent to adjudicate. Tier 2 never fails the run unless --strict is passed.
 
@@ -19,9 +19,9 @@ exist", inconsistent terminology) is deliberately NOT attempted here. It stays
 in the prose lint workflow, because a script cannot decide it.
 
 Vendor-neutral: stdlib only, no dependencies. Run from the repo root:
-    python3 scripts/lint.py            # report both tiers, fail on Tier 1
-    python3 scripts/lint.py --strict   # also fail on Tier 2 candidates
-    python3 scripts/lint.py --tier1    # Tier 1 only
+    scripts/wiki-run python3 scripts/lint.py            # report both tiers, fail on Tier 1
+    scripts/wiki-run python3 scripts/lint.py --strict   # also fail on Tier 2 candidates
+    scripts/wiki-run python3 scripts/lint.py --tier1    # Tier 1 only
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from _wiki_parse import META_PAGES, get_entity_pages
+from _wiki_parse import META_PAGES, ParsedPage, get_entity_pages
 from wiki_lint_adjudications import load_adjudications
 from wiki_lint_contract import (
     ADJUDICATIONS_PATH,
@@ -47,14 +47,16 @@ def main() -> int:
     ap.add_argument(
         "--restored-tree",
         action="store_true",
-        help="validate complete restored raw/source closure without requiring Git history",
+        help="validate restored raw/source closure without Git history",
     )
     ap.add_argument(
         "--git-view",
         action="store_true",
-        help="validate tracked manifest/source closure without local raw files",
+        help="validate the staged manifest and source closure",
     )
     args = ap.parse_args()
+    if args.restored_tree and not args.tier1:
+        ap.error("--restored-tree requires --tier1")
     if args.git_view and not args.tier1:
         ap.error("--git-view requires --tier1")
     if args.restored_tree and args.git_view:
@@ -70,7 +72,9 @@ def main() -> int:
         if not path.is_symlink() and path.is_file()
     ]
     valid_slugs = {p.stem for p in entity_pages} | META_PAGES
-    index_targets, index_duplicates, index_read_fails = parse_index_targets()
+    meta_texts: dict[str, str] = {}
+    parsed_pages: dict[Path, ParsedPage] = {}
+    index_targets, index_duplicates, index_read_fails = parse_index_targets(meta_texts)
 
     print(f"Wiki lint: {len(entity_pages)} entity pages\n")
 
@@ -85,6 +89,8 @@ def main() -> int:
             else "git" if args.git_view
             else "live"
         ),
+        parsed_pages=parsed_pages,
+        meta_texts=meta_texts,
     )
     print("TIER 1  (deterministic; must fix)")
     if not t1:
@@ -105,14 +111,27 @@ def main() -> int:
     t2 = None
     suppressed = 0
     if not args.tier1:
-        t2 = run_tier2_lint(entity_pages, valid_slugs, load_adjudications())
+        t2 = run_tier2_lint(
+            entity_pages,
+            valid_slugs,
+            load_adjudications(parsed_pages),
+            parsed_pages=parsed_pages,
+            meta_texts=meta_texts,
+        )
         suppressed = t2.pop("_suppressed", 0)
         print("TIER 2  (review; ranked candidates, judgment decides)")
         for key, label, _signal in TIER2_SIGNALS:
             items = t2[key]
             print(f"  {label}: {len(items)}")
             for it in items:
-                print(f"      {it}")
+                if key == "near_duplicate":
+                    j, a, b = it
+                    print(f"      {a}  ~  {b}  (jaccard {j:.2f})")
+                elif key == "missing_related":
+                    score, n, a, b = it
+                    print(f"      {a}  +  {b}  (overlap {score:.2f}, {n} shared)")
+                else:
+                    print(f"      {it}")
         if suppressed:
             print(f"  (adjudicated, suppressed via {ADJUDICATIONS_PATH}: {suppressed})")
         print()

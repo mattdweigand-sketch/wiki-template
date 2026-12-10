@@ -3,38 +3,49 @@
 
 from __future__ import annotations
 
-import posixpath
 import re
-from urllib.parse import unquote
 from collections.abc import Callable, Collection, Sequence
 from datetime import date
+from itertools import combinations
 from pathlib import Path
 from typing import TypedDict, Union
 
 from _wiki_parse import (
     FrontmatterError,
     LINK_RE,
+    ParsedPage,
+    authored_body_view,
     authored_link_view,
     evidentiary_view,
-    get_entity_pages,
     parse_log_entry_type,
-    status_review_view,
 )
-from review_due import collect_due_reviews
-from wiki_current_state import (
-    CurrentStateOwnerRegistry, CurrentStatePage, current_state_page_path,
-    evaluate_current_state, load_current_state_registry,
-)
+from review_due import REVIEW_BY_RE
 from wiki_lint_adjudications import Adjudications, glossary_entry_lines, normalize_quote
 from wiki_lint_contract import (
-    ADJUDICATION_CATEGORY_FIELDS,
+    DATE_RE,
+    LOG_ROTATION_WARN_BYTES,
     LOG_ROTATION_WARN_LINES,
-    REVIEW_BY_REQUIRED_FOLDERS,
-    STATUS_RE,
     VOLATILE_STATUS_RE,
     WIKI_ROOT,
 )
-from wiki_lint_frontmatter import authored_body, fm_scalar, nonblocking_frontmatter, nonblocking_frontmatter_block, source_items, source_repo_references
+from wiki_lint_frontmatter import nonblocking_frontmatter_block, source_items, source_repo_references, tokens
+from wiki_lint_current_state import (
+    CurrentStateOwnerRegistry,
+    frontmatter_updated_date,
+    latest_status_date_parsed,
+    load_current_state_owner_registry,
+    signal_authority_missing,
+    signal_authority_owner_mismatch,
+    signal_owner_registry_empty,
+    signal_owner_self_drift,
+    signal_owner_status_missing,
+    signal_status_drift,
+)
+from wiki_lint_home_records import (
+    HomeRecordIsolationPolicy,
+    load_home_record_isolation_policy,
+    signal_home_record_isolation,
+)
 from wiki_lint_repository_checks import parse_sourcing_queue_count_markers
 
 # A quoted span followed by an inline source citation, e.g.
@@ -43,11 +54,12 @@ from wiki_lint_repository_checks import parse_sourcing_queue_count_markers
 # This stays deterministic and adjacency-gated on purpose: deciding whether a
 # non-adjacent quoted phrase is an attributed source quote, the author's own
 # framing, or a rhetorical/example line is a judgment call, which the wiki keeps
-# in the wiki-lint evidence-review prose (Tier 3), not in this script.
+# in the /wiki-lint evidence-review prose (Tier 3), not in this script.
 QUOTED_CITATION_RE = re.compile(
     r'["“]([^"“”]{20,}?)["”]\s*\((?:own[^)]*?, )?source[sd]?:?\s*([^)]*\[\[[^)]*)\)',
     re.IGNORECASE,
 )
+
 
 def quote_fragments(quote):
     """Split a quote on ellipses and bracketed edits; fragments of 6+ words
@@ -57,57 +69,93 @@ def quote_fragments(quote):
     return [f for f in frags if len(f.split()) >= 6]
 
 
-def quote_mismatches(entity_pages, adjudicated_quotes, used=None):
+def quote_mismatches(
+    entity_pages: Sequence[Path],
+    adjudicated_quotes: set[object],
+    used: set[object] | None = None,
+    *,
+    parsed_pages: dict[Path, ParsedPage] | None = None,
+) -> tuple[list[str], int]:
     """Tier-2 candidates: quoted text attributed to a source that does not
-    appear verbatim in the cited wiki page or its raw files. Deterministic
-    string matching only; whether a non-match is a defect (vs. labeled own
-    framing) is adjudicated by the lint workflow, not decided here. `used`
-    (when given) collects the adjudication keys that suppressed a candidate."""
+    appear verbatim in the cited wiki page or its raw files."""
     by_stem = {p.stem: p for p in entity_pages}
+    cited_haystacks_cache: dict[str, list[str]] = {}
+    raw_norm_cache: dict[str, str | None] = {}
+
+    def haystacks_for_slug(slug: str) -> list[str]:
+        if slug in cited_haystacks_cache:
+            return cited_haystacks_cache[slug]
+        cited = by_stem.get(slug)
+        if cited is None:
+            cited_haystacks_cache[slug] = []
+            return []
+        if parsed_pages is not None and cited in parsed_pages:
+            cited_parsed = parsed_pages[cited]
+            cited_text = cited_parsed.text
+            cited_fm = cited_parsed.fm_block
+        else:
+            try:
+                cited_text = cited.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                cited_haystacks_cache[slug] = []
+                return []
+            cited_fm = nonblocking_frontmatter_block(cited_text)
+
+        hs = [normalize_quote(cited_text)]
+        if cited_fm:
+            for item in source_items(cited_fm):
+                references, _errors = source_repo_references(item)
+                for kind, canonical in references:
+                    if kind != "raw":
+                        continue
+                    if canonical not in raw_norm_cache:
+                        rp = Path.cwd().joinpath(*canonical.split("/"))
+                        norm_raw: str | None = None
+                        if rp.is_file():
+                            try:
+                                norm_raw = normalize_quote(rp.read_text(encoding="utf-8"))
+                            except (OSError, UnicodeDecodeError):
+                                norm_raw = None
+                        raw_norm_cache[canonical] = norm_raw
+                    if raw_norm_cache[canonical] is not None:
+                        hs.append(raw_norm_cache[canonical])  # type: ignore[arg-type]
+        cited_haystacks_cache[slug] = hs
+        return hs
+
     out, suppressed = [], 0
     for p in entity_pages:
-        try:
-            text = p.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue  # tier1 reports it
+        if parsed_pages is not None and p in parsed_pages:
+            parsed = parsed_pages[p]
+            if parsed.fm_error:
+                try:
+                    scan = evidentiary_view(parsed.text)
+                except FrontmatterError:
+                    scan = ""
+            else:
+                scan = parsed.evidentiary_view
+        else:
+            try:
+                text = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            try:
+                scan = evidentiary_view(text)
+            except FrontmatterError:
+                scan = ""
         rel = str(p.relative_to(WIKI_ROOT))
-        _, body = nonblocking_frontmatter(text)
-        for m in QUOTED_CITATION_RE.finditer(authored_body(body)):
+        for m in QUOTED_CITATION_RE.finditer(scan):
             quote_raw, cite_blob = m.group(1), m.group(2)
             frags = quote_fragments(quote_raw)
             if not frags:
-                continue  # too short to judge deterministically
+                continue
             if "own framing" in m.group(0).lower() or "own interview framing" in m.group(0).lower():
-                continue  # explicitly labeled as not a source quote
-            # gather cited pages' text plus their raw files
-            haystacks = []
+                continue
+            haystacks: list[str] = []
             for slug in LINK_RE.findall(cite_blob):
-                cited = by_stem.get(slug)
-                if cited is None:
-                    continue  # dangling link; tier1 reports it
-                try:
-                    cited_text = cited.read_text(encoding="utf-8")
-                except UnicodeDecodeError:
-                    continue  # non-UTF8 cited page; tier1 reports it
-                haystacks.append(normalize_quote(cited_text))
-                cited_fm = nonblocking_frontmatter_block(cited_text)
-                if cited_fm:
-                    for item in source_items(cited_fm):
-                        references, _errors = source_repo_references(item)
-                        for kind, canonical in references:
-                            if kind != "raw":
-                                continue
-                            rp = Path.cwd().joinpath(*canonical.split("/"))
-                            if rp.is_file():
-                                try:
-                                    haystacks.append(normalize_quote(
-                                        rp.read_text(encoding="utf-8")))
-                                except (OSError, UnicodeDecodeError):
-                                    pass
+                haystacks.extend(haystacks_for_slug(slug))
             if not haystacks:
                 continue
-            found = any(all(f in h for f in frags) for h in haystacks)
-            if found:
+            if any(all(f in h for f in frags) for h in haystacks):
                 continue
             key = (rel, normalize_quote(quote_raw))
             if key in adjudicated_quotes:
@@ -121,31 +169,6 @@ def quote_mismatches(entity_pages, adjudicated_quotes, used=None):
 
 
 # --------------------------- Tier 2 ---------------------------
-
-
-def latest_status_date(text):
-    # Strip code spans first so a **Status (date)** written as a format example
-    # inside a code fence is not read as a real status note.
-    out = []
-    try:
-        view = status_review_view(text)
-    except FrontmatterError:
-        return None
-    for value in STATUS_RE.findall(view):
-        try:
-            out.append(date.fromisoformat(value))
-        except ValueError:
-            continue
-    return max(out) if out else None
-
-
-def frontmatter_updated_date(fm):
-    if not fm or not fm.get("updated"):
-        return None
-    try:
-        return date.fromisoformat(fm["updated"])
-    except ValueError:
-        return None
 
 
 # --------------------------- Tier 2: candidate-signal registry ---------------------------
@@ -163,12 +186,13 @@ class Tier2PageFacts(TypedDict):
     fm: dict[str, str]
     status_date: date | None
     freshness: date | None
+    tokens: set[str]
     words: int
     body_links: bool
     source_items: list[str]
 
 
-Tier2Item = str
+Tier2Item = Union[str, tuple[float, str, str], tuple[float, int, str, str]]
 Tier2SignalResult = tuple[list[Tier2Item], int]
 Tier2Report = dict[str, Union[list[Tier2Item], int]]
 
@@ -176,11 +200,22 @@ Tier2Report = dict[str, Union[list[Tier2Item], int]]
 class Tier2Context:
     """Shared per-page state every Tier-2 signal reads.
 
-    Computed once in run_tier2_lint() (page text, word counts, the inbound and
+    Computed once in run_tier2_lint() (page text, tokens, word counts, the inbound and
     outbound link graphs, and the adjudication sets), so the individual signal
     functions stay small and never re-walk the corpus."""
 
-    __slots__ = ("pages", "data", "inbound", "outbound", "adj", "adj_used", "current_state")
+    __slots__ = (
+        "pages",
+        "data",
+        "inbound",
+        "outbound",
+        "adj",
+        "adj_used",
+        "parsed_pages",
+        "meta_texts",
+        "owner_registry",
+        "home_policy",
+    )
 
     pages: list[Path]
     data: dict[Path, Tier2PageFacts]
@@ -188,54 +223,65 @@ class Tier2Context:
     outbound: dict[Path, set[str]]
     adj: Adjudications
     adj_used: Adjudications
+    parsed_pages: dict[Path, ParsedPage]
+    meta_texts: dict[str, str] | None
+    owner_registry: CurrentStateOwnerRegistry
+    home_policy: tuple[HomeRecordIsolationPolicy | None, str | None]
 
     def __init__(
         self,
         pages: list[Path],
         valid_slugs: Collection[str],
         adjudicated: Adjudications,
+        *,
+        parsed_pages: dict[Path, ParsedPage] | None = None,
+        meta_texts: dict[str, str] | None = None,
     ) -> None:
+        _ = valid_slugs
         self.pages = pages
         self.data = {}
         self.inbound = {p: 0 for p in pages}
         self.outbound = {}
-        link_views = {}
+        self.parsed_pages = dict(parsed_pages) if parsed_pages is not None else {}
+        self.meta_texts = meta_texts
+        self.owner_registry = load_current_state_owner_registry()
+        self.home_policy = load_home_record_isolation_policy()
         for p in pages:
-            try:
-                text = p.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                # tier1 reports the encoding failure; skip for candidate signals
-                text = ""
-            fm, _ = nonblocking_frontmatter(text)
-            try:
-                ab = evidentiary_view(text)
-            except FrontmatterError:
-                ab = ""
-            status_date = latest_status_date(text)
+            parsed = self.parsed_pages.get(p)
+            if parsed is None:
+                try:
+                    text = p.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    text = ""
+                parsed = ParsedPage(p, text)
+                self.parsed_pages[p] = parsed
+
+            fm = parsed.fm
+            if parsed.fm_error:
+                try:
+                    ab = evidentiary_view(parsed.text)
+                except FrontmatterError:
+                    ab = ""
+                try:
+                    link_view = authored_link_view(parsed.text)
+                except FrontmatterError:
+                    link_view = ""
+            else:
+                ab = parsed.evidentiary_view
+                link_view = parsed.authored_link_view
+            status_date = latest_status_date_parsed(parsed)
             dates = [d for d in (frontmatter_updated_date(fm), status_date)
                      if d is not None]
             self.data[p] = {
                 "fm": fm or {},
                 "status_date": status_date,
                 "freshness": max(dates) if dates else None,
+                "tokens": tokens(ab),
                 "words": len(re.findall(r"\w+", ab)),
-                # A [[link]] inside a code example is not a citation.
                 "body_links": bool(LINK_RE.search(ab)),
-                # Raw-block parse so block-style sources: lists count as cited.
-                "source_items": source_items(nonblocking_frontmatter_block(text)),
+                "source_items": source_items(parsed.fm_block),
             }
-            # Outbound links must be authored; generated "Referenced by" blocks
-            # would echo inbound links back and fabricate a bidirectional graph,
-            # and a [[link]] inside a code span is a syntax example, not an edge
-            # (the same rule the dangling scan and the rebuild apply). Fences
-            # are blanked before the section strip so a fenced "## Referenced
-            # by" example cannot swallow authored links after it.
-            try:
-                link_view = authored_link_view(text)
-            except FrontmatterError:
-                link_view = ""
             self.outbound[p] = set(LINK_RE.findall(link_view))
-            link_views[p] = link_view
 
         stems = {p.stem: p for p in pages}
         for p in pages:
@@ -243,59 +289,13 @@ class Tier2Context:
                 if slug in stems and stems[slug] is not p:
                     self.inbound[stems[slug]] += 1
 
-        stem_paths: dict[str, list[str]] = {}
-        for page in pages:
-            stem_paths.setdefault(page.stem, []).append(page.relative_to(WIKI_ROOT).as_posix())
-        current_pages = []
-        for page in pages:
-            references = {stem_paths[slug][0] for slug in self.outbound[page]
-                          if len(stem_paths.get(slug, ())) == 1}
-            fm = self.data[page]["fm"]
-            authority_ref = fm_scalar(fm.get("authority_ref"))
-            targets = []
-            for raw_target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", link_views[page]):
-                destination = re.fullmatch(
-                    r'''\s*(?:<([^<>]+)>|([^\s<>]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*''',
-                    raw_target,
-                )
-                if destination:
-                    targets.append((destination[1] or destination[2], False))
-            if authority_ref.startswith("wiki/"):
-                targets.append((authority_ref, True))
-            for target, repository_relative in targets:
-                target = unquote(target.split("#", 1)[0].split("?", 1)[0])
-                if not target or ":" in target or target.startswith("/"):
-                    continue
-                # Authority paths are repository-relative; Markdown paths are
-                # relative to their containing page, even when starting wiki/.
-                candidate = target if repository_relative else str(page.parent / target)
-                candidate = posixpath.normpath(candidate)
-                if not candidate.startswith("wiki/"):
-                    continue
-                try:
-                    current_state_page_path(Path.cwd(), candidate.removeprefix("wiki/"))
-                except (OSError, ValueError):
-                    continue
-                references.add(candidate.removeprefix("wiki/"))
-            current_pages.append(CurrentStatePage(
-                path=page.relative_to(WIKI_ROOT).as_posix(), is_source=page.parent.name == "sources",
-                updated=frontmatter_updated_date(fm), status_date=self.data[page]["status_date"],
-                freshness=self.data[page]["freshness"], references=frozenset(references),
-                authority_kind=fm_scalar(fm.get("authority_kind")), authority_ref=authority_ref,
-            ))
-        try:
-            registry = load_current_state_registry()
-        except (OSError, ValueError):
-            registry = CurrentStateOwnerRegistry(False, ())
-        self.current_state = evaluate_current_state(registry, tuple(current_pages))
-
         # adjudicated is always supplied by the sole caller (tier2 <- main, which
         # passes load_adjudications()); load_adjudications already returns the
         # empty template when the file is absent, so no fallback is needed here.
         self.adj = adjudicated
         # Which adjudication entries actually suppressed a candidate this run.
-        # Signals record usage as they suppress; signal_adjudication_dead runs
-        # after them and reports the entries that suppressed nothing.
+        # Signals record usage as they suppress; signal_adjudication_dead (kept
+        # last in TIER2_SIGNALS) reports the entries that suppressed nothing.
         self.adj_used = {key: set() for key in adjudicated}
 
 
@@ -304,7 +304,12 @@ Tier2Signal = Callable[[Tier2Context], Tier2SignalResult]
 
 def signal_quote_mismatch(ctx: Tier2Context) -> Tier2SignalResult:
     """Quoted text attributed to a source that is not verbatim in the cited page."""
-    return quote_mismatches(ctx.pages, ctx.adj["quotes"], ctx.adj_used["quotes"])
+    return quote_mismatches(
+        ctx.pages,
+        ctx.adj["quotes"],
+        ctx.adj_used["quotes"],
+        parsed_pages=ctx.parsed_pages,
+    )
 
 
 def signal_orphans(ctx: Tier2Context) -> Tier2SignalResult:
@@ -318,6 +323,32 @@ def signal_orphans(ctx: Tier2Context) -> Tier2SignalResult:
         else:
             out.append(o)
     return out, suppressed
+
+
+def signal_near_duplicate(ctx: Tier2Context) -> Tier2SignalResult:
+    """Derived-page pairs whose token sets overlap heavily (Jaccard >= 0.35).
+
+    Compares derived pages only; a source page mirroring its own concept or
+    analysis is expected overlap, not a duplicate."""
+    entries = [
+        (len(ctx.data[p]["tokens"]), ctx.data[p]["tokens"], str(p.relative_to(WIKI_ROOT)))
+        for p in ctx.pages
+        if p.parent.name != "sources" and ctx.data[p]["tokens"]
+    ]
+    dups, suppressed = [], 0
+    for (la, ta, ra), (lb, tb, rb) in combinations(entries, 2):
+        if min(la, lb) < 0.35 * max(la, lb):
+            continue
+        inter = len(ta & tb)
+        j = inter / (la + lb - inter)
+        if j >= 0.35:
+            pair_set = frozenset((ra, rb))
+            if pair_set in ctx.adj["duplicates"]:
+                ctx.adj_used["duplicates"].add(pair_set)
+                suppressed += 1
+                continue
+            dups.append((j, ra, rb))
+    return sorted(dups, reverse=True)[:15], suppressed
 
 
 def signal_uncited(ctx: Tier2Context) -> Tier2SignalResult:
@@ -341,32 +372,91 @@ def signal_thin(ctx: Tier2Context) -> Tier2SignalResult:
     ), 0
 
 
+def signal_confidence_upgrade(ctx: Tier2Context) -> Tier2SignalResult:
+    """confidence:low pages with >=2 inbound links (candidates to upgrade)."""
+    upgrade, suppressed = [], 0
+    for p in ctx.pages:
+        if p.parent.name == "sources":
+            continue
+        fm = ctx.data[p]["fm"]
+        if fm.get("confidence") == "low" and ctx.inbound[p] >= 2:
+            rel = str(p.relative_to(WIKI_ROOT))
+            if rel in ctx.adj["confidence"]:
+                ctx.adj_used["confidence"].add(rel)
+                suppressed += 1
+                continue
+            upgrade.append(f"{p.relative_to(WIKI_ROOT)} ({ctx.inbound[p]} inbound)")
+    return sorted(upgrade), suppressed
+
+
+def signal_missing_related(ctx: Tier2Context) -> Tier2SignalResult:
+    """Page pairs whose outbound link profiles overlap heavily but are not linked."""
+    candidates = [
+        (
+            p.parent.name == "sources",
+            p.stem,
+            ctx.outbound[p] - {p.stem},
+            str(p.relative_to(WIKI_ROOT)),
+        )
+        for p in ctx.pages
+        if len(ctx.outbound[p] - {p.stem}) >= 3
+    ]
+    cocite, suppressed = [], 0
+    for (src_a, stem_a, out_a, ra), (src_b, stem_b, out_b, rb) in combinations(candidates, 2):
+        if src_a and src_b:
+            continue
+        if stem_b in out_a or stem_a in out_b:
+            continue
+        if min(len(out_a), len(out_b)) * 2 < max(len(out_a), len(out_b)):
+            continue
+        shared_len = len(out_a & out_b)
+        if shared_len < 3:
+            continue
+        union_len = len(out_a) + len(out_b) - shared_len
+        score = shared_len / union_len if union_len else 0.0
+        if score < 0.5:
+            continue
+        pair_set = frozenset((ra, rb))
+        if ra in ctx.adj["hubs"] or rb in ctx.adj["hubs"] or pair_set in ctx.adj["pairs"]:
+            for hub in (ra, rb):
+                if hub in ctx.adj["hubs"]:
+                    ctx.adj_used["hubs"].add(hub)
+            if pair_set in ctx.adj["pairs"]:
+                ctx.adj_used["pairs"].add(pair_set)
+            suppressed += 1
+            continue
+        cocite.append((score, shared_len, ra, rb))
+    return sorted(cocite, reverse=True), suppressed
+
+
 def signal_log_rotation_due(ctx: Tier2Context) -> Tier2SignalResult:
     """Log file has crossed the documented rotation warning threshold."""
-    _ = ctx
     path = WIKI_ROOT / "log.md"
-    if not path.exists():
-        return [], 0
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return [], 0  # meta-page encoding is outside this maintenance signal
+    if ctx.meta_texts is not None and "log" in ctx.meta_texts:
+        text = ctx.meta_texts["log"]
+    else:
+        if not path.exists():
+            return [], 0
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return [], 0
     line_count = len(text.splitlines())
-    if line_count <= LOG_ROTATION_WARN_LINES:
-        return [], 0
-    return ([f"{path} has {line_count} lines; threshold is {LOG_ROTATION_WARN_LINES}"], 0)
+    byte_count = len(text.encode("utf-8"))
+    if line_count > LOG_ROTATION_WARN_LINES:
+        return ([f"{path} has {line_count} lines; threshold is {LOG_ROTATION_WARN_LINES}"], 0)
+    if byte_count > LOG_ROTATION_WARN_BYTES:
+        return ([f"{path} has {byte_count} bytes; threshold is {LOG_ROTATION_WARN_BYTES}"], 0)
+    return [], 0
 
 
 def signal_sourcing_queue_count_drift(ctx: Tier2Context) -> Tier2SignalResult:
     """Entity-count markers in sourcing-queue.md that disagree with the corpus."""
-    _ = ctx
-    markers, fails = parse_sourcing_queue_count_markers()
-    if fails:
-        return [], 0  # Tier-1 reports malformed markers
-    if not markers:
+    markers, fails = parse_sourcing_queue_count_markers(meta_texts=ctx.meta_texts)
+    if fails or not markers:
         return [], 0
-    counts = {}
-    for page in get_entity_pages(WIKI_ROOT):
+    counts: dict[str, int] = {}
+    for page in ctx.pages:
         counts[page.parent.name] = counts.get(page.parent.name, 0) + 1
     out = []
     for folder, declared, _line in markers:
@@ -439,9 +529,10 @@ def signal_glossary_volatile_status(ctx: Tier2Context) -> Tier2SignalResult:
     """
     out = []
     suppressed = 0
+    glossary_text = ctx.meta_texts.get("glossary") if ctx.meta_texts is not None else None
     hits = dict.fromkeys(
         (term, m.group(0).lower())
-        for term, line in glossary_entry_lines()
+        for term, line in glossary_entry_lines(glossary_text)
         for m in VOLATILE_STATUS_RE.finditer(line)
     )
     for term, phrase in hits:
@@ -452,89 +543,6 @@ def signal_glossary_volatile_status(ctx: Tier2Context) -> Tier2SignalResult:
         out.append(f"glossary.md '{term}': \"{phrase}\" (rewrite to a dated "
                    "fact or delegate to the owner page)")
     return out, suppressed
-
-
-def signal_authority_missing(ctx: Tier2Context) -> Tier2SignalResult:
-    """Pages likely needing authority metadata but lacking authority_kind.
-
-    The template version only uses generic signals available in every configured
-    wiki: dated Status notes and review_by checkpoints. Domain-specific owner
-    registries can add stricter checks later through an explicit tooling change.
-    """
-    candidates = []
-    suppressed = 0
-    for p in sorted(ctx.pages):
-        rel = str(p.relative_to(WIKI_ROOT))
-        if p.parent.name == "sources":
-            continue
-        fm = ctx.data[p]["fm"]
-        if "authority_kind" in fm:
-            continue
-
-        priority = None
-        reason = None
-        if ctx.data[p].get("status_date") is not None:
-            priority = 0
-            reason = "has dated Status note"
-        elif fm.get("review_by"):
-            priority = 1
-            reason = "has review_by"
-        if reason is None:
-            continue
-
-        if rel in ctx.adj["authority_missing"]:
-            ctx.adj_used["authority_missing"].add(rel)
-            suppressed += 1
-            continue
-        candidates.append((priority, rel, reason))
-
-    out = [f"{rel}: {reason}" for _priority, rel, reason in sorted(candidates)]
-    return out, suppressed
-
-
-def signal_status_drift(ctx: Tier2Context) -> Tier2SignalResult:
-    """Compiled pages older than a registered owner status they reference."""
-    out = []
-    suppressed = 0
-    for finding in ctx.current_state.status_drift:
-        pair = (finding.page, finding.owner)
-        if pair in ctx.adj["status_drift"]:
-            ctx.adj_used["status_drift"].add(pair)
-            suppressed += 1
-            continue
-        out.append(
-            f"{finding.page} (page {finding.page_freshness.isoformat()}) -> "
-            f"{finding.owner} (status {finding.owner_status.isoformat()})"
-        )
-    return out, suppressed
-
-
-def signal_owner_status_missing(ctx: Tier2Context) -> Tier2SignalResult:
-    """Registered owner pages whose status clock cannot drive drift checks."""
-    return [f"{path}: no parseable dated Status note" for path in ctx.current_state.owner_status_missing], 0
-
-
-def signal_owner_self_drift(ctx: Tier2Context) -> Tier2SignalResult:
-    """Registered owner status notes newer than their own updated metadata."""
-    return [
-        f"{item.owner}: updated {item.updated.isoformat()}, status {item.status_date.isoformat()}"
-        for item in ctx.current_state.owner_self_drift
-    ], 0
-
-
-def signal_owner_registry_empty(ctx: Tier2Context) -> Tier2SignalResult:
-    """An enabled empty registry on a nonempty configured corpus is inert."""
-    if not ctx.current_state.owner_registry_empty:
-        return [], 0
-    return ["current-state ownership is enabled but no owner pages are registered"], 0
-
-
-def signal_authority_owner_mismatch(ctx: Tier2Context) -> Tier2SignalResult:
-    """owner-page authority references not enrolled in the enabled registry."""
-    return [
-        f"{item.page}: authority_ref {item.authority_ref!r} is not a registered owner"
-        for item in ctx.current_state.authority_owner_mismatch
-    ], 0
 
 
 def signal_unconsumed_sources(ctx: Tier2Context) -> Tier2SignalResult:
@@ -567,21 +575,6 @@ def signal_unconsumed_sources(ctx: Tier2Context) -> Tier2SignalResult:
     return out, suppressed
 
 
-def signal_review_by_missing(ctx: Tier2Context) -> Tier2SignalResult:
-    """Catalog-governed page classes missing outcome-review enrollment.
-
-    Surfaces the classes that should carry a dated review checkpoint but do not.
-    Tier-2 and non-blocking: enrollment is a judgment call, and analyses stay
-    opt-in (see REVIEW_BY_REQUIRED_FOLDERS)."""
-    out = []
-    for p in ctx.pages:
-        if p.parent.name not in REVIEW_BY_REQUIRED_FOLDERS:
-            continue
-        if not ctx.data[p]["fm"].get("review_by"):
-            out.append(str(p.relative_to(WIKI_ROOT)))
-    return sorted(out), 0
-
-
 # Ingest entries since the last synthesis pass that count as a burst worth
 # distilling. The synthesize workflow stays manual and approval-gated; this only
 # surfaces the trigger.
@@ -589,26 +582,22 @@ SYNTHESIS_BURST_THRESHOLD = 8
 
 
 def signal_synthesis_due(ctx: Tier2Context) -> Tier2SignalResult:
-    """Ingest burst with no synthesis pass following. Counts `ingest` log
-    entries after the most recent `synthesis` entry (all of them if none); at
-    SYNTHESIS_BURST_THRESHOLD or more, surfaces a candidate so the synthesize
-    trigger does not depend on remembering to notice a burst. Self-clearing:
-    logging a synthesis pass resets the count."""
-    _ = ctx
+    """Ingest burst with no synthesis pass following."""
     path = WIKI_ROOT / "log.md"
-    if not path.exists():
-        return [], 0
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError:
-        return [], 0
+    if ctx.meta_texts is not None and "log" in ctx.meta_texts:
+        text = ctx.meta_texts["log"]
+    else:
+        if not path.exists():
+            return [], 0
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return [], 0
     ingests_since = 0
-    for line in lines:
-        # Type extraction shares the header grammar (parse_log_entry_type in
-        # _wiki_parse), so both live header forms are recognized identically.
+    for line in authored_body_view(text).splitlines():
         entry_type = parse_log_entry_type(line) or ""
         if entry_type.startswith("synthesis"):
-            break  # The log is newest-first; older history is already covered.
+            ingests_since = 0
         elif entry_type == "ingest":
             ingests_since += 1
     if ingests_since < SYNTHESIS_BURST_THRESHOLD:
@@ -618,12 +607,29 @@ def signal_synthesis_due(ctx: Tier2Context) -> Tier2SignalResult:
 
 
 def signal_review_due(ctx: Tier2Context) -> Tier2SignalResult:
-    """Pages whose review_by date has passed (outcome grading due). Mirrors
-    review_due.py on the most-frequently-run surface, so a due review cannot
-    wait unseen for the next wiki-eval; the grading itself stays the review
-    workflow's judgment. Self-clearing: grading advances or clears review_by."""
-    _ = ctx
-    due, _bad = collect_due_reviews(WIKI_ROOT, date.today())
+    """Pages whose review_by date has passed (outcome grading due)."""
+    today = date.today()
+    due: list[tuple[int, str, str]] = []
+    for p in ctx.pages:
+        parsed = ctx.parsed_pages.get(p)
+        fm_block = parsed.fm_block if parsed is not None else ""
+        if not fm_block:
+            continue
+        m = REVIEW_BY_RE.search(fm_block)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1].strip()
+        if not val or not DATE_RE.match(val):
+            continue
+        try:
+            review_by = date.fromisoformat(val)
+        except ValueError:
+            continue
+        if review_by <= today:
+            due.append(((today - review_by).days, str(p.relative_to(WIKI_ROOT)), val))
+    due.sort(reverse=True)
     return ([f"{rel} (review_by {val}, {overdue} day(s) overdue)"
              for overdue, rel, val in due], 0)
 
@@ -632,7 +638,9 @@ def _adjudication_entry_labels(category, entries):
     """Human-readable labels for dead adjudication entries of one category."""
     out = []
     for e in sorted(entries, key=repr):
-        if isinstance(e, tuple):
+        if isinstance(e, frozenset):
+            out.append(f"{category}: " + " ~ ".join(sorted(e)))
+        elif isinstance(e, tuple):
             out.append(f"{category}: " + " -> ".join(str(x) for x in e))
         else:
             out.append(f"{category}: {e}")
@@ -647,9 +655,23 @@ def signal_adjudication_dead(ctx: Tier2Context) -> Tier2SignalResult:
     registry position, because it reads which entries those signals actually
     consumed via ctx.adj_used.
 
-    """
+    hub_pages and reviewed_status_drift are excluded on purpose: they suppress
+    event-driven candidates that can legitimately go quiet between events and
+    re-fire later, so "suppressed nothing this run" says nothing about whether
+    the entry is inert. The lint workflow documents the exclusion."""
     out = []
-    for key, category in ADJUDICATION_CATEGORY_FIELDS.items():
+    names = {
+        "orphans": "accepted_orphans",
+        "pairs": "skipped_crossref_pairs", "confidence": "reviewed_confidence_low",
+        "duplicates": "reviewed_near_duplicates", "quotes": "reviewed_quotes",
+        "recompile": "reviewed_recompile_candidates",
+        "recompile_inactive": "reviewed_recompile_candidates (missing or outdated authored digests)",
+        "home_records": "reviewed_home_record_isolation",
+        "authority_missing": "reviewed_authority_missing",
+        "glossary_volatile": "reviewed_glossary_volatile",
+        "unconsumed_sources": "reviewed_unconsumed_sources",
+    }
+    for key, category in names.items():
         dead = ctx.adj[key] - ctx.adj_used[key]
         out.extend(_adjudication_entry_labels(category, dead))
     return sorted(out), 0
@@ -666,20 +688,23 @@ def signal_adjudication_dead(ctx: Tier2Context) -> Tier2SignalResult:
 TIER2_SIGNALS: tuple[tuple[str, str, Tier2Signal], ...] = (
     ("quote_mismatch", "quote mismatches (quoted text not verbatim in cited source)", signal_quote_mismatch),
     ("orphans", "orphans (no inbound links)", signal_orphans),
+    ("near_duplicate", "near-duplicate pairs (prefer updating over creating)", signal_near_duplicate),
     ("uncited", "uncited (no sources, no body links)", signal_uncited),
     ("thin", "thin pages (<80 words)", signal_thin),
+    ("confidence_upgrade", "confidence:low with >=2 inbound (upgrade?)", signal_confidence_upgrade),
+    ("missing_related", "missing cross-refs (link profiles >=50% overlapping, not linked)", signal_missing_related),
+    ("home_record_isolation", "home-record sources not consumed by operations pages", signal_home_record_isolation),
+    ("unconsumed_sources", "source pages not consumed by any non-source entity page (wire an authored link or adjudicate)", signal_unconsumed_sources),
     ("log_rotation_due", "log rotation due", signal_log_rotation_due),
     ("sourcing_queue_count_drift", "sourcing queue entity count drift", signal_sourcing_queue_count_drift),
+    ("status_drift", "current-state drift (page older than a newer Status note on an owner page it references)", signal_status_drift),
     ("recompile_candidates", "compiled pages with newer source inputs (review for no-change, small update, or recompile)", signal_recompile_candidates),
     ("glossary_volatile_status", "glossary entries restating volatile status (rewrite to a dated fact or delegate to the owner page)", signal_glossary_volatile_status),
     ("authority_missing", "pages likely needing authority metadata but lacking authority_kind", signal_authority_missing),
-    ("status_drift", "pages older than a registered current-state owner they reference", signal_status_drift),
-    ("owner_status_missing", "registered current-state owners with no dated Status note", signal_owner_status_missing),
-    ("owner_self_drift", "current-state owner Status notes newer than their updated frontmatter", signal_owner_self_drift),
-    ("owner_registry_empty", "enabled current-state registry with no owners", signal_owner_registry_empty),
-    ("authority_owner_mismatch", "owner-page authority references not present in the current-state registry", signal_authority_owner_mismatch),
-    ("unconsumed_sources", "source pages not consumed by any non-source entity page (wire an authored link or adjudicate)", signal_unconsumed_sources),
-    ("review_by_missing", "goals and decisions with no review_by (enroll in the outcome-review loop or leave for now)", signal_review_by_missing),
+    ("authority_owner_mismatch", "authority owner-page refs not registered in current-state owners", signal_authority_owner_mismatch),
+    ("owner_status_missing", "current-state owners with no parseable **Status (date)** note (add one or retire from the registry)", signal_owner_status_missing),
+    ("owner_self_drift", "current-state owners whose **Status (date)** note is newer than their own updated: date (bump updated:)", signal_owner_self_drift),
+    ("owner_registry_empty", "current-state owner registry empty while the corpus has pages (drift detection disabled)", signal_owner_registry_empty),
     ("review_due", "outcome reviews due (review_by has passed; run the review workflow)", signal_review_due),
     ("synthesis_due", "ingest burst with no synthesis pass following (consider a synthesize run)", signal_synthesis_due),
     # adjudication_dead's row sets its report position; run_tier2_lint() computes it
@@ -693,9 +718,18 @@ def run_tier2_lint(
     entity_pages: Sequence[Path],
     valid_slugs: Collection[str],
     adjudicated: Adjudications,
+    *,
+    parsed_pages: dict[Path, ParsedPage] | None = None,
+    meta_texts: dict[str, str] | None = None,
 ) -> Tier2Report:
     """Compute every ranked signal from one shared corpus context."""
-    ctx = Tier2Context(list(entity_pages), valid_slugs, adjudicated)
+    ctx = Tier2Context(
+        list(entity_pages),
+        valid_slugs,
+        adjudicated,
+        parsed_pages=parsed_pages,
+        meta_texts=meta_texts,
+    )
 
     out = {}
     suppressed = 0
@@ -717,8 +751,6 @@ def run_tier2_lint(
 
 
 # --------------------------- reporting ---------------------------
-
-
 
 
 __all__ = [

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -214,6 +215,25 @@ def backup_freshness(
     )
 
 
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Report verified remote-backup state.")
+    ap.add_argument("--receipt", "--receipt-path", dest="receipt", type=Path, default=DEFAULT_BACKUP_RECEIPT_PATH)
+    ap.add_argument("--max-age-days", type=int, default=30)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        state = backup_freshness(args.receipt, max_age_days=args.max_age_days)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    print(f"Backup state: {state.kind}")
+    print(state.message)
+    return 0
+
+
 __all__ = [
     "DEFAULT_BACKUP_RECEIPT_PATH",
     "BackupFreshness",
@@ -222,5 +242,13 @@ __all__ = [
     "VerifiedBackupReceipt",
     "backup_freshness",
     "load_backup_receipt",
+    "main",
+    "parser",
     "record_verified_backup",
 ]
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())

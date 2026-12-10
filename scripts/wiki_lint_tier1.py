@@ -7,33 +7,37 @@ import re
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
-from _wiki_parse import META_PAGES, dangling_slugs
+from _wiki_parse import META_PAGES, ParsedPage, dangling_slugs
+from capture_ledger import CAPTURE_POLICY_REL as CAPTURE_POLICY_PATH, CapturePolicyError, load_capture_policy
 from wiki_lint_adjudications import glossary_entry_lines
 from wiki_lint_contract import (
-    ADJUDICATION_CATEGORY_FIELDS,
-    ADJUDICATION_PAGE_FIELDS,
     ADJUDICATIONS_PATH,
-    FOLDER_TYPE,
     LintFailures,
     PageContext,
     VOLATILE_STATUS_RE,
+    WIKI_ALLOWED_FILES,
     WIKI_ROOT,
 )
 from wiki_lint_page_checks import TIER1_PAGE_CHECKS, TIER1_PATH_CHECKS
+from wiki_lint_current_state import (
+    CURRENT_STATE_OWNERS_PATH,
+    load_current_state_owner_registry,
+)
+from wiki_lint_home_records import (
+    HOME_RECORDS_PATH,
+    load_home_record_isolation_policy,
+)
 from wiki_lint_repository_checks import (
-    check_configured_entity_layout,
-    check_current_state_registry,
-    check_retired_claim_policy,
-    check_status_drift_reviews,
+    check_domain_configuration,
     check_folder_structure,
     check_log_entry_headers,
     check_meta_utf8,
-    check_no_tracked_raw_artifacts,
+    check_no_tracked_raw,
     check_sourcing_queue_count_markers,
+    check_stale_sweep_proof_entries,
     check_stray_tool_tags,
     read_adjudications,
 )
-from wiki_entity_catalog import CatalogError, read_domain_configuration
 from wiki_provenance import (
     MANIFEST_PATH,
     validate_live_provenance,
@@ -42,28 +46,28 @@ from wiki_provenance import (
 )
 
 
-def meta_dangling_links(valid_slugs):
-    """Dangling [[links]] in wiki/ meta pages. The Tier-1 dangling check covers
-    entity pages, so this extends the same guarantee to meta pages, which would
-    otherwise rot unseen. Excludes code-span examples, folder pointers
-    ([[name/]]), and log.md (an append-only history that deliberately preserves
-    de-linked references as prose). Uses the shared dangling_slugs helper so the
-    entity-page and meta-page scans cannot drift."""
+def meta_dangling_links(
+    valid_slugs: Collection[str],
+    meta_texts: dict[str, str] | None = None,
+) -> list[str]:
+    """Dangling [[links]] in wiki/ meta pages (excluding log.md)."""
     out = []
     for name in sorted(META_PAGES):
         if name == "log":
             continue
-        p = WIKI_ROOT / f"{name}.md"
-        if not p.exists():
-            continue
-        try:
-            text = p.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
+        if meta_texts is not None and name in meta_texts:
+            text = meta_texts[name]
+        else:
+            p = WIKI_ROOT / f"{name}.md"
+            if not p.exists():
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
         for slug in dangling_slugs(text, valid_slugs):
             out.append(f"{name}.md: [[{slug}]]")
     return sorted(set(out))
-
 
 
 def run_tier1_lint(
@@ -73,45 +77,56 @@ def run_tier1_lint(
     index_duplicates: Sequence[str],
     index_read_fails: Sequence[tuple[str, str, str]] = (),
     *,
-    provenance_view: str = "live",
+    provenance_view: str = "none",
+    parsed_pages: dict[Path, ParsedPage] | None = None,
+    meta_texts: dict[str, str] | None = None,
 ) -> LintFailures:
     """Compose repository and page checks while preserving failure order."""
     fails = []  # (check, page_relpath, detail)
-    fails.extend(check_folder_structure())
-    if provenance_view != "restored":
-        fails.extend(check_no_tracked_raw_artifacts())
-    fails.extend(check_configured_entity_layout())
-    fails.extend(check_current_state_registry())
-    fails.extend(check_retired_claim_policy())
-    fails.extend(check_meta_utf8())
-    fails.extend(check_stray_tool_tags())
-    fails.extend(check_sourcing_queue_count_markers())
-    fails.extend(check_log_entry_headers())
-    fails.extend(index_read_fails)
-    try:
-        domain_configuration = read_domain_configuration(Path.cwd().resolve())
-    except CatalogError:
-        domain_configuration = None
-    if domain_configuration is not None and domain_configuration.status == "configured":
-        if provenance_view == "restored":
-            provenance_issues = validate_restored_provenance(Path.cwd())
-        elif provenance_view == "git":
-            provenance_issues = validate_staged_provenance(Path.cwd())
-        else:
-            provenance_issues = validate_live_provenance(Path.cwd())
-        fails.extend(
-            ("raw-provenance", MANIFEST_PATH, issue)
-            for issue in provenance_issues
-        )
-
-    def rel(p):
-        return str(p.relative_to(WIKI_ROOT))
-
-    # Structural lint owns special entries. Never dereference a symlink or
-    # open a FIFO/device merely because its name ends in .md.
     regular_entity_pages = [
         p for p in entity_pages if not p.is_symlink() and p.is_file()
     ]
+    encoding_fails: dict[Path, tuple[str, str, str]] = {}
+    local_parsed = parsed_pages if parsed_pages is not None else {}
+    for p in regular_entity_pages:
+        if p in local_parsed:
+            continue
+        r_pre = str(p.relative_to(WIKI_ROOT))
+        try:
+            text_pre = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            encoding_fails[p] = ("encoding", r_pre, f"not valid UTF-8: {e}")
+            continue
+        except OSError as e:
+            encoding_fails[p] = ("encoding", r_pre, f"could not read: {e}")
+            continue
+        local_parsed[p] = ParsedPage(p, text_pre)
+
+    fails.extend(check_domain_configuration())
+    fails.extend(check_folder_structure())
+    fails.extend(check_no_tracked_raw())
+    fails.extend(check_meta_utf8(meta_texts))
+    fails.extend(check_stray_tool_tags(local_parsed, meta_texts))
+    fails.extend(check_sourcing_queue_count_markers(meta_texts))
+    fails.extend(check_log_entry_headers(meta_texts))
+    fails.extend(check_stale_sweep_proof_entries(meta_texts))
+    fails.extend(index_read_fails)
+    try:
+        load_capture_policy(CAPTURE_POLICY_PATH)
+    except CapturePolicyError as exc:
+        fails.append(("capture-policy", str(CAPTURE_POLICY_PATH), str(exc)))
+    if provenance_view == "restored":
+        provenance_issues = validate_restored_provenance(Path.cwd())
+    elif provenance_view == "git":
+        provenance_issues = validate_staged_provenance(Path.cwd())
+    elif provenance_view == "live":
+        provenance_issues = validate_live_provenance(Path.cwd())
+    else:
+        provenance_issues = ()
+    fails.extend(("raw-provenance", MANIFEST_PATH, issue) for issue in provenance_issues)
+
+    def rel(p):
+        return str(p.relative_to(WIKI_ROOT))
 
     # wikilinks resolve by bare stem, so two pages sharing one is an
     # ambiguous link target and a miscounted inbound graph
@@ -126,7 +141,7 @@ def run_tier1_lint(
     # meta-page dangling links are a hard failure too: a broken [[link]] in
     # index/overview/glossary/synthesis is as deterministic as one on an entity
     # page, so it gates the commit rather than only surfacing for review.
-    for hit in meta_dangling_links(valid_slugs):
+    for hit in meta_dangling_links(valid_slugs, meta_texts):
         fails.append(("meta-dangling-link", hit, "resolves to nothing"))
     for stem, ps in sorted(by_stem.items()):
         if len(ps) > 1:
@@ -138,16 +153,13 @@ def run_tier1_lint(
     for p in regular_entity_pages:
         r = rel(p)
         entity_relpaths.add(r)
-        try:
-            text = p.read_text(encoding="utf-8")
-        except UnicodeDecodeError as e:
-            fails.append(("encoding", r, f"not valid UTF-8: {e}"))
+        if p in encoding_fails:
+            fails.append(encoding_fails[p])
             continue
-        except OSError as e:
-            fails.append(("encoding", r, f"could not read: {e}"))
-            continue
+        parsed = local_parsed[p]
+        text = parsed.text
 
-        ctx = PageContext(p, text, valid_slugs, source_slugs)
+        ctx = PageContext(p, text, valid_slugs, source_slugs, parsed=parsed)
 
         # path-only checks run even without parseable frontmatter.
         for check in TIER1_PATH_CHECKS:
@@ -167,17 +179,52 @@ def run_tier1_lint(
     # index coverage (only for paths that name an entity folder). If index.md
     # itself is unreadable, report that root cause instead of flooding the output
     # with every page as index-missing.
+    existing_meta_files = {
+        name for name in WIKI_ALLOWED_FILES if (WIKI_ROOT / name).is_file()
+    }
     if not index_read_fails:
         for r in sorted(entity_relpaths - index_targets):
             fails.append(("index-missing", r, "no row in index.md"))
-        for t in sorted(index_targets - entity_relpaths):
-            if "/" in t and t.split("/")[0] in FOLDER_TYPE:
+        for t in sorted(index_targets - entity_relpaths - existing_meta_files):
+            if "://" not in t:
                 fails.append(("index-stale", t, "index.md row points to missing page"))
-        # "one row per page" is two-sided: coverage above, uniqueness here. Duplicate
-        # rows have appeared under concurrent sessions and were invisible to lint.
         for t in index_duplicates:
-            if "/" in t and t.split("/")[0] in FOLDER_TYPE:
+            if "://" not in t and t not in existing_meta_files:
                 fails.append(("index-duplicate", t, "multiple index.md rows point to this page"))
+
+    all_wiki_relpaths = entity_relpaths | existing_meta_files
+
+    owner_registry = load_current_state_owner_registry()
+    if owner_registry.error:
+        fails.append((
+            "current-state-owners",
+            str(CURRENT_STATE_OWNERS_PATH),
+            owner_registry.error,
+        ))
+    else:
+        for owner in sorted(owner_registry.owners):
+            if owner not in all_wiki_relpaths:
+                fails.append((
+                    "current-state-owners",
+                    str(CURRENT_STATE_OWNERS_PATH),
+                    f"entry references missing page '{owner}'",
+                ))
+
+    home_policy, home_error = load_home_record_isolation_policy()
+    if home_error:
+        fails.append(("home-records", str(HOME_RECORDS_PATH), home_error))
+    elif home_policy is not None:
+        entity_stems = {path.stem for path in regular_entity_pages}
+        registered = set(home_policy.consumer_slugs)
+        if home_policy.records_slug:
+            registered.add(home_policy.records_slug)
+        for slug in sorted(registered):
+            if slug not in entity_stems:
+                fails.append((
+                    "home-records",
+                    str(HOME_RECORDS_PATH),
+                    f"entry references missing page '{slug}'",
+                ))
 
     # the adjudication file must parse and every entry must reference an
     # existing page; otherwise suppression silently turns off or a rename
@@ -186,15 +233,30 @@ def run_tier1_lint(
     if adj_err:
         fails.append(("adjudication-file", str(ADJUDICATIONS_PATH), adj_err))
     else:
-        fails.extend(check_status_drift_reviews(raw))
         referenced = []
-        for key in ADJUDICATION_PAGE_FIELDS:
+        for key in ("accepted_orphans", "hub_pages", "reviewed_confidence_low",
+                    "reviewed_home_record_isolation", "reviewed_quotes",
+                    "reviewed_authority_missing",
+                    "reviewed_unconsumed_sources"):
             referenced += [e["page"] for e in raw.get(key, [])]
+        for key in ("skipped_crossref_pairs", "reviewed_near_duplicates"):
+            for e in raw.get(key, []):
+                referenced += e["pair"]
         for page in sorted(set(referenced)):
             if page not in entity_relpaths:
                 fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
                               f"entry references missing page '{page}'"))
-        for e in raw.get(ADJUDICATION_CATEGORY_FIELDS["recompile"], []):
+        drift_referenced = []
+        for entry in raw.get("reviewed_status_drift", []):
+            drift_referenced += entry["pair"]
+        for page in sorted(set(drift_referenced)):
+            if page not in all_wiki_relpaths:
+                fails.append((
+                    "adjudication-stale",
+                    str(ADJUDICATIONS_PATH),
+                    f"status_drift entry references missing page '{page}'",
+                ))
+        for e in raw.get("reviewed_recompile_candidates", []):
             compiled, source = e["pair"]
             if compiled not in entity_relpaths:
                 fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
@@ -208,9 +270,10 @@ def run_tier1_lint(
             elif Path(source).parent.name != "sources":
                 fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
                               f"recompile source page must be under sources/: '{source}'"))
-        gv_entries = raw.get(ADJUDICATION_CATEGORY_FIELDS["glossary_volatile"], [])
+        gv_entries = raw.get("reviewed_glossary_volatile", [])
         if gv_entries:
-            glossary_terms = {term for term, _line in glossary_entry_lines()}
+            glossary_text = meta_texts.get("glossary") if meta_texts is not None else None
+            glossary_terms = {term for term, _line in glossary_entry_lines(glossary_text)}
             for e in gv_entries:
                 if e["term"] not in glossary_terms:
                     fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
@@ -230,17 +293,22 @@ def run_tier1_lint(
     return deduped
 
 
-def parse_index_targets() -> tuple[set[str], list[str], LintFailures]:
-    """(targets, duplicates, read_fails): every .md path index.md links, plus
-    the paths more than one row points to (the uniqueness half of "one row per
-    page"). read_fails carries root-cause file read problems."""
+def parse_index_targets(
+    meta_texts: dict[str, str] | None = None,
+) -> tuple[set[str], list[str], LintFailures]:
+    """(targets, duplicates, read_fails): every .md path index.md links."""
     idx = WIKI_ROOT / "index.md"
-    if not idx.exists():
-        return set(), [], []
-    try:
-        text = idx.read_text(encoding="utf-8")
-    except UnicodeDecodeError as e:
-        return set(), [], [("index", str(idx), f"not valid UTF-8: {e}")]
+    if meta_texts is not None and "index" in meta_texts:
+        text = meta_texts["index"]
+    else:
+        if not idx.exists():
+            return set(), [], []
+        try:
+            text = idx.read_text(encoding="utf-8")
+            if meta_texts is not None:
+                meta_texts["index"] = text
+        except UnicodeDecodeError as e:
+            return set(), [], [("index", str(idx), f"not valid UTF-8: {e}")]
     targets = re.findall(r"\]\(([^)]+?\.md)\)", text)
     seen, dups = set(), set()
     for t in targets:

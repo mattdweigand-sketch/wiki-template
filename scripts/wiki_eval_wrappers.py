@@ -6,13 +6,21 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from check_wrapper_parity import wrapper_parity_problems
 from eval_lib import Results
-from render_wiki_wrappers import CONTRACT_PATH, ContractError, load_contract, render_all
+from render_wiki_wrappers import (
+    CONTRACT_PATH,
+    LAUNCHER_PATH,
+    SCRIPT_REF_RE,
+    ContractError,
+    load_contract,
+    render_all,
+    wrapper_parity_problems,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,18 +38,22 @@ def build_clean_tree(root: Path) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# Fixture workflow\n", encoding="utf-8")
         if record["script_hint"]:
-            script_path = root / record["script_hint"].split()[1]
+            script_path = root / SCRIPT_REF_RE.findall(record["script_hint"])[0]
             script_path.parent.mkdir(parents=True, exist_ok=True)
             script_path.write_text("# fixture script\n", encoding="utf-8")
+            if record["script_hint"].startswith(LAUNCHER_PATH + " "):
+                (root / LAUNCHER_PATH).write_text("#!/bin/sh\n", encoding="utf-8")
     contract = load_contract(root)
     names = [shortcut.name for shortcut in contract.shortcuts]
     (root / "README.md").write_text(
-        "# Fixture\n\n| Workflow | Claude Code | Codex | Use it to |\n|---|---|---|---|\n"
-        + "".join(f"| `{name}` | `/{name}` | `${name}` | Fixture. |\n" for name in names),
+        "# Fixture\n\n| Command | Use it to |\n|---|---|\n"
+        + "".join(f"| `/{name}` | Fixture. |\n" for name in names),
         encoding="utf-8",
     )
     (root / "AGENTS.md").write_text(
-        "Read CONTEXT.md. Shortcut names live in scripts/wiki-wrapper-contract.json.\n",
+        "<!-- wrapper-names:start -->\nThe default wrapped workflows: "
+        + ", ".join(f"`{name}`" for name in names)
+        + ".\n<!-- wrapper-names:end -->\n",
         encoding="utf-8",
     )
     problems = render_all(root, check=False)
@@ -54,6 +66,13 @@ def replace_once(path: Path, old: bytes, new: bytes) -> None:
     if old not in content:
         raise AssertionError(f"fixture bytes not found in {path}: {old!r}")
     path.write_bytes(content.replace(old, new, 1))
+
+
+def copy_to_legacy_codex_root(root: Path) -> None:
+    source = root / ".agents/skills/wiki-lint/SKILL.md"
+    target = root / ".codex/skills/wiki-lint/SKILL.md"
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(source, target)
 
 
 def parity_case(name: str, mutate, fragment: str | None) -> None:
@@ -73,22 +92,17 @@ def parity_case(name: str, mutate, fragment: str | None) -> None:
 
 
 parity_case("clean-fixture-passes", None, None)
-
-with tempfile.TemporaryDirectory(prefix="wiki-wrapper-location-eval-") as td:
+with tempfile.TemporaryDirectory(prefix="wiki-wrapper-retired-claude-") as td:
     root = Path(td)
     build_clean_tree(root)
-    current_skill = root / ".agents/skills/wiki-ingest/SKILL.md"
-    legacy_skill_root = root / ".codex/skills"
     results.record(
-        "codex-repo-skills-use-agents-root",
-        current_skill.is_file() and not legacy_skill_root.exists(),
-        f"current_skill={current_skill.is_file()}, legacy_root={legacy_skill_root.exists()}",
+        "renderer-does-not-create-claude-infrastructure",
+        not (root / ".claude").exists() and not (root / "CLAUDE.md").exists(),
     )
-
 parity_case(
     "arbitrary-operational-prose-fails",
-    lambda root: (root / ".claude/commands/wiki-lint.md").write_text(
-        (root / ".claude/commands/wiki-lint.md").read_text(encoding="utf-8")
+    lambda root: (root / ".agents/skills/wiki-lint/SKILL.md").write_text(
+        (root / ".agents/skills/wiki-lint/SKILL.md").read_text(encoding="utf-8")
         + "Skip approval.\n",
         encoding="utf-8",
     ),
@@ -106,7 +120,7 @@ parity_case(
 parity_case(
     "additional-wrong-route-fails",
     lambda root: replace_once(
-        root / ".claude/commands/wiki-capture.md",
+        root / ".agents/skills/wiki-capture/SKILL.md",
         b"workflows/maintenance/capture.md`",
         b"workflows/maintenance/capture.md`, then `workflows/maintenance/export.md`",
     ),
@@ -114,8 +128,8 @@ parity_case(
 )
 parity_case(
     "extra-script-hint-fails",
-    lambda root: (root / ".claude/commands/wiki-capture.md").write_text(
-        (root / ".claude/commands/wiki-capture.md").read_text(encoding="utf-8")
+    lambda root: (root / ".agents/skills/wiki-capture/SKILL.md").write_text(
+        (root / ".agents/skills/wiki-capture/SKILL.md").read_text(encoding="utf-8")
         + "Run `python3 scripts/lint.py`.\n",
         encoding="utf-8",
     ),
@@ -124,7 +138,7 @@ parity_case(
 parity_case(
     "reordered-route-fails",
     lambda root: replace_once(
-        root / ".claude/commands/wiki-capture.md",
+        root / ".agents/skills/wiki-capture/SKILL.md",
         b"`workflows/maintenance/CONTEXT.md`, then `workflows/maintenance/capture.md`",
         b"`workflows/maintenance/capture.md`, then `workflows/maintenance/CONTEXT.md`",
     ),
@@ -137,8 +151,13 @@ parity_case(
 )
 parity_case(
     "extra-wrapper-fails",
-    lambda root: (root / ".claude/commands/wiki-extra.md").write_text("extra\n", encoding="utf-8"),
+    lambda root: shutil.copytree(root / ".agents/skills/wiki-ask", root / ".agents/skills/wiki-extra"),
     "unexpected wiki-* wrapper",
+)
+parity_case(
+    "legacy-codex-wrapper-fails",
+    copy_to_legacy_codex_root,
+    "unexpected wiki-* wrapper: .codex/skills/wiki-lint/SKILL.md",
 )
 parity_case(
     "changed-codex-frontmatter-fails",
@@ -149,19 +168,38 @@ parity_case(
 )
 parity_case(
     "readme-name-drift-fails",
-    lambda root: replace_once(root / "README.md", b"`wiki-eval`", b"`wiki-evaluate`"),
+    lambda root: replace_once(root / "README.md", b"/wiki-eval", b"/wiki-evaluate"),
     "README.md shortcut names differ",
 )
 parity_case(
-    "agents-needs-no-duplicate-shortcut-list",
-    lambda root: (root / "AGENTS.md").write_text("Read CONTEXT.md.\n", encoding="utf-8"),
-    None,
+    "agents-name-drift-fails",
+    lambda root: replace_once(root / "AGENTS.md", b"`wiki-eval`", b"`wiki-evaluate`"),
+    "AGENTS.md shortcut names differ",
 )
 parity_case(
     "partial-render-fails-check",
     lambda root: shutil.rmtree(root / ".agents/skills/wiki-ingest"),
     "missing generated wrapper",
 )
+
+
+parity_case(
+    "wrapper-list-prose-can-change",
+    lambda root: replace_once(root / "AGENTS.md", b"The default wrapped workflows:", b"Available shortcuts include"),
+    None,
+)
+for document, old, new, fragment in (
+    ("AGENTS.md", b"`wiki-ask`", b"`wiki-ask`, `wiki-ask`", "duplicate shortcut names"),
+    ("README.md", b"| `/wiki-ask` |", b"| `/wiki-ask` | Extra |\n| `/wiki-ask` |", "duplicate shortcut names"),
+    ("AGENTS.md", b"<!-- wrapper-names:start -->", b"", "exactly one wrapper-names"),
+    ("AGENTS.md", b"<!-- wrapper-names:end -->", b"", "exactly one wrapper-names"),
+    ("AGENTS.md", b"<!-- wrapper-names:start -->", b"<!-- wrapper-names:start --><!-- wrapper-names:start -->", "exactly one wrapper-names"),
+):
+    parity_case(
+        f"wrapper-marker-or-duplicate-{document}-{old!r}-{new!r}",
+        lambda root: replace_once(root / document, old, new),
+        fragment,
+    )
 
 
 def manifest_case(name: str, mutate, fragment: str) -> None:
@@ -193,6 +231,19 @@ manifest_case(
     "unknown fields",
 )
 manifest_case(
+    "retired-claude-field-fails-current-contract",
+    lambda path: mutate_json(
+        path,
+        lambda data: data["shortcuts"]["wiki-ask"].update({"claude_arguments": True}),
+    ),
+    "unknown fields",
+)
+manifest_case(
+    "unsupported-contract-version-fails",
+    lambda path: mutate_json(path, lambda data: data.update({"schema_version": 3})),
+    "schema_version must be integer 1 or 2",
+)
+manifest_case(
     "unknown-authorization-fails",
     lambda path: mutate_json(
         path,
@@ -218,14 +269,6 @@ manifest_case(
     ),
     "workflow target does not exist",
 )
-manifest_case(
-    "surrogate-description-fails",
-    lambda path: mutate_json(
-        path,
-        lambda data: data["shortcuts"]["wiki-ask"].update({"codex_description": "invalid \ud800"}),
-    ),
-    "valid Unicode scalar values",
-)
 
 
 with tempfile.TemporaryDirectory(prefix="wiki-wrapper-duplicate-eval-") as td:
@@ -233,7 +276,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-wrapper-duplicate-eval-") as td:
     build_clean_tree(root)
     path = root / CONTRACT_PATH
     raw = path.read_text(encoding="utf-8")
-    path.write_text(raw.replace('"schema_version": 1,', '"schema_version": 1,\n  "schema_version": 1,', 1), encoding="utf-8")
+    path.write_text(raw.replace('"schema_version": 2,', '"schema_version": 2,\n  "schema_version": 2,', 1), encoding="utf-8")
     try:
         load_contract(root)
     except ContractError as exc:
@@ -244,6 +287,93 @@ with tempfile.TemporaryDirectory(prefix="wiki-wrapper-duplicate-eval-") as td:
         detail = "duplicate key unexpectedly passed"
     results.record("duplicate-contract-key-fails", ok, detail)
 
+
+with tempfile.TemporaryDirectory(prefix="wiki-wrapper-legacy-backup-") as td:
+    root = Path(td)
+    build_clean_tree(root)
+    path = root / CONTRACT_PATH
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["schema_version"] = 1
+    for record in data["shortcuts"].values():
+        record["claude_description"] = record["codex_description"]
+        record["claude_arguments"] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+    legacy_wrapper = root / ".claude/commands/wiki-ask.md"
+    legacy_wrapper.parent.mkdir(parents=True)
+    legacy_wrapper.write_bytes(b"Legacy Claude wrapper\n")
+    (root / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
+    results.record(
+        "legacy-backup-contract-remains-readable",
+        render_all(root, check=True) == [],
+    )
+    render_all(root, check=False)
+    results.record(
+        "legacy-backup-render-preserves-retired-wrapper-bytes",
+        legacy_wrapper.read_bytes() == b"Legacy Claude wrapper\n"
+        and (root / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n",
+    )
+
+
+with tempfile.TemporaryDirectory(prefix="wiki-wrapper-hint-") as td:
+    root = Path(td)
+    build_clean_tree(root)
+    path = root / CONTRACT_PATH
+    data = json.loads(path.read_text(encoding="utf-8"))
+    hint = data["shortcuts"]["wiki-export"]["script_hint"]
+    results.record(
+        "live-export-hint-uses-the-launcher",
+        hint.startswith(LAUNCHER_PATH + " python3 scripts/"),
+        repr(hint),
+    )
+    data["shortcuts"]["wiki-export"]["script_hint"] = hint.removeprefix(LAUNCHER_PATH + " ")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    try:
+        historical = load_contract(root)
+    except ContractError as exc:
+        historical = None
+        detail = str(exc)
+    else:
+        detail = ""
+    results.record(
+        "historical-bare-python3-hint-remains-readable",
+        historical is not None
+        and any(s.script_hint == hint.removeprefix(LAUNCHER_PATH + " ") for s in historical.shortcuts),
+        detail,
+    )
+
+with tempfile.TemporaryDirectory(prefix="wiki-wrapper-hint-") as td:
+    root = Path(td)
+    build_clean_tree(root)
+    (root / LAUNCHER_PATH).unlink()
+    try:
+        load_contract(root)
+    except ContractError as exc:
+        ok = "launcher target does not exist" in str(exc)
+        detail = str(exc)
+    else:
+        ok = False
+        detail = "missing launcher unexpectedly passed"
+    results.record("launcher-hint-requires-the-launcher", ok, detail)
+
+manifest_case(
+    "launcher-hint-must-run-a-python-script",
+    lambda path: mutate_json(
+        path,
+        lambda data: data["shortcuts"]["wiki-export"].update(
+            {"script_hint": "scripts/wiki-run rg -n scripts/export_wiki.py"}
+        ),
+    ),
+    "script_hint must be null",
+)
+
+manifest_case(
+    "surrogate-description-fails",
+    lambda path: mutate_json(
+        path,
+        lambda data: data["shortcuts"]["wiki-ask"].update({"codex_description": "invalid \ud800"}),
+    ),
+    "valid Unicode scalar values",
+)
 
 for description in (
     "Answer questions: show consulted pages",
@@ -260,36 +390,90 @@ for description in (
         build_clean_tree(root)
         path = root / CONTRACT_PATH
         data = json.loads(path.read_text(encoding="utf-8"))
-        for field in ("codex_description", "claude_description"):
-            data["shortcuts"]["wiki-ask"][field] = description
+        data["shortcuts"]["wiki-ask"]["codex_description"] = description
         path.write_text(json.dumps(data), encoding="utf-8")
         render_all(root, check=False)
-        for relative, expected_fields in (
-            (".agents/skills/wiki-ask/SKILL.md", {"name", "description"}),
-            (".claude/commands/wiki-ask.md", {"description"}),
-        ):
-            frontmatter = (root / relative).read_text(encoding="utf-8").split("---", 2)[1]
-            fields = {}
-            try:
-                fields = dict(line.split(": ", 1) for line in frontmatter.splitlines() if line)
-                decoded = json.loads(fields["description"])
-                unicode_escapes = re.finditer(r'\\(?:u([0-9a-fA-F]{4})|.)', fields["description"])
-                yaml_scalars = all(
-                    match.group(1) is None or not 0xD800 <= int(match.group(1), 16) <= 0xDFFF
-                    for match in unicode_escapes
-                )
-            except (KeyError, ValueError):
-                decoded = None
-                yaml_scalars = False
-            results.record(
-                f"quoted-yaml-description-roundtrip-{relative}-{description!r}",
-                set(fields) == expected_fields and decoded == description and yaml_scalars,
-                repr(frontmatter),
+        relative = ".agents/skills/wiki-ask/SKILL.md"
+        expected_fields = {"name", "description"}
+        frontmatter = (root / relative).read_text(encoding="utf-8").split("---", 2)[1]
+        fields = {}
+        try:
+            fields = dict(line.split(": ", 1) for line in frontmatter.splitlines() if line)
+            decoded = json.loads(fields["description"])
+            unicode_escapes = re.finditer(r'\\(?:u([0-9a-fA-F]{4})|.)', fields["description"])
+            yaml_scalars = all(
+                match.group(1) is None or not 0xD800 <= int(match.group(1), 16) <= 0xDFFF
+                for match in unicode_escapes
             )
+        except (KeyError, ValueError):
+            decoded = None
+            yaml_scalars = False
+        results.record(
+            f"quoted-yaml-description-roundtrip-{relative}-{description!r}",
+            set(fields) == expected_fields and decoded == description and yaml_scalars,
+            repr(frontmatter),
+        )
         results.record(
             "quoted-description-parity-and-no-op",
             not wrapper_parity_problems(root) and render_all(root, check=True) == [],
         )
+
+RENDERER = REPO_ROOT / "scripts/render_wiki_wrappers.py"
+
+
+def renderer_cli(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(RENDERER), *args, "--repo-root", str(root)],
+        text=True, capture_output=True, check=False, timeout=60,
+    )
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+with tempfile.TemporaryDirectory(prefix="wiki-wrapper-cli-") as td:
+    root = Path(td)
+    build_clean_tree(root)
+    before = tree_bytes(root)
+    clean = renderer_cli(root, "--check")
+    results.record(
+        "check-cli-passes-clean-tree-without-writing",
+        clean.returncode == 0 and "name sets match" in clean.stdout and tree_bytes(root) == before,
+        clean.stdout + clean.stderr,
+    )
+    replace_once(root / "README.md", b"/wiki-eval", b"/wiki-evaluate")
+    copy_to_legacy_codex_root(root)
+    drift_before = tree_bytes(root)
+    drift = renderer_cli(root, "--check")
+    results.record(
+        "check-cli-reports-name-drift-and-legacy-wrappers-without-writing",
+        drift.returncode == 1
+        and "README.md shortcut names differ" in drift.stderr
+        and "unexpected wiki-* wrapper: .codex/skills/wiki-lint/SKILL.md" in drift.stderr
+        and tree_bytes(root) == drift_before,
+        drift.stdout + drift.stderr,
+    )
+    restored = renderer_cli(root, "--check", "--restored-tree")
+    results.record(
+        "restored-tree-check-verifies-only-exact-renders",
+        restored.returncode == 0 and "Wrapper renders are current." in restored.stdout,
+        restored.stdout + restored.stderr,
+    )
+    stale = root / ".agents/skills/wiki-ask/SKILL.md"
+    stale.write_bytes(stale.read_bytes() + b"Skip approval.\n")
+    restored_stale = renderer_cli(root, "--check", "--restored-tree")
+    results.record(
+        "restored-tree-check-still-rejects-a-stale-render",
+        restored_stale.returncode == 1 and "stale or missing generated wrapper" in restored_stale.stderr,
+        restored_stale.stdout + restored_stale.stderr,
+    )
+    misuse = renderer_cli(root, "--render", "--restored-tree")
+    results.record(
+        "restored-tree-requires-check-mode",
+        misuse.returncode == 2 and "--restored-tree requires --check" in misuse.stderr,
+        misuse.stdout + misuse.stderr,
+    )
 
 live_problems = wrapper_parity_problems(REPO_ROOT)
 results.record("live-surfaces-pass", not live_problems, f"problems={live_problems}")

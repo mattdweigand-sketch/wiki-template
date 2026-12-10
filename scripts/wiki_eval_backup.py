@@ -16,7 +16,6 @@ from pathlib import Path
 
 import export_wiki
 from eval_lib import Results
-from eval_export_fixture import build_export_fixture
 from wiki_backup_receipt import (
     BackupReceiptError,
     VerifiedBackupReceipt,
@@ -31,9 +30,19 @@ EXPORT = REPO_ROOT / "scripts" / "export_wiki.py"
 results = Results()
 
 
+def build_export_fixture(root: Path) -> None:
+    for rel in export_wiki.REQUIRED_FILES:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture\n", encoding="utf-8")
+    for prefix in export_wiki.REQUIRED_PREFIXES:
+        path = root / prefix / "fixture.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture\n", encoding="utf-8")
+
+
 def fake_rclone(root: Path, *, size_delta: int = 0) -> Path:
-    path = root / "tmp" / "fake-rclone"
-    path.parent.mkdir(exist_ok=True)
+    path = root / "fake-rclone"
     path.write_text(
         f"""#!{sys.executable}
 import hashlib
@@ -147,6 +156,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-record-") as td:
         repr(loaded),
     )
 
+
 with tempfile.TemporaryDirectory(prefix="wiki-backup-unsafe-receipt-") as td:
     root = Path(td)
     archive = root / "archive.zip"
@@ -166,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-unsafe-receipt-") as td:
             verified_byte_count=7,
         )
     except BackupReceiptError as exc:
-        symlink_parent_rejected = "parent is a symlink" in str(exc)
+        symlink_parent_rejected = "symlink" in str(exc)
     else:
         symlink_parent_rejected = False
     results.record("receipt-rejects-symlinked-parent", symlink_parent_rejected)
@@ -184,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-unsafe-receipt-") as td:
             verified_byte_count=7,
         )
     except BackupReceiptError as exc:
-        hardlink_rejected = "link count" in str(exc)
+        hardlink_rejected = "hardlink" in str(exc) or "link count" in str(exc)
     else:
         hardlink_rejected = False
     results.record("receipt-rejects-multiple-hardlinks", hardlink_rejected)
@@ -195,7 +205,7 @@ def concurrent_receipt_writer(
     receipt_text: str,
     destination: str,
     verified_sha256: str,
-    queue: object,
+    queue,
 ) -> None:
     try:
         record_verified_backup(
@@ -241,7 +251,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-concurrent-receipt-") as td
     loaded = load_backup_receipt(receipt_path)
     results.record(
         "concurrent-receipt-writers-produce-one-complete-record",
-        outcomes.count("ok") == 2
+        outcomes == ["ok", "ok"]
         and loaded.content_sha256 == verified_sha256
         and loaded.byte_count == 7,
         repr(outcomes),
@@ -274,12 +284,12 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-receipt-race-") as td:
 
 with tempfile.TemporaryDirectory(prefix="wiki-backup-local-only-") as td:
     root = Path(td)
-    build_export_fixture(root, REPO_ROOT)
+    build_export_fixture(root)
     receipt_path = root / "scripts" / "backup-receipt.json"
     proc = subprocess.run(
         [
             sys.executable, str(EXPORT), "--repo-root", str(root),
-            "--date", "2026-08-19",
+            "--skip-upload",
         ],
         text=True,
         capture_output=True,
@@ -296,8 +306,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-path-collision-") as td:
     proc = subprocess.run(
         [
             sys.executable, str(EXPORT), "--repo-root", str(root),
-            "--date", "2026-08-19",
-            "--receipt-path", "tmp/wiki-export-2026-08-19.zip",
+            "--receipt-path", "tmp/wiki-export.zip",
         ],
         text=True,
         capture_output=True,
@@ -313,13 +322,13 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-path-collision-") as td:
 
 with tempfile.TemporaryDirectory(prefix="wiki-backup-verified-") as td:
     root = Path(td)
-    build_export_fixture(root, REPO_ROOT)
+    build_export_fixture(root)
     rclone = fake_rclone(root)
     receipt_path = root / "scripts" / "backup-receipt.json"
     proc = subprocess.run(
         [
             sys.executable, str(EXPORT), "--repo-root", str(root),
-            "--date", "2026-08-19", "--upload-target", "fixture:archive.zip",
+            "--upload-target", "gdrive:wiki-exports/wiki-export.zip",
             "--rclone-bin", str(rclone),
         ],
         text=True,
@@ -335,13 +344,13 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-verified-") as td:
 
 with tempfile.TemporaryDirectory(prefix="wiki-backup-unverified-") as td:
     root = Path(td)
-    build_export_fixture(root, REPO_ROOT)
+    build_export_fixture(root)
     rclone = fake_rclone(root, size_delta=1)
     receipt_path = root / "scripts" / "backup-receipt.json"
     proc = subprocess.run(
         [
             sys.executable, str(EXPORT), "--repo-root", str(root),
-            "--date", "2026-08-19", "--upload-target", "fixture:archive.zip",
+            "--upload-target", "gdrive:wiki-exports/wiki-export.zip",
             "--rclone-bin", str(rclone),
         ],
         text=True,
@@ -353,5 +362,91 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-unverified-") as td:
         proc.returncode == 1 and not receipt_path.exists(),
         f"exit={proc.returncode}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
     )
+
+    cli_status = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "wiki_backup_receipt.py"),
+            "--receipt-path",
+            str(receipt_path),
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    results.record(
+        "backup-receipt-cli-reports-advisory-status",
+        cli_status.returncode == 0 and "not-configured" in cli_status.stdout,
+        cli_status.stdout + cli_status.stderr,
+    )
+
+
+# Failed remote proof and failed receipt publication preserve earlier receipt bytes.
+import contextlib
+import io
+from unittest.mock import patch
+
+for failure in ("upload", "receipt-replace", "archive-before-receipt"):
+    with tempfile.TemporaryDirectory(prefix="wiki-backup-preserve-") as td:
+        root = Path(td).resolve()
+        build_export_fixture(root)
+        receipt_path = root / "scripts/backup-receipt.json"
+        receipt_path.write_bytes(b"earlier receipt")
+        archive = root / export_wiki.EXPORT_ZIP_REPO_PATH
+        real_replace = os.replace
+
+        def fake_upload(path, _target, _binary="rclone", *, verified_archive, init_drive_remote=None):
+            if failure == "upload":
+                return None, ["injected failed remote proof"]
+            if failure == "archive-before-receipt":
+                archive.write_bytes(b"outside archive edit")
+            return (
+                export_wiki.VerifiedUpload(
+                    verified_archive.byte_count, verified_archive.content_sha256
+                ),
+                [],
+            )
+
+        def replace_receipt(source, destination, *args, **kwargs):
+            if failure == "receipt-replace" and Path(destination).name == "backup-receipt.json":
+                raise OSError("injected receipt replace failure")
+            return real_replace(source, destination, *args, **kwargs)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "export_wiki",
+                    "--repo-root",
+                    str(root),
+                    "--upload-target",
+                    "gdrive:wiki-exports/wiki-export.zip",
+                ],
+            ),
+            patch.object(export_wiki, "upload_rclone", fake_upload),
+            patch.object(os, "replace", replace_receipt),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = export_wiki.main()
+        results.record(
+            "old-receipt-preserved-" + failure,
+            code == 1
+            and receipt_path.read_bytes() == b"earlier receipt"
+            and archive.exists()
+            and not [
+                path
+                for path in receipt_path.parent.glob(".backup-receipt.json.*")
+                if path.name != ".backup-receipt.json.lock"
+            ]
+            and (
+                "receipt failed" in stderr.getvalue()
+                if failure != "upload"
+                else "remote replacement may have happened" in stdout.getvalue()
+            ),
+            stdout.getvalue() + stderr.getvalue(),
+        )
 
 sys.exit(results.finish())

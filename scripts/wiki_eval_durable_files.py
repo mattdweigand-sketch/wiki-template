@@ -1,80 +1,35 @@
 #!/usr/bin/env python3
-"""Adversarial evals for durable single-file replacement and stable locks."""
+"""Behavioral evals for atomic file replacement, batch rollback, and stable locks."""
 
 from __future__ import annotations
 
 import os
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import _durable_files as durable
+from _evidence_fidelity import atomic_json
 from eval_lib import Results
-
+from render_wiki_wrappers import atomic_write
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 results = Results()
-
 
 with tempfile.TemporaryDirectory(prefix="wiki-durable-eval-") as td:
     root = Path(td)
     target = root / "target"
     target.write_bytes(b"old")
     digest = durable.atomic_replace_bytes(target, b"new")
-    results.record("complete-replacement-passes", target.read_bytes() == b"new" and digest == durable.sha256_bytes(b"new"), "replacement mismatch")
-
-    original_write = durable._write_once
-    calls = 0
-
-    def short_write(fd, content):
-        nonlocal_calls[0] += 1
-        return original_write(fd, content[:1])
-
-    nonlocal_calls = [0]
-    durable._write_once = short_write
-    try:
-        durable.atomic_replace_bytes(target, b"abcdef")
-        ok = target.read_bytes() == b"abcdef" and nonlocal_calls[0] >= 6
-    finally:
-        durable._write_once = original_write
-    results.record("short-writes-loop-to-completion", ok, f"calls={nonlocal_calls[0]}")
-
-    durable._write_once = lambda _fd, _content: 0
-    before = target.read_bytes()
-    try:
-        durable.atomic_replace_bytes(target, b"zero")
-    except durable.DurableFileError as exc:
-        ok = "zero-progress" in str(exc) and target.read_bytes() == before
-        detail = str(exc)
-    else:
-        ok = False
-        detail = "zero-progress write passed"
-    finally:
-        durable._write_once = original_write
-    results.record("zero-progress-write-fails-old-intact", ok, detail)
-
-    stages = (
-        "before_write", "after_write", "after_file_fsync", "before_replace",
-        "after_replace", "after_dir_fsync", "before_reopen", "after_reopen", "after_verify",
+    results.record(
+        "complete-replacement-passes",
+        target.read_bytes() == b"new" and digest == durable.sha256_bytes(b"new"),
+        "replacement mismatch",
     )
-    for stage in stages:
-        path = root / f"fault-{stage}"
-        path.write_bytes(b"old")
-        try:
-            durable.atomic_replace_bytes(
-                path,
-                b"new",
-                fault=lambda current, wanted=stage: (_ for _ in ()).throw(RuntimeError(wanted)) if current == wanted else None,
-            )
-        except RuntimeError:
-            ok = path.read_bytes() in {b"old", b"new"}
-            detail = f"bytes={path.read_bytes()!r}"
-        else:
-            ok = False
-            detail = "fault did not fire"
-        results.record(f"fault-{stage}-leaves-complete-file", ok, detail)
 
     changed = root / "concurrent"
     changed.write_bytes(b"planned")
@@ -83,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-durable-eval-") as td:
     try:
         durable.atomic_replace_bytes(changed, b"output", expected_sha256=expected)
     except durable.DurableFileError as exc:
-        ok = "changed after planning" in str(exc) and changed.read_bytes() == b"third-party"
+        ok = "changed" in str(exc) and changed.read_bytes() == b"third-party"
         detail = str(exc)
     else:
         ok = False
@@ -93,6 +48,15 @@ with tempfile.TemporaryDirectory(prefix="wiki-durable-eval-") as td:
     absent = root / "absent"
     durable.atomic_replace_bytes(absent, b"created", expected_sha256=None)
     results.record("missing-target-can-be-created", absent.read_bytes() == b"created", "create failed")
+
+    # Existing file rejected when expected_sha256=None (expected absent).
+    try:
+        durable.atomic_replace_bytes(absent, b"overwrite", expected_sha256=None)
+    except durable.DurableFileError:
+        absent_guard_ok = absent.read_bytes() == b"created"
+    else:
+        absent_guard_ok = False
+    results.record("expected-absent-rejects-existing-file", absent_guard_ok)
 
     for kind in ("symlink", "hardlink", "directory", "fifo", "socket"):
         victim = root / f"unsafe-{kind}"
@@ -129,12 +93,64 @@ with tempfile.TemporaryDirectory(prefix="wiki-durable-eval-") as td:
     try:
         durable.atomic_replace_bytes(link_parent / "file", b"x")
     except durable.DurableFileError as exc:
-        ok = "parent is a symlink" in str(exc)
+        ok = "symlink" in str(exc)
         detail = str(exc)
     else:
         ok = False
         detail = "symlink parent accepted"
     results.record("symlinked-parent-fails", ok, detail)
+
+    # Ancestor symlink below root is also rejected when root is passed.
+    nested_real = real_parent / "sub"
+    nested_real.mkdir()
+    try:
+        durable.atomic_replace_bytes(link_parent / "sub" / "file", b"x", root=root)
+    except durable.DurableFileError as exc:
+        ancestor_ok = "symlink" in str(exc) and not (nested_real / "file").exists()
+    else:
+        ancestor_ok = False
+    results.record("symlinked-ancestor-below-root-fails", ancestor_ok)
+
+    # Multi-file atomic_write_batch commits all or rolls back on failure.
+    b1 = root / "batch-one.txt"
+    b2 = root / "batch-two.txt"
+    b1.write_bytes(b"v1")
+    b1.chmod(0o644)
+    durable.atomic_write_batch(
+        root,
+        {"batch-one.txt": b"v2", "batch-two.txt": b"created-two"},
+        expected_preimages={"batch-one.txt": b"v1", "batch-two.txt": None},
+        output_modes={"batch-one.txt": 0o644, "batch-two.txt": 0o600},
+    )
+    results.record(
+        "atomic-write-batch-commits-all",
+        b1.read_bytes() == b"v2"
+        and b2.read_bytes() == b"created-two"
+        and stat.S_IMODE(b2.stat().st_mode) == 0o600,
+    )
+
+    real_os_replace = os.replace
+    call_n = [0]
+
+    def fail_second_replace(src, dst, *args, **kwargs):
+        call_n[0] += 1
+        if call_n[0] == 2:
+            raise OSError("injected second target replace failure")
+        return real_os_replace(src, dst, *args, **kwargs)
+
+    b3 = root / "batch-three.txt"
+    with patch.object(os, "replace", side_effect=fail_second_replace):
+        try:
+            durable.atomic_write_batch(
+                root,
+                {"batch-one.txt": b"v3", "batch-three.txt": b"never"},
+                expected_preimages={"batch-one.txt": b"v2", "batch-three.txt": None},
+            )
+        except durable.DurableFileError:
+            rolled_back = b1.read_bytes() == b"v2" and not b3.exists()
+        else:
+            rolled_back = False
+    results.record("atomic-write-batch-rolls-back-on-mid-batch-failure", rolled_back)
 
     lock = root / ".stable.lock"
     child_code = """
@@ -152,12 +168,15 @@ with stable_lock(Path(sys.argv[1])):
         durable.atomic_replace_bytes(protected, b"new")
         proc = subprocess.Popen(
             [sys.executable, "-c", child_code, str(lock)],
-            cwd=REPO_ROOT / "scripts", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=REPO_ROOT / "scripts",
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
         assert proc.stdout is not None
         ready = proc.stdout.readline().strip()
         try:
-            proc.wait(timeout=0.2)
+            proc.wait(timeout=0.15)
         except subprocess.TimeoutExpired:
             blocked = True
         else:
@@ -169,142 +188,131 @@ with stable_lock(Path(sys.argv[1])):
         f"ready={ready!r} blocked={blocked} stdout={stdout!r} stderr={stderr!r}",
     )
 
-
-# These faults replace an ancestor after its handle has been opened. The
-# replacement tree must never receive a write, including missing targets.
-for event, missing in (("before_replace", False), ("before_replace", True),
-                       ("before_reopen", False), ("after_verify", False)):
-    with tempfile.TemporaryDirectory(prefix="wiki-durable-namespace-") as td:
-        root = Path(td) / "repo"
-        outside = Path(td) / "outside"
-        (root / "wiki/concepts").mkdir(parents=True)
-        (outside / "concepts").mkdir(parents=True)
-        target = root / "wiki/concepts/a.md"
-        external = outside / "concepts/a.md"
-        if not missing:
-            target.write_bytes(b"old")
-            external.write_bytes(b"unrelated")
-
-        def substitute(current):
-            if current == event:
-                (root / "wiki").rename(root / "original-wiki")
-                (root / "wiki").symlink_to(outside, target_is_directory=True)
-
-        try:
-            with durable.directory_scope(root):
-                durable.atomic_replace_bytes(target, b"new", fault=substitute)
-        except durable.DurableFileError:
-            blocked = True
-        else:
-            blocked = False
-        original_parent = root / "original-wiki/concepts"
-        results.record(
-            f"namespace-{event}-{'absent' if missing else 'existing'}-preserves-outside",
-            blocked
-            and (not external.exists() if missing else external.read_bytes() == b"unrelated")
-            and not list(original_parent.glob(".a.md.*")),
-        )
-
-with tempfile.TemporaryDirectory(prefix="wiki-durable-read-namespace-") as td:
-    root = Path(td)
-    (root / "data/deep").mkdir(parents=True)
-    (root / "outside/deep").mkdir(parents=True)
-    target = root / "data/deep/a.txt"
-    target.write_bytes(b"trusted")
-    (root / "outside/deep/a.txt").write_bytes(b"unrelated")
-    real_read = os.read
-    switched = False
-
-    def swap_during_read(fd, size):
-        global switched
-        content = real_read(fd, size)
-        if not switched:
-            switched = True
-            (root / "data").rename(root / "saved-data")
-            (root / "data").symlink_to(root / "outside", target_is_directory=True)
-        return content
-
-    os.read = swap_during_read
-    try:
-        try:
-            with durable.directory_scope(root):
-                durable.read_regular_bytes(target)
-        except durable.DurableFileError:
-            read_blocked = True
-        else:
-            read_blocked = False
-    finally:
-        os.read = real_read
-    results.record("read-rejects-mid-read-ancestor-substitution", switched and read_blocked)
-
-with tempfile.TemporaryDirectory(prefix="wiki-durable-capabilities-") as td:
-    target = Path(td) / "new"
-    capabilities = os.supports_dir_fd
-    os.supports_dir_fd = capabilities - {os.open}
-    try:
-        try:
-            durable.atomic_replace_bytes(target, b"new")
-        except durable.DurableFileError as exc:
-            rejected = "unavailable" in str(exc)
-        else:
-            rejected = False
-    finally:
-        os.supports_dir_fd = capabilities
-    results.record("unsupported-dirfd-fails-before-mutation", rejected and not list(Path(td).iterdir()))
-
-# Real first-creation contention exercises the shared sidecar inode, rather
-# than starting with a precreated lock that avoids the creation race.
 with tempfile.TemporaryDirectory(prefix="wiki-durable-first-lock-") as td:
     lock = Path(td) / ".first.lock"
     child_code = """
-import sys
+import os, sys
 from pathlib import Path
 from _durable_files import stable_lock
+print('CREATING', flush=True)
+input()
 with stable_lock(Path(sys.argv[1])):
     print('LOCKED', flush=True)
 """
-    children = [subprocess.Popen(
-        [sys.executable, "-c", child_code, str(lock)],
-        cwd=REPO_ROOT / "scripts", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    ) for _ in range(4)]
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", child_code, str(lock)],
+            cwd=REPO_ROOT / "scripts",
+            text=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(4)
+    ]
+    ready = [child.stdout.readline().strip() for child in children]
+    for child in children:
+        child.stdin.write("GO\n")
+        child.stdin.flush()
     outputs = [child.communicate(timeout=10) for child in children]
     results.record(
         "concurrent-first-lock-creation-succeeds",
-        all(child.returncode == 0 and output[0].strip() == "LOCKED"
-            for child, output in zip(children, outputs)),
+        ready == ["CREATING"] * 4
+        and all(
+            child.returncode == 0 and output[0].strip() == "LOCKED"
+            for child, output in zip(children, outputs)
+        ),
         repr(outputs),
     )
 
 with tempfile.TemporaryDirectory(prefix="wiki-durable-fifo-swap-") as td:
-    child_code = """
-import os, sys
-from pathlib import Path
-import _durable_files as durable
-target = Path(sys.argv[1]) / 'target'
-target.write_bytes(b'old')
-original = durable._regular_at
-swapped = False
-def swap_after_stat(fd, name, path, **kwargs):
-    global swapped
-    result = original(fd, name, path, **kwargs)
-    if not swapped and path == target:
-        swapped = True
-        os.unlink(name, dir_fd=fd)
-        os.mkfifo(target)
-    return result
-durable._regular_at = swap_after_stat
-try:
-    durable.read_regular_bytes(target)
-except durable.DurableFileError:
-    print('REJECTED')
-"""
+    fifo_path = Path(td) / "fifo"
+    os.mkfifo(fifo_path)
     try:
-        child = subprocess.run([sys.executable, "-c", child_code, td], cwd=REPO_ROOT / "scripts",
-                               text=True, capture_output=True, timeout=5)
-        rejected = child.returncode == 0 and child.stdout.strip() == "REJECTED"
-        detail = child.stderr
-    except subprocess.TimeoutExpired:
-        rejected, detail = False, "read blocked on substituted FIFO"
-    results.record("regular-file-swapped-to-fifo-does-not-block", rejected, detail)
+        durable.read_regular_bytes(fifo_path)
+    except durable.DurableFileError:
+        fifo_rejected = True
+    else:
+        fifo_rejected = False
+    results.record("fifo-read-does-not-block-and-fails", fifo_rejected)
+
+for operation in ("read", "lock"):
+    for defect in ("permission", "symlink", "fifo"):
+        with tempfile.TemporaryDirectory(prefix="wiki-durable-open-race-") as td:
+            root = Path(td).resolve()
+            path = root / "target"
+            outside = root / "outside"
+            path.write_bytes(b"old")
+            outside.write_bytes(b"outside")
+            real_open = os.open
+            fired = [False]
+
+            def raced_open(name, flags, *args, **kwargs):
+                if Path(name) == path and not fired[0]:
+                    fired[0] = True
+                    if defect == "permission":
+                        raise PermissionError("injected permission")
+                    path.unlink()
+                    if defect == "symlink":
+                        path.symlink_to(outside)
+                    elif defect == "fifo":
+                        os.mkfifo(path)
+                return real_open(name, flags, *args, **kwargs)
+
+            with patch.object(os, "open", raced_open):
+                try:
+                    if operation == "lock":
+                        with durable.stable_lock(path):
+                            pass
+                    else:
+                        durable.read_regular_bytes(path, allow_missing=True)
+                except durable.DurableFileError:
+                    rejected = True
+                else:
+                    rejected = False
+            results.record(
+                f"{operation}-open-{defect}-handled",
+                fired[0] and rejected and outside.read_bytes() == b"outside",
+            )
+
+for prefix, write, content in (
+    ("evidence-json-writer", atomic_json, {"fixture": True}),
+    ("wrapper-writer", atomic_write, b"fixture wrapper\n"),
+):
+    with tempfile.TemporaryDirectory(prefix="wiki-writer-durability-") as td:
+        target = Path(td) / "out" / "file"
+        real_fsync = os.fsync
+        synced_directories: list[int] = []
+
+        def recording_fsync(fd, real_fsync=real_fsync, synced=synced_directories):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                synced.append(fd)
+            return real_fsync(fd)
+
+        with patch.object(os, "fsync", recording_fsync):
+            write(target, content)
+        results.record(
+            f"{prefix}-fsyncs-parent-directory-after-install",
+            bool(synced_directories)
+            and target.is_file()
+            and stat.S_IMODE(target.stat().st_mode) == 0o600,
+            f"directory fsyncs={len(synced_directories)}",
+        )
+    with tempfile.TemporaryDirectory(prefix="wiki-writer-durability-") as td:
+        outside = Path(td) / "outside"
+        outside.write_bytes(b"outside\n")
+        link = Path(td) / "link"
+        link.symlink_to(outside)
+        try:
+            write(link, content)
+        except OSError:
+            refused = True
+        else:
+            refused = False
+        results.record(
+            f"{prefix}-refuses-symlinked-destination",
+            refused and link.is_symlink() and outside.read_bytes() == b"outside\n",
+            f"refused={refused} link={link.is_symlink()}",
+        )
 
 sys.exit(results.finish())

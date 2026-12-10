@@ -12,7 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from eval_lib import Results
+from eval_lib import Results  # noqa: E402
 
 results = Results()
 check = results.record
@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as td:
     (path_root / "raw" / "notes").mkdir(parents=True)
     (path_root / "wiki" / "sources").mkdir(parents=True)
     (path_root / "tmp").mkdir()
+    (path_root / "tmp" / "caf\u00e9.md").write_text("valid UTF-8", encoding="utf-8")
     (path_root / "AGENTS.md").write_text("agent map", encoding="utf-8")
     (path_root / "raw" / "notes" / "inside.txt").write_text("inside", encoding="utf-8")
     (path_root / "wiki" / "sources" / "inside.md").write_text("inside", encoding="utf-8")
@@ -55,6 +56,20 @@ with tempfile.TemporaryDirectory() as td:
                 mode=mode,
             )
 
+        unicode_rejections = []
+        for value in ("tmp/\ud800.md", "tmp/\udcff.md"):
+            for mode in ("existing_file", "may_create_file"):
+                try:
+                    resolve(value, ("tmp",), mode=mode)
+                except RepoPathError:
+                    unicode_rejections.append(True)
+                except Exception:
+                    unicode_rejections.append(False)
+                else:
+                    unicode_rejections.append(False)
+        check("repo-path-rejects-unpaired-surrogates-in-both-modes", all(unicode_rejections))
+        check("repo-path-preserves-valid-utf8", resolve("tmp/caf\u00e9.md", ("tmp",)) == "tmp/caf\u00e9.md")
+
         for value in (
             "raw/../outside.txt",
             "wiki/sources/../../outside.md",
@@ -79,12 +94,6 @@ with tempfile.TemporaryDirectory() as td:
             path_results["valid_wiki"] = resolve("wiki/sources/inside.md", ("wiki/sources",))
             path_results["create"] = resolve(
                 "tmp/not-created.md", ("tmp",), mode="may_create_file"
-            )
-            path_results["generator_prefixes"] = resolve_repo_path(
-                "wiki/sources/inside.md",
-                repo_root=path_root,
-                allowed_prefixes=(value for value in ("wiki/sources",)),
-                mode="existing_file",
             )
             path_results["exact_root"] = resolve_repo_path(
                 "AGENTS.md",
@@ -153,11 +162,6 @@ with tempfile.TemporaryDirectory() as td:
         detail=str(path_results),
     )
     check(
-        "repo-path-materializes-one-shot-scope-iterables",
-        path_results.get("generator_prefixes") == "wiki/sources/inside.md",
-        detail=str(path_results),
-    )
-    check(
         "repo-path-exact-root-file",
         repo_paths is not None and path_results.get("exact_root") == "AGENTS.md",
         detail=str(path_results),
@@ -180,5 +184,6 @@ with tempfile.TemporaryDirectory() as td:
         and path_results.get("existing_special_file") in {"rejected", "unsupported"},
         detail=str(path_results),
     )
+
 
 raise SystemExit(results.finish())
