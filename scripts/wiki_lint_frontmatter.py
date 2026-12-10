@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 
 from _repo_paths import HTTP_URL_RE, EXISTING_FILE, RepoPathError, is_http_url, resolve_repo_path
-from _wiki_parse import FrontmatterError, frontmatter_block, split_frontmatter, split_quoted_csv, strip_body_sections
-from wiki_lint_contract import RAW_REPO_TOKEN_RE, WIKI_REPO_TOKEN_RE
+from _wiki_parse import FrontmatterError, LINK_RE, frontmatter_block, split_frontmatter, split_quoted_csv, strip_body_sections
+from wiki_lint_contract import RAW_REPO_TOKEN_RE, STOPWORDS, WIKI_REPO_TOKEN_RE
 
 
 RepositoryReference = tuple[str, str]
@@ -56,6 +56,16 @@ def nonblocking_frontmatter_block(text: str) -> str:
         return frontmatter_block(text)
     except FrontmatterError:
         return ""
+
+
+def tokens(text: str) -> set[str]:
+    text = LINK_RE.sub(" ", text)
+    text = re.sub(r"[`*#|>_\-\[\]()]", " ", text)
+    out = set()
+    for w in re.findall(r"[a-z][a-z0-9']+", text.lower()):
+        if len(w) >= 4 and w not in STOPWORDS:
+            out.add(w)
+    return out
 
 
 # Tokens in a sources: value that are not provenance slugs to existence-check:
@@ -141,14 +151,19 @@ def source_repo_references(
     if is_nonrepository_source_reference(item):
         return [], []
 
-    raw_matches = list(RAW_REPO_TOKEN_RE.finditer(item))
+    whole_raw_item = item if item.startswith("raw/") else None
+    raw_matches = [] if whole_raw_item else list(RAW_REPO_TOKEN_RE.finditer(item))
     wiki_matches = list(WIKI_REPO_TOKEN_RE.finditer(item))
-    safe_spans = [match.span() for match in (*raw_matches, *wiki_matches)]
+    safe_spans = (
+        [(0, len(item))]
+        if whole_raw_item
+        else [match.span() for match in (*raw_matches, *wiki_matches)]
+    )
     errors = [
         f"unsafe {family} repository path expression: {expression!r}"
         for family, expression in _unsafe_source_path_expressions(item, safe_spans)
     ]
-    if not raw_matches and not wiki_matches and not errors and (
+    if not whole_raw_item and not raw_matches and not wiki_matches and not errors and (
         "/" in item
         or "\\" in item
         or item.startswith((".", "~"))
@@ -156,8 +171,11 @@ def source_repo_references(
     ):
         errors.append(f"unsafe provenance path expression: {item!r}")
     references = []
-    for match in raw_matches:
-        raw_ref = match.group(0).rstrip(".,:")
+    raw_refs = [whole_raw_item] if whole_raw_item else [
+        match.group(0).rstrip(".,:") for match in raw_matches
+    ]
+    for raw_ref in raw_refs:
+        assert raw_ref is not None
         canonical_input = raw_ref[:-1] if raw_ref.endswith("/") else raw_ref
         try:
             canonical = resolve_repo_path(
@@ -207,4 +225,5 @@ __all__ = [
     "nonblocking_frontmatter_block",
     "source_items",
     "source_repo_references",
+    "tokens",
 ]

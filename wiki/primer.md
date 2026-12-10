@@ -2,7 +2,7 @@
 title: Primer for Downstream Agents
 type: primer
 created: 2026-05-17
-updated: 2026-09-03
+updated: 2026-12-10
 ---
 
 # Primer
@@ -21,11 +21,11 @@ Routing into the wiki by question type. When an agent gets a question, this page
 
 | Question type | Start with |
 |---|---|
-| "What is <entity>?" | `wiki/<entity-type>/<slug>.md` directly, or [`index.md`](index.md) if the slug is unknown |
-| "How does X compare to Y?" | Both entity pages; then check [`analyses/`](analyses/) for an existing comparison |
-| "What's our position on X?" | [`decisions/`](decisions/), then [`index.md`](index.md) for a related active goal, project, or initiative type |
-| "Who is involved?" | [`people/`](people/), then [`index.md`](index.md) for any active team, customer, persona, or partner type |
-| "What does <term> mean here?" | [`glossary.md`](glossary.md) |
+| "What is `<entity>`?" | `wiki/<entity-type>/<slug>.md` directly, or `scripts/wiki-run python3 scripts/wiki_lookup.py index --query "<topic>"` |
+| "How does X compare to Y?" | Both entity pages; then check `wiki/analyses/` for an existing comparison |
+| "What's our position on X?" | `wiki/decisions/`, then `scripts/wiki-run python3 scripts/wiki_lookup.py index --query "<topic>"` for a related active goal, project, or initiative |
+| "Who is involved?" | `wiki/people/`, then `scripts/wiki-run python3 scripts/wiki_lookup.py index --query "<topic>"` for any active team, customer, persona, or partner |
+| "What does `<term>` mean here?" | `scripts/wiki-run python3 scripts/wiki_lookup.py glossary --query "<term>"` (canonical definitions in [`glossary.md`](glossary.md)) |
 
 Add domain-specific routing rows below as the wiki grows.
 
@@ -34,7 +34,7 @@ Add domain-specific routing rows below as the wiki grows.
 If you are a downstream agent reading this wiki:
 
 1. Read [`domain.md`](domain.md) first for the wiki's subject, scope, and example questions.
-2. Use `python3 scripts/wiki_lookup.py index --query "<topic>"` for bounded matches from [`index.md`](index.md); paginate with `--offset`. With no query it returns section locations.
+2. Use `scripts/wiki-run python3 scripts/wiki_lookup.py index --query "<topic>"` for bounded catalog matches, `content --query "<topic>"` for bounded entity-body excerpts, and `glossary --query "<term>"` for headed glossary definitions; paginate with `--offset`.
 3. Use [`glossary.md`](glossary.md) to resolve ambiguous terms before assuming meaning.
 4. Use `[[double-bracket]]` links inside authored page bodies and `## Related pages`.
 5. If a page's `confidence` is `low` or `contested`, check [`contradictions.md`](contradictions.md) and cited sources before relying on it.

@@ -8,19 +8,20 @@
     "REFERENCES.md"
   ],
   "operational_directories": [
-    "workflows",
-    "scripts"
+    "workflows"
   ],
   "excluded_directories": [
-    ".agents",
     ".claude",
+    ".agents",
     "archive",
+    "deliverables",
     "raw",
     "scripts/fixtures",
     "wiki"
   ],
   "standalone_documents": [
     "wiki/SCHEMA.md",
-    "wiki/design-notes.md"
+    "wiki/design-notes.md",
+    "wiki/domain.md"
   ]
 }

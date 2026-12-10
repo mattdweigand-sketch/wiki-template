@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Regression eval for shared Markdown parsing primitives.
-
-The shared primitives keep lint, review, and backlink behavior aligned. This
-suite tests their parsing behavior directly, including malformed input.
-
-The separate caller suite drives CRLF files through public command behavior.
-This file does not inspect caller source code or private import wiring.
-"""
+"""Regression eval for shared Markdown parsing primitives."""
 
 from __future__ import annotations
 
+import json
 import sys
 import importlib
 from pathlib import Path
@@ -21,11 +15,15 @@ from _wiki_parse import (  # noqa: E402  (after sys.path insert)
     FrontmatterError,
     LINK_RE,
     dangling_slugs,
+    evidentiary_line_views,
     frontmatter_block,
+    section_spans,
     split_frontmatter,
     strip_code_spans,
+    strip_sections,
 )
-from eval_lib import Results  # noqa: E402  (after sys.path insert)
+from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys  # noqa: E402
+from eval_lib import NON_MARKDOWN_LINE_SEPARATORS, Results  # noqa: E402  (after sys.path insert)
 
 results = Results()
 check = results.record
@@ -90,6 +88,47 @@ for quote_case, malformed_value in (
         mismatched_quote_rejected,
     )
 
+valid_quotes, _ = split_frontmatter(
+    "---\n"
+    "quoted: 'configured'\n"
+    "possessive: Operator's Guide # inline comment\n"
+    "hyphen-key: \"value\"\n"
+    "title: Interpretable Context Methodology — \"Folders Over Agents\"\n"
+    "---\n"
+)
+check(
+    "frontmatter-balanced-quotes-pass",
+    valid_quotes == {
+        "quoted": "configured",
+        "possessive": "Operator's Guide",
+        "hyphen-key": "value",
+        "title": "Interpretable Context Methodology — \"Folders Over Agents\"",
+    },
+    detail=f"fm={valid_quotes!r}",
+)
+try:
+    split_frontmatter("---\ntitle: ok\nstray unindented text without colon\n---\n")
+except FrontmatterError:
+    malformed_line_rejected = True
+else:
+    malformed_line_rejected = False
+check("frontmatter-malformed-line-is-rejected", malformed_line_rejected)
+
+for duplicate_case, payload in (
+    ("top-level", '{"a": 1, "a": 2}'),
+    ("nested", '{"outer": {"a": 1, "a": 2}}'),
+):
+    try:
+        json.loads(payload, object_pairs_hook=reject_duplicate_json_keys)
+    except DuplicateJsonKeyError:
+        duplicate_json_rejected = True
+    else:
+        duplicate_json_rejected = False
+    check(
+        f"strict-json-{duplicate_case}-duplicate-is-rejected",
+        duplicate_json_rejected,
+    )
+
 # LINK_RE captures the bare slug, strips the folder prefix, and drops the alias.
 # The folder-pointer link [[concepts/]] is captured verbatim ("concepts/"); the
 # trailing slash is what dangling_slugs keys on to skip it.
@@ -102,19 +141,17 @@ check("link-re-captures-and-strips",
 # alias handling directly (the slug char class excludes | and ], so the alias
 # side is never captured).
 check("link-re-alias-captures-slug-not-alias",
-      LINK_RE.findall("[[real-slug|Shown Alias]]") == ["real-slug"],
+      LINK_RE.findall("[[real-slug|Shown Alias]] [[table-slug\\|Table Alias]] [[anchor-slug#sec]] \\[[escaped]]")
+      == ["real-slug", "table-slug", "anchor-slug"],
       detail=f"alias={LINK_RE.findall('[[real-slug|Shown Alias]]')}")
 
-# strip_code_spans blanks both fenced and inline code. Order matters: fenced
-# blocks first, then inline spans. The fenced block carries a language tag and
-# an UNBALANCED stray backtick, so the documented fenced-then-inline order is
-# load-bearing: scanning inline spans before fenced blocks would let the stray
-# backtick mis-pair across the fence and re-expose [[fenced-example]].
+# The scanner must keep inline delimiters inside a fence from exposing its text.
 stripped = strip_code_spans(LF)
 check("strip-code-spans-removes-both",
       "[[in-code]]" not in stripped and "[[fenced-example]]" not in stripped
       and "[[real-page]]" in stripped,
       detail=f"stripped={stripped!r}")
+
 # dangling_slugs ignores in-code/fenced examples and resolves real links.
 dangling = dangling_slugs(LF, {"real-page", "aliased"})
 check("dangling-skips-code-and-resolves",
@@ -139,10 +176,9 @@ check("raw-crlf-parses-consistently",
 
 # --- Phase 2 contract: exact frontmatter, Markdown views, and repo paths ---
 #
-# These checks intentionally use dynamic discovery so the red run reports the
-# missing/weak contract as named failures instead of aborting on the first
-# missing symbol. Once the implementation lands, they exercise the same public
-# API used by research, lint, the gate, and ledger validation.
+# Dynamic discovery reports missing public contracts as named failures instead
+# of aborting on the first missing symbol. These APIs serve lint, the gate,
+# and ledger validation.
 parse_module = importlib.import_module("_wiki_parse")
 
 malformed_error = None
@@ -189,6 +225,22 @@ check(
     "tilde-fence-hidden",
     "[[tilde-hidden]]" not in rich_stripped,
     detail=rich_stripped.replace("\n", " | "),
+)
+adj_tilde = parse_module.authored_link_view(
+    "---\ntitle: t\n---\n~~~\n[[inside-tilde]]\n~~~\n```\na\n```\n   ```\n[[inside-indented]]\n\n[[after-blank]]\n   ```\n"
+)
+check(
+    "tilde-and-indented-fences-immediately-after-frontmatter-or-fence-hidden",
+    parse_module.LINK_RE.findall(adj_tilde) == [],
+    detail=repr(parse_module.LINK_RE.findall(adj_tilde)),
+)
+esc_fm, _ = split_frontmatter(
+    '---\nsources: ["a \\" # not comment", \'b \'\' # also not comment\', experience: owner\'s note] # real comment\n---\n'
+)
+check(
+    "frontmatter-inline-list-escaped-and-single-quotes-preserve-hash",
+    esc_fm == {"sources": '["a \\" # not comment", \'b \'\' # also not comment\', experience: owner\'s note]'},
+    detail=repr(esc_fm),
 )
 check(
     "four-backtick-fence-with-inner-triple-hidden",
@@ -374,5 +426,105 @@ check(
     and section_decoy_canonical == section_decoys,
     detail=f"authored={section_decoy_authored!r} canonical={section_decoy_canonical!r}",
 )
+
+
+structure_module = importlib.import_module("_wiki_parse")
+structure_view = getattr(structure_module, "markdown_structure_view", None)
+structure_sample = (
+    '---\r\ntitle: "[Metadata](metadata.md)"\r\n---\r\n'
+    '<!-- [Comment](comment.md) -->\r\n'
+    '~~~md\r\n[Example](example.md)\r\n~~~\r\n'
+    '日本語 `[Inline](inline.md)` and [`Live`](live.md).\r\n'
+)
+structure_visible = structure_view(structure_sample) if structure_view is not None else ""
+check("structure-view-keeps-length-newlines-and-target-offsets",
+      len(structure_visible) == len(structure_sample)
+      and [i for i,c in enumerate(structure_visible) if c in "\r\n"] == [i for i,c in enumerate(structure_sample) if c in "\r\n"]
+      and all(name not in structure_visible for name in ("metadata.md", "comment.md", "example.md", "inline.md"))
+      and structure_visible.index("live.md") == structure_sample.index("live.md"),
+      detail=repr(structure_visible))
+
+
+# --- Markdown line model: LF, CRLF and CR end a line; nothing else does ---
+# str.splitlines also breaks on U+000B, U+000C, U+001C-U+001E, U+0085, U+2028
+# and U+2029. Treating those as line starts made an inline "## Referenced by"
+# look like a generated heading, so the rebuild could delete the authored text
+# that followed it while its own preservation guard (same parser) stayed equal.
+markdown_lines = getattr(structure_module, "markdown_lines", None)
+line_controls_ok = callable(markdown_lines)
+line_control_detail = ""
+if line_controls_ok:
+    alphabet = ("a", "#", "\r", "\n")
+    samples = [""]
+    for _ in range(5):
+        samples += [prefix + char for prefix in samples[-len(alphabet) ** 4:] for char in alphabet]
+    samples = sorted(set(samples) | {"x\r\ny\rz\nw", "\r\n\r\n", "\n\r"})
+    for sample in samples:
+        got = markdown_lines(sample)
+        if got != sample.splitlines(keepends=True) or "".join(got) != sample:
+            line_controls_ok = False
+            line_control_detail = f"sample={sample!r} got={got!r}"
+            break
+check("markdown-lines-match-lf-crlf-cr-controls", line_controls_ok,
+      detail=line_control_detail or "markdown_lines is missing")
+check("markdown-lines-keep-offsets-for-non-markdown-separators",
+      callable(markdown_lines) and all(
+          markdown_lines(f"a{sep}b\r\nc\rd\n") == [f"a{sep}b\r\n", "c\r", "d\n"]
+          for sep in NON_MARKDOWN_LINE_SEPARATORS),
+      detail="a non-Markdown separator ended a line or the helper is missing")
+
+for sep in NON_MARKDOWN_LINE_SEPARATORS:
+    code = f"U+{ord(sep):04X}"
+    inline = (
+        "# Page\n\nOrdinary paragraph" + sep + "## Referenced by\n"
+        "Keep this authored fact [[evidence-page]].\n\n## Notes\nKeep this note.\n"
+    )
+    check(
+        f"separator-{code}-inline-heading-is-not-a-generated-section",
+        section_spans(inline, "Referenced by") == []
+        and strip_sections(inline, "Referenced by") == inline
+        and canonical_authored_text(inline) == inline
+        and "Keep this authored fact" in authored_link_view(inline),
+        detail=f"spans={section_spans(inline, 'Referenced by')!r}",
+    )
+    real = (
+        "# Page\n\nIntro\n\n## Referenced by\n\n**old/**  [[gone]]" + sep
+        + "## Notes decoy\n\n## Notes\nKeep this note.\n"
+    )
+    real_start = real.index("## Referenced by")
+    check(
+        f"separator-{code}-does-not-end-a-real-generated-section",
+        section_spans(real, "Referenced by") == [(real_start, real.index("## Notes\n"))]
+        and strip_sections(real, "Referenced by") == "# Page\n\nIntro\n\n## Notes\nKeep this note.\n",
+        detail=f"spans={section_spans(real, 'Referenced by')!r}",
+    )
+    fenced = (
+        "alpha" + sep + "beta\n```\ncode" + sep + "x\n```\nlast\n"
+    )
+    check(
+        f"separator-{code}-keeps-evidence-line-numbers-aligned",
+        [(n, original) for n, original, _ in evidentiary_line_views(fenced)]
+        == [(1, "alpha" + sep + "beta\n"), (5, "last\n")],
+        detail=repr([(n, o) for n, o, _ in evidentiary_line_views(fenced)]),
+    )
+    false_close = "---\ntitle: literal" + sep + "---\nconfidence: medium\n---\nBody.\n"
+    try:
+        false_close_block = frontmatter_block(false_close)
+        false_close_meta, false_close_body = split_frontmatter(false_close)
+        false_close_error = None
+    except Exception as exc:
+        false_close_block, false_close_meta, false_close_body = "", None, ""
+        false_close_error = type(exc).__name__
+    check(
+        f"separator-{code}-cannot-close-or-split-frontmatter",
+        false_close_error is None
+        and false_close_block == "title: literal" + sep + "---\nconfidence: medium"
+        and false_close_meta == {"title": "literal" + sep + "---", "confidence": "medium"}
+        and false_close_body == "Body.\n",
+        detail=(
+            f"error={false_close_error!r} block={false_close_block!r} "
+            f"meta={false_close_meta!r} body={false_close_body!r}"
+        ),
+    )
 
 raise SystemExit(results.finish())

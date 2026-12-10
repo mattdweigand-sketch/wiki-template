@@ -1,75 +1,98 @@
----
-name: wiki-export
-description: Use this workflow when the user says "export the wiki" or wants a complete private backup, with an optional copy to an explicitly approved private off-device destination.
----
+# Wiki Export
 
-# Export Workflow
+Use this workflow when the user asks to export or back up the wiki.
 
 ## Load / Skip
 
-- **Load:** nothing beyond this file. The export is mechanical; no wiki content needs to be read.
-- **Skip:** all wiki pages, raw sources, other task files.
+- **Load:** nothing beyond this file (and [`connect.md`](connect.md) only when configuring an initial private rclone remote).
+- **Skip:** wiki pages, raw files, and all other task files.
 
-## Why this exists
+## Backup Contract
 
-`wiki-export` builds one verified private backup of the complete local wiki tree.
+The backup is the only complete copy of gitignored `raw/` and `deliverables/` content. It includes every regular source file in the repo, including `.git/`, local settings, scratch files, and any existing backup receipt. Source hardlinks are included at each path. Empty directories and directory modes are preserved.
 
-## Steps
+Only three root-relative runtime names are skipped. They are `tmp/wiki-export.zip`, `tmp/.wiki-export.zip.lock`, and `tmp/.wiki-export.zip.<32 lowercase hexadecimal characters>.tmp`. Other ZIPs, similar names, and matching names elsewhere remain included. Runtime entries must be single-link regular files. Old candidates are reported, retained, and excluded. The exporter removes only its own unchanged candidate. The stable lock remains after use.
 
-1. From the repo root, build and verify the zip into `tmp/` (gitignored), stamped with today's date:
+The exporter refuses symlinks and special entries, and rejects receipt paths that alias reserved runtime names before runtime writes. Dry runs write nothing.
+
+Source reads stream into a private candidate ZIP under `tmp/.wiki-export.zip.lock`. The same bytes supply each member's byte count and SHA-256. `BACKUP-MANIFEST.json` binds the sorted file set, file modes, every directory mode, UTC creation time, and the `scripts/raw-artifacts.json` hash. The candidate is finalized, synchronized, verified against source identities, and atomically installed with mode `0600`.
+
+## Build and Optional Private Upload
+
+Run a dry check without writing:
+
+```bash
+scripts/wiki-run python3 scripts/export_wiki.py --dry-run
+```
+
+Build and verify locally without uploading (the default when `--upload-target` is omitted):
+
+```bash
+scripts/wiki-run python3 scripts/export_wiki.py
+scripts/wiki-run python3 scripts/restore_wiki.py verify tmp/wiki-export.zip
+```
+
+For an explicitly approved private off-device upload via `rclone`, pass `--upload-target <remote:path>` after confirming the destination is private (see [`connect.md`](connect.md)):
+
+```bash
+scripts/wiki-run python3 scripts/export_wiki.py \
+  --upload-target <remote>:<private-path>/wiki-export.zip
+```
+
+The remote steps are:
+
+```text
+rclone copyto tmp/wiki-export.zip <remote>:<private-path>/wiki-export.zip
+rclone lsl <remote>:<private-path>/wiki-export.zip
+rclone md5sum <remote>:<private-path>/wiki-export.zip
+```
+
+The export lock covers inventory, replacement, upload verification, and receipt publication for cooperating exporters. Before copying, local bytes must match the installed archive's byte count and SHA-256. Remote size and MD5 must match those bytes before the receipt writer records the redacted proof.
+
+Before replacement, a build failure leaves the prior archive unchanged. Upload or remote-proof failure keeps the local archive and old receipt. A receipt failure is reported separately from successful remote verification. A local-only build never advances remote-backup freshness.
+
+## Restore
+
+Restore only into an absent destination whose parent already exists:
+
+```bash
+scripts/wiki-run python3 scripts/restore_wiki.py restore tmp/wiki-export.zip /absent/destination
+```
+
+The restore verifies the full archive before extraction, stages into a temporary directory, preserves file and directory modes, runs Tier 1 in restored-tree mode, validates the entity catalog, approval ledger, wrapper parity, schema vocabulary, document reachability, and raw provenance, then installs the complete tree with an atomic no-overwrite rename. Any failure leaves no partial destination.
+
+## New Machine
+
+Use this order to rebuild a configured wiki on a clean machine from a private remote backup:
+
+1. Install Python 3.13, `ripgrep`, `rclone`, and `git` (for example on macOS: `brew install python@3.13 ripgrep rclone git`).
+2. Configure your private `rclone` remote on your own account (`rclone config`).
+3. Clone the wiki repository into a temporary bootstrap folder (the Git clone has no `raw/` bytes, so it is only the bootstrap tooling) and download your backup archive:
 
    ```bash
-   python3 scripts/export_wiki.py --date YYYY-MM-DD
+   git clone <your-wiki-repo-url> ~/wiki-bootstrap
+   mkdir -p ~/wiki-bootstrap/tmp
+   rclone copyto <remote>:<private-path>/wiki-export.zip ~/wiki-bootstrap/tmp/wiki-export.zip
    ```
 
-   This includes every regular file under the repo root except generated `wiki-export-YYYY-MM-DD.zip` archives and their lock/candidate files outside `raw/`. Wiki pages, local-only raw sources, workflows, scripts, wrappers, CI, Git history, local settings, other scratch files, deliverables, and any existing backup receipt remain included. A source artifact under `raw/` remains included even when its filename matches the export pattern. `BACKUP-MANIFEST.json` binds the exact sorted member set, sizes, hashes, POSIX permission modes, creation time, and raw-artifact manifest hash. It does not list itself. `--date` accepts only a real ISO `YYYY-MM-DD` value before any output path is created. Inventory and packaging share this inclusion policy. Included symlinks, hardlinks, special files, and nonclean `.wiki-transactions/` state are refused. Scratch and Git history remain part of the complete private backup; a symlink there is also refused.
-
-   The script holds a stable destination lock, writes an owned temporary archive beside the final path through pinned directories, extracts that exact open snapshot into a temporary directory, and runs the same tree checks used by restore. Missing raw bytes, invalid schema, or other restore-check failures stop publication and upload. Only a complete, checked archive replaces an earlier backup at that path. The check needs temporary space for the archive and its extracted tree. Failed verification preserves an earlier archive; an intervening destination change or replaced candidate is rejected. A failure after atomic replacement reports that a new archive may be installed with durability or identity unconfirmed.
-
-2. If you need to inspect before building, run:
+4. From `~/wiki-bootstrap`, verify the archive, then restore it into an absent destination. The archive includes `.git/`, so the restored tree is the full repository:
 
    ```bash
-   python3 scripts/export_wiki.py --dry-run --date YYYY-MM-DD
+   scripts/wiki-run python3 scripts/restore_wiki.py verify tmp/wiki-export.zip
+   scripts/wiki-run python3 scripts/restore_wiki.py restore tmp/wiki-export.zip ~/Repo/<your-wiki>
    ```
 
-   Verify or restore an existing archive offline with:
+5. In `~/Repo/<your-wiki>`, confirm the hooks with `git config core.hooksPath`; set `git config core.hooksPath scripts/hooks` if needed. Run `git fetch origin`. If `origin/main` is ahead of the restored `main`, fast-forward with `git merge --ff-only origin/main`. Raw bytes added after the backup exist only on the old machine; `scripts/wiki-run python3 scripts/wiki_provenance.py live` names any that are missing.
+6. Run `scripts/wiki-run python3 scripts/wiki_eval.py`. A pass records push proof for the current commit (see [`eval.md`](eval.md)). Then delete `~/wiki-bootstrap`.
 
-   ```bash
-   python3 scripts/restore_wiki.py verify <archive.zip>
-   python3 scripts/restore_wiki.py restore <archive.zip> <absent-destination>
-   ```
+## Receipt and Freshness
 
-   `verify` checks archive safety, membership, hashes, and modes. It does not extract the tree or run wiki checks. Export also checks restore readiness through temporary extraction. Restore refuses an existing destination, validates before extraction, restores file and directory permission modes, runs restored-tree checks, flushes restored files and directories plus the destination parent, and atomically installs only the complete verified directory. It restores included Git history without running Git. Version 1 and 2 backups remain supported. New version 3 backups bind file and directory modes in the manifest. Archive verification is portable. Restore requires macOS or Linux because other supported Python platforms do not expose the atomic no-replace directory rename this safety contract needs.
+`scripts/backup-receipt.json` is local and gitignored. It is created only after an approved remote copy has matching size and content identity. It stores only the verification time, archive SHA-256, byte count, and an opaque destination hash. It stores no provider, account, path, URL, or credential.
 
-3. Report the absolute path to the zip. Do not copy it off-device unless the user explicitly approves a private backup destination.
-
-4. An optional private off-device backup copy uses `rclone` and requires an explicit target. Nothing is hardcoded into the template. A first-time Google Drive backup can initialize the user's local `rclone` remote and request browser or terminal auth:
-
-   ```bash
-   python3 scripts/export_wiki.py --date YYYY-MM-DD \
-     --upload-target gdrive:wiki-exports/wiki-export-YYYY-MM-DD.zip \
-     --init-rclone-drive gdrive
-   ```
-
-   After the remote exists, the init flag is no longer needed:
-
-   ```bash
-   python3 scripts/export_wiki.py --date YYYY-MM-DD \
-     --upload-target gdrive:wiki-exports/wiki-export-YYYY-MM-DD.zip
-   ```
-
-   The script runs `rclone copyto`, verifies the remote byte size with `rclone lsl`, verifies content identity with `rclone md5sum`, and leaves credentials in the user's local `rclone` config. The copy is bound to the SHA-256 and size verified at local installation; changed local bytes refuse upload or receipt advancement. Only after both remote checks pass does it atomically update the gitignored `scripts/backup-receipt.json`. The receipt stores a UTC verification time, streamed SHA-256 content hash, byte count, and an opaque hash of the destination; it contains no provider, account, path, or URL. A local-only backup or failed remote verification never advances it. Do not commit credentials, tokens, user-specific targets, or the local receipt.
-
-   Report the optional freshness state at any time without turning it into a gate:
-
-   ```bash
-   python3 scripts/backup_state.py
-   ```
-
-   Missing, invalid, stale, and future-dated receipts are advisories. A fresh clone intentionally reports no verified backup rather than shipping a false success claim.
-
-5. No `wiki/log.md` entry. The export changes no wiki content; the zip in `tmp/` is a disposable artifact until the user moves it.
+Missing, stale, invalid, or future receipt state is advisory. `scripts/wiki-run python3 scripts/wiki_backup_receipt.py` reports it but does not block work.
 
 ## Privacy
 
-The archive may contain source documents, credentials, local settings, deliverables, scratch files, and Git history. It is a private backup, not a sharing artifact. Do not email, publish, or copy it to a public or shared destination. Passing `--upload-target` approves only the named private backup destination for that command invocation.
+The archive may contain private raw sources, local settings, deliverables, credentials, and Git history. Upload only to an explicitly user-approved private destination; never persist backup targets or credentials in tracked files.
+
+Do not add a `wiki/log.md` entry. Leave `tmp/wiki-export.zip` in place unless the user asks to remove it.

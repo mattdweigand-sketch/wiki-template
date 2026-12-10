@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Behavior regression eval for Markdown parser callers."""
+"""Behavior and import-wiring regression eval for Markdown parser callers."""
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 import tempfile
@@ -11,10 +12,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from eval_lib import Results
+from eval_lib import Results  # noqa: E402
 
 results = Results()
 check = results.record
+
+
+# A CRLF, code-span, aliased-link, block-list edge sample. The on-disk bytes use
+# \r\n; callers read it through Path.read_text, which normalizes to \n, so the
+# shared parser only ever sees the LF form. We assert both forms explicitly.
 CRLF_RAW = (
     "---\r\n"
     "title: edge sample\r\n"
@@ -30,8 +36,7 @@ CRLF_RAW = (
     "[[fenced-example]]\r\n"
     "```\r\n"
 )
-
-# One CRLF page through the callers must produce consistent behavior.
+# --- 2. end-to-end: one CRLF page through all four callers, must agree ---
 
 with tempfile.TemporaryDirectory() as td:
     root = Path(td) / "wiki"
@@ -44,8 +49,18 @@ with tempfile.TemporaryDirectory() as td:
     (root / "sources" / "real-page.md").write_bytes(
         ("---\ntitle: real\ntype: source\ncreated: 2026-01-01\n"
          "updated: 2026-01-01\nsources: []\ntags: [agent]\n"
-         "confidence: medium\nsource_type: other\n---\nbody\n").encode("utf-8")
+         "confidence: medium\nsource_type: notes\n---\nbody\n").encode("utf-8")
     )
+
+    # corpus_mix: tags are read despite the CRLF source (read_text normalizes),
+    # and the page classifies (it carries 'agent' + 'money').
+    cm = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "corpus_mix.py"),
+                         "--root", str(root)], text=True, capture_output=True)
+    check("caller-corpus-mix-exits-clean", cm.returncode == 0,
+          detail=f"exit={cm.returncode}; stderr={cm.stderr!r}")
+    check("caller-corpus-mix-reads-crlf-tags",
+          "Both-match pages (matched both keyword sets): 1" in cm.stdout,
+          detail=cm.stdout.replace("\n", " | "))
 
     # review_due: review_by is read from the CRLF page and surfaces as overdue.
     rd = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "review_due.py"),
@@ -77,4 +92,58 @@ with tempfile.TemporaryDirectory() as td:
           "_No inbound links yet._" in edge_text,
           detail=edge_text)
 
-sys.exit(results.finish())
+# --- 3. wiring: each caller's source actually imports from _wiki_parse ---
+#
+# The end-to-end checks above prove the callers BEHAVE identically, but a caller
+# reverted to a byte-identical private reimplementation would still pass them.
+# Assert the shared import is wired in each caller's source so reverting any one
+# of them to a private parser fails here.
+CALLERS = ("lint.py", "corpus_mix.py", "review_due.py", "rebuild_referenced_by.py")
+
+
+def has_import_from(path: Path, module: str) -> bool:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return any(
+        isinstance(node, ast.ImportFrom) and node.module == module
+        for node in ast.walk(tree)
+    )
+
+
+for caller in CALLERS:
+    path = REPO_ROOT / "scripts" / caller
+    check(f"caller-imports-shared-parser-{caller}",
+          has_import_from(path, "_wiki_parse"),
+          detail=f"{caller} does not import from _wiki_parse")
+
+decoy_tree = ast.parse("marker = 'from _wiki_parse import split_frontmatter'\n")
+check(
+    "import-check-rejects-string-decoy",
+    not any(
+        isinstance(node, ast.ImportFrom) and node.module == "_wiki_parse"
+        for node in ast.walk(decoy_tree)
+    ),
+)
+
+PATH_CALLERS = (
+    "wiki_lint_frontmatter.py",
+    "wiki_lint_page_checks.py",
+    "capture_ledger.py",
+)
+for caller in PATH_CALLERS:
+    path = REPO_ROOT / "scripts" / caller
+    check(
+        f"caller-imports-shared-repo-paths-{caller}",
+        has_import_from(path, "_repo_paths"),
+        detail=f"{caller} does not import from _repo_paths",
+    )
+
+for caller in ("wiki_lint_page_checks.py", "wiki_lint_signals.py"):
+    src = (REPO_ROOT / "scripts" / caller).read_text(encoding="utf-8")
+    check(
+        f"caller-uses-shared-markdown-views-{caller}",
+        "evidentiary_view" in src or "authored_link_view" in src or "status_review_view" in src,
+        detail=f"{caller} does not use an explicit shared Markdown view",
+    )
+
+
+raise SystemExit(results.finish())

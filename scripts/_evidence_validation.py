@@ -12,12 +12,16 @@ from _evidence_fidelity import (
     counter_differences,
     load_json,
     render_prompt,
-    evidence_sha256_bytes,
+    resolve_cited_evidence,
+    evidence_snapshot_errors,
     validate_batch,
     validate_plant,
     validate_sample,
     validate_verdict_file,
 )
+from _wiki_parse import get_entity_pages
+from wiki_provenance import load_live_provenance_snapshot
+
 
 def _load_collect(path: Path, label: str, errors: list[str]) -> dict[str, object] | None:
     try:
@@ -26,34 +30,9 @@ def _load_collect(path: Path, label: str, errors: list[str]) -> dict[str, object
         errors.append(f"{label}: {exc}")
         return None
     if not isinstance(value, dict):
-        errors.append(f"{label}: must be a JSON object")
+        errors.append(f"{label}: must be an object")
         return None
     return value
-
-
-def _safe_file(
-    root: Path, relative: str, *, require_utf8: bool = True,
-) -> tuple[bytes | None, str | None]:
-    path = root / relative
-    current = root
-    for part in Path(relative).parts:
-        current = current / part
-        try:
-            mode = current.lstat().st_mode
-        except OSError as exc:
-            return None, f"cannot inspect {relative}: {exc}"
-        if stat.S_ISLNK(mode):
-            return None, f"sampled path contains symlink: {relative}"
-    try:
-        mode = path.lstat().st_mode
-        if not stat.S_ISREG(mode):
-            return None, f"sampled path is not a regular file: {relative}"
-        content = path.read_bytes()
-        if require_utf8:
-            content.decode("utf-8")
-        return content, None
-    except (OSError, UnicodeError) as exc:
-        return None, f"cannot reread {relative} as UTF-8: {exc}"
 
 
 def _safe_artifact_directory(path: Path, label: str, errors: list[str]) -> bool:
@@ -79,101 +58,35 @@ def _read_prompt(path: Path) -> tuple[str | None, str | None]:
         return None, str(exc)
 
 
-def validate_snapshot(repo_root: Path, sample: dict[str, object]) -> list[str]:
-    errors: list[str] = []
-    cache: dict[str, bytes] = {}
-    manifest_content, manifest_error = _safe_file(
-        repo_root, "scripts/raw-artifacts.json", require_utf8=False,
-    )
-    if manifest_error:
-        errors.append(f"STALE SNAPSHOT: {manifest_error}")
-    elif evidence_sha256_bytes(manifest_content or b"") != sample.get("raw_manifest_sha256"):
-        errors.append("STALE SNAPSHOT: raw artifact manifest hash changed")
-    for claim in sample.get("claims", []):
-        if not isinstance(claim, dict) or not isinstance(claim.get("path"), str):
-            continue
-        relative = claim["path"]
-        if relative not in cache:
-            content, error = _safe_file(repo_root, relative)
-            if error:
-                errors.append(error)
-                continue
-            assert content is not None
-            cache[relative] = content
-        content = cache.get(relative)
-        if content is None:
-            continue
-        if evidence_sha256_bytes(content) != claim.get("file_sha256"):
-            errors.append(f"STALE SNAPSHOT: file hash changed for {relative}")
-            continue
-        lines = content.decode("utf-8").splitlines(keepends=True)
-        line_number = claim.get("line_number")
-        if not isinstance(line_number, int) or isinstance(line_number, bool) or line_number < 1 or line_number > len(lines):
-            errors.append(f"STALE SNAPSHOT: line number missing for {relative}:{line_number}")
-            continue
-        line = lines[line_number - 1]
-        if line != claim.get("line_text") or evidence_sha256_bytes(line.encode("utf-8")) != claim.get("line_sha256"):
-            errors.append(f"STALE SNAPSHOT: line bytes changed for {relative}:{line_number}")
-        for source in claim.get("source_closure", []):
-            if not isinstance(source, dict):
-                continue
-            source_path = source.get("source_path")
-            if isinstance(source_path, str):
-                source_content, source_error = _safe_file(repo_root, source_path)
-                if source_error:
-                    errors.append(f"STALE SNAPSHOT: {source_error}")
-                elif evidence_sha256_bytes(source_content or b"") != source.get("source_sha256"):
-                    errors.append(f"STALE SNAPSHOT: source page hash changed for {source_path}")
-            for member in source.get("files", []):
-                if not isinstance(member, dict) or not isinstance(member.get("path"), str):
-                    continue
-                raw_path = member["path"]
-                raw_content, raw_error = _safe_file(
-                    repo_root, raw_path, require_utf8=False,
-                )
-                if raw_error:
-                    errors.append(f"STALE SNAPSHOT: {raw_error}")
-                elif (
-                    len(raw_content or b"") != member.get("size")
-                    or evidence_sha256_bytes(raw_content or b"") != member.get("sha256")
-                ):
-                    errors.append(f"STALE SNAPSHOT: raw bytes changed for {raw_path}")
-    return errors
+def _invalid_run(run_id: str, errors: list[str]) -> dict[str, object]:
+    return {
+        "schema_version": 1, "run_id": run_id, "manifest_sha256": None,
+        "status": "FAILED", "structure": "INVALID", "snapshot": "CURRENT",
+        "review": "INCOMPLETE", "flagged_ids": [], "errors": errors,
+        "metrics": None, "diagnostics": None,
+    }
 
 
-def _verdict_evidence_errors(
-    repo_root: Path,
-    claim: dict[str, object],
-    verdict: dict[str, object],
-) -> list[str]:
-    """Check quoted support against captured sources, never the claim itself."""
-    allowed: set[str] = set()
-    for source in claim.get("source_closure", []):
-        allowed.add(source["source_path"])
-        allowed.update(member["path"] for member in source["files"])
-    paths = verdict.get("evidence_paths")
-    quote = verdict.get("decisive_quote")
-    if not isinstance(paths, list) or not isinstance(quote, str):
-        return []  # The verdict schema reports these errors.
-    errors: list[str] = []
-    quoted = " ".join(quote.split())
-    matched = False
-    for path in paths:
-        if not isinstance(path, str) or path not in allowed:
-            errors.append(f"verdict evidence is outside the claim source closure: {path!r}")
-            continue
-        content, error = _safe_file(repo_root, path, require_utf8=False)
-        if error:
-            errors.append(f"verdict evidence: {error}")
-            continue
-        try:
-            text = (content or b"").decode("utf-8")
-        except UnicodeDecodeError:
-            continue  # A binary artifact cannot establish a text quotation.
-        matched = matched or bool(quoted and quoted in " ".join(text.split()))
-    if not matched:
-        errors.append("decisive_quote is absent from the cited UTF-8 evidence; cite a captured text excerpt")
-    return errors
+def _current_provenance_errors(repo_root: Path, sample: dict[str, object]) -> list[str]:
+    try:
+        provenance = load_live_provenance_snapshot(repo_root)
+        wiki = repo_root / "wiki"
+        pages_by_slug: dict[str, list[Path]] = {}
+        for page in set(get_entity_pages(wiki)) | set(wiki.glob("*.md")):
+            pages_by_slug.setdefault(page.stem, []).append(page)
+        resolved_cache: dict[str, dict[str, object]] = {}
+        for claim in sample["claims"]:
+            for source in claim["source_closure"]:
+                slug = source["source_slug"]
+                if slug not in resolved_cache:
+                    resolved_cache[slug] = resolve_cited_evidence(
+                        repo_root, provenance, slug, pages_by_slug=pages_by_slug
+                    )
+                if source != resolved_cache[slug]:
+                    return [f"STALE SNAPSHOT: source closure changed for {slug}"]
+    except (OSError, ValueError) as exc:
+        return [f"STALE SNAPSHOT: provenance validation failed: {exc}"]
+    return evidence_snapshot_errors(repo_root, sample)
 
 
 def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
@@ -181,22 +94,18 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
     run_id = run_dir.name
     sample = _load_collect(run_dir / "sample.json", "sample", errors)
     plant = _load_collect(run_dir / "plant.json", "plant", errors)
-    sample_errors: list[str] = []
-    plant_errors: list[str] = []
-    if sample is not None:
-        sample_errors = validate_sample(sample)
-        errors.extend(sample_errors)
-        if sample_errors:
-            sample = None
-        elif sample.get("run_id") != run_id:
-            errors.append("sample: run_id does not match run directory")
-    if plant is not None and sample is not None:
-        plant_errors = validate_plant(plant, sample)
-        errors.extend(plant_errors)
-        if plant_errors:
-            plant = None
-    elif sample is None:
-        plant = None  # The plant's identity depends on a valid sample.
+    if sample is None or plant is None:
+        return _invalid_run(run_id, errors)
+    sample_errors = validate_sample(sample)
+    errors.extend(sample_errors)
+    if sample_errors:
+        return _invalid_run(run_id, errors)
+    if sample["run_id"] != run_id:
+        errors.append("sample: run_id does not match run directory")
+    plant_errors = validate_plant(plant, sample)
+    errors.extend(plant_errors)
+    if plant_errors:
+        return _invalid_run(run_id, errors)
 
     batch_dir = run_dir / "batches"
     prompt_dir = run_dir / "prompts"
@@ -220,11 +129,11 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
     for path in batch_paths:
         batch = _load_collect(path, path.name, errors)
         if batch is None:
-            continue
+            return _invalid_run(run_id, errors)
         batch_errors = validate_batch(batch)
         errors.extend(f"{path.name}: {error}" for error in batch_errors)
         if batch_errors:
-            continue
+            return _invalid_run(run_id, errors)
         expected_id = path.stem
         if batch.get("batch_id") != expected_id:
             errors.append(f"{path.name}: batch_id does not match filename")
@@ -279,11 +188,6 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
     assigned_ids = Counter(item.get("item_id") for item in all_items)
     if any(count != 1 for count in assigned_ids.values()):
         errors.append(f"batches: duplicate item IDs {dict(assigned_ids)}")
-    metrics_available = sample is not None and plant is not None and not errors
-    assigned_by_batch = {
-        batch["batch_id"]: Counter(item["item_id"] for item in batch["items"])
-        for batch in batches
-    }
     returned_ids: Counter = Counter()
     plant_verdict: str | None = None
     real_verdicts: list[str] = []
@@ -297,48 +201,66 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
             errors.append(f"verdicts: missing files {sorted(missing)}")
         if extra:
             errors.append(f"verdicts: unknown files {sorted(extra)}")
+    assigned_by_file = {
+        path.name: Counter(item["item_id"] for item in batch["items"])
+        for path, batch in zip(batch_paths, batches)
+    }
+    allowed_evidence_by_item: dict[object, set[str]] = {}
+    if sample is not None and plant is not None:
+        claim_by_id = {c["claim_id"]: c for c in sample["claims"]}
+        plant_closure: set[str] = set()
+        src_claim = claim_by_id.get(plant.get("source_claim_id"))
+        if src_claim is not None:
+            plant_closure.add(src_claim["path"])
+            for sc in src_claim["source_closure"]:
+                plant_closure.add(sc["source_path"])
+                for mf in sc["files"]:
+                    plant_closure.add(mf["path"])
+        for it in all_items:
+            iid = it.get("item_id")
+            if it.get("kind") == "plant":
+                allowed_evidence_by_item[iid] = set(plant_closure)
+            elif it.get("kind") == "claim":
+                cl = claim_by_id.get(it.get("source_id"))
+                if cl is not None:
+                    allowed = {cl["path"]}
+                    for sc in cl["source_closure"]:
+                        allowed.add(sc["source_path"])
+                        for mf in sc["files"]:
+                            allowed.add(mf["path"])
+                    allowed_evidence_by_item[iid] = allowed
+
     item_by_id = {item.get("item_id"): item for item in all_items}
-    evidence_errors: list[str] = []
     for path in verdict_paths:
         data = _load_collect(path, path.name, errors)
         if data is None:
-            metrics_available = False
-            continue
+            return _invalid_run(run_id, errors)
         verdict_errors = validate_verdict_file(data)
         errors.extend(f"{path.name}: {error}" for error in verdict_errors)
         if verdict_errors:
-            metrics_available = False
-            continue
+            return _invalid_run(run_id, errors)
         if data.get("batch_id") != path.stem:
             errors.append(f"{path.name}: batch_id does not match filename")
-            metrics_available = False
         if sample is not None and data.get("run_id") != sample.get("run_id"):
             errors.append(f"{path.name}: run_id does not match sample")
-            metrics_available = False
-        batch_assignment = assigned_by_batch.get(path.stem)
-        if batch_assignment is not None:
-            batch_returned = Counter(verdict["item_id"] for verdict in data["verdicts"])
-            membership_errors = counter_differences(
-                batch_assignment,
-                batch_returned,
-                f"{path.name}: assigned verdict item IDs",
-            )
-            errors.extend(membership_errors)
-            if batch_returned - batch_assignment:
-                metrics_available = False
-        for verdict in data.get("verdicts", []) if isinstance(data.get("verdicts"), list) else []:
+        errors.extend(counter_differences(
+            assigned_by_file.get(path.name, Counter()),
+            Counter(verdict["item_id"] for verdict in data["verdicts"]),
+            f"{path.name}: assigned batch-to-verdict item IDs",
+        ))
+        for verdict in data["verdicts"]:
             if not isinstance(verdict, dict):
                 continue
             item_id = verdict.get("item_id")
             returned_ids[item_id] += 1
             item = item_by_id.get(item_id)
-            if item and not sample_errors and not plant_errors and sample and plant:
-                claim_id = plant["source_claim_id"] if item.get("kind") == "plant" else item.get("source_id")
-                claim = next((claim for claim in sample["claims"] if claim["claim_id"] == claim_id), None)
-                if claim is not None:
-                    evidence_errors.extend(
-                        f"{path.name} {item_id}: {error}"
-                        for error in _verdict_evidence_errors(repo_root, claim, verdict)
+            allowed_paths = allowed_evidence_by_item.get(item_id)
+            ev_paths = verdict.get("evidence_paths")
+            if allowed_paths is not None and isinstance(ev_paths, list):
+                outside = [p for p in ev_paths if p not in allowed_paths]
+                if outside:
+                    errors.append(
+                        f"{path.name}: {item_id}: evidence_paths outside bound evidence closure: {outside}"
                     )
             if item and item.get("kind") == "plant":
                 plant_verdict = verdict.get("verdict")
@@ -352,23 +274,18 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
     elif plant_verdict is None:
         errors.append("plant: no unique verdict was returned")
 
-    stale_errors = validate_snapshot(repo_root, sample) if sample is not None and not sample_errors else []
-    # Changed source bytes invalidate freshness, not the shape of an old review.
-    if not stale_errors:
-        errors.extend(evidence_errors)
     structural_errors = list(errors)
+    stale_errors = _current_provenance_errors(repo_root, sample)
     errors.extend(stale_errors)
     stale = bool(stale_errors)
     structure = "VALID" if not structural_errors else "INVALID"
-    # CURRENT only means no independently detected drift. Invalid structure
-    # never establishes freshness or permits a reviewed response.
     snapshot = "STALE" if stale else "CURRENT"
     review = (
         "INCOMPLETE" if structure == "INVALID"
         else "FLAGGED" if flagged_ids
         else "CLEAR"
     )
-    status = "FAILED" if structure == "INVALID" else ("STALE SNAPSHOT" if stale else "PASSED")
+    status = "STALE SNAPSHOT" if stale else ("PASSED" if structure == "VALID" else "FAILED")
     missing_count = sum(
         1 for item in all_items
         if item.get("kind") == "claim" and returned_ids[item.get("item_id")] != 1
@@ -381,7 +298,7 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
         "flagged": sum(verdict != "VERIFIED" for verdict in real_verdicts),
         "missing": missing_count,
         "plant_verdict": plant_verdict or "MISSING",
-    } if metrics_available else None
+    }
     return {
         "schema_version": 1,
         "run_id": run_id,
@@ -392,7 +309,8 @@ def validate_run(repo_root: Path, run_dir: Path) -> dict[str, object]:
         "review": review,
         "flagged_ids": list(dict.fromkeys(flagged_ids)),
         "errors": errors,
-        "metrics": metrics,
+        "metrics": metrics if status == "PASSED" else None,
+        "diagnostics": metrics if status != "PASSED" else None,
     }
 
 

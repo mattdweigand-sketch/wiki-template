@@ -6,7 +6,7 @@ updated: 2026-06-01
 sources: ["experience: lint eval fixture"]
 tags: [fixture]
 confidence: medium
-source_type: other
+source_type: notes
 agent_use_cases:
   - lint eval fixture
 ---

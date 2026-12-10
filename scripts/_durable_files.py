@@ -1,394 +1,211 @@
 #!/usr/bin/env python3
-"""POSIX durable file operations anchored to opened directory objects.
-
-Path wrappers remain available. A directory_scope keeps the same directory
-handles across a multi-file operation; callers never reopen a substituted path.
-Locks serialize only writers that participate in the same lock domain.
-"""
+"""Simple, atomic POSIX file and batch-replacement primitives."""
 
 from __future__ import annotations
 
 import contextlib
-import contextvars
+import errno
 import fcntl
 import hashlib
 import os
 import secrets
 import stat
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Iterator
 
 
 class DurableFileError(OSError):
-    """A filesystem entry or durable step violated the supported contract."""
+    """A filesystem entry or atomic replacement violated the safety contract."""
 
 
-FaultHook = Callable[[str], None]
 _UNSET = object()
-_SCOPES: contextvars.ContextVar[tuple['_DirectoryHandles', ...]] = contextvars.ContextVar(
-    'durable_directory_scopes', default=()
-)
-
-
-def _identity(info: os.stat_result) -> tuple[int, int]:
-    return info.st_dev, info.st_ino
-
-
-def _open_flags(base: int) -> int:
-    if not hasattr(os, 'O_NOFOLLOW') or not hasattr(os, 'O_DIRECTORY'):
-        raise DurableFileError('descriptor-relative no-follow filesystem operations are unavailable')
-    return base | getattr(os, 'O_CLOEXEC', 0) | os.O_NOFOLLOW
-
-
-def _require_capabilities() -> None:
-    required = (os.open, os.stat, os.unlink, os.mkdir, os.rmdir, os.rename)
-    if (
-        os.name != 'posix'
-        or not hasattr(os, 'O_NOFOLLOW')
-        or not hasattr(os, 'O_DIRECTORY')
-        or any(operation not in os.supports_dir_fd for operation in required)
-        or os.stat not in os.supports_follow_symlinks
-        or os.listdir not in os.supports_fd
-    ):
-        raise DurableFileError('required descriptor-relative filesystem operations are unavailable')
-
-
-class _DirectoryHandles:
-    """One selected root plus lazily opened, identity-checked descendants."""
-
-    def __init__(self, root: Path) -> None:
-        _require_capabilities()
-        self.root = Path(os.path.abspath(root))
-        self.alias = self.root.resolve()
-        self.handles: dict[tuple[str, ...], int] = {}
-        before = self.root.lstat()
-        if stat.S_ISLNK(before.st_mode):
-            raise DurableFileError(f'parent is a symlink: {root}')
-        if not stat.S_ISDIR(before.st_mode):
-            raise DurableFileError(f'directory root is not a real directory: {root}')
-        fd = os.open(self.root, _open_flags(os.O_RDONLY | os.O_DIRECTORY))
-        if _identity(os.fstat(fd)) != _identity(before):
-            os.close(fd)
-            raise DurableFileError(f'directory root changed while opening: {root}')
-        self.handles[()] = fd
-
-    def relative(self, path: Path) -> tuple[str, ...] | None:
-        absolute = Path(os.path.abspath(path))
-        for root in (self.root, self.alias):
-            try:
-                return absolute.relative_to(root).parts
-            except ValueError:
-                pass
-        return None
-
-    def close(self) -> None:
-        for fd in self.handles.values():
-            os.close(fd)
-        self.handles.clear()
-
-    def check(self, parts: tuple[str, ...]) -> None:
-        try:
-            current = self.root.lstat()
-            if not stat.S_ISDIR(current.st_mode) or _identity(current) != _identity(os.fstat(self.handles[()])):
-                raise DurableFileError(f'directory namespace changed: {self.root}')
-            for index, component in enumerate(parts):
-                parent = parts[:index]
-                child = parts[:index + 1]
-                current = os.stat(component, dir_fd=self.handles[parent], follow_symlinks=False)
-                if not stat.S_ISDIR(current.st_mode) or _identity(current) != _identity(os.fstat(self.handles[child])):
-                    raise DurableFileError(f'directory namespace changed: {self.root.joinpath(*child)}')
-        except OSError as exc:
-            if isinstance(exc, DurableFileError):
-                raise
-            raise DurableFileError(f'cannot verify directory namespace: {self.root.joinpath(*parts)}: {exc}') from exc
-
-    def directory(self, path: Path) -> int:
-        parts = self.relative(path)
-        if parts is None:
-            raise DurableFileError(f'path is outside opened root: {path}')
-        self.check(())
-        for index, component in enumerate(parts):
-            parent = parts[:index]
-            child = parts[:index + 1]
-            if child not in self.handles:
-                self.check(parent)
-                try:
-                    before = os.stat(component, dir_fd=self.handles[parent], follow_symlinks=False)
-                    if not stat.S_ISDIR(before.st_mode):
-                        raise DurableFileError(f'parent is a symlink or not a directory: {self.root.joinpath(*child)}')
-                    fd = os.open(component, _open_flags(os.O_RDONLY | os.O_DIRECTORY), dir_fd=self.handles[parent])
-                    if _identity(os.fstat(fd)) != _identity(before):
-                        os.close(fd)
-                        raise DurableFileError(f'directory changed while opening: {self.root.joinpath(*child)}')
-                    self.handles[child] = fd
-                except OSError as exc:
-                    if isinstance(exc, DurableFileError):
-                        raise
-                    raise DurableFileError(f'cannot open directory {self.root.joinpath(*child)}: {exc}') from exc
-            self.check(child)
-        return self.handles[parts]
-
-    def moved(self, source: Path, destination: Path) -> None:
-        old = self.relative(source)
-        new = self.relative(destination)
-        assert old is not None and new is not None
-        affected = {key: fd for key, fd in self.handles.items() if key[:len(old)] == old}
-        for key in affected:
-            del self.handles[key]
-        for key, fd in affected.items():
-            replacement = new + key[len(old):]
-            previous = self.handles.pop(replacement, None)
-            if previous is not None:
-                os.close(previous)
-            self.handles[replacement] = fd
-
-    def removed(self, path: Path) -> None:
-        parts = self.relative(path)
-        assert parts is not None
-        for key in list(self.handles):
-            if key[:len(parts)] == parts:
-                os.close(self.handles.pop(key))
-
-
-@contextlib.contextmanager
-def directory_scope(root: Path) -> Iterator[None]:
-    """Retain descendant handles across an operation; never serialize handles.
-
-    The caller selects the trusted root. System aliases above that root are
-    permitted; descendants are walked without following symlinks. A directory
-    moved by another process stays the same opened object, not a global path
-    confinement guarantee against arbitrary external renames.
-    """
-    for scope in reversed(_SCOPES.get()):
-        if scope.relative(root) is not None:
-            scope.directory(root)
-            yield
-            return
-    try:
-        scope = _DirectoryHandles(root)
-    except OSError as exc:
-        if isinstance(exc, DurableFileError):
-            raise
-        raise DurableFileError(f'cannot open directory scope {root}: {exc}') from exc
-    token = _SCOPES.set((*_SCOPES.get(), scope))
-    try:
-        yield
-    finally:
-        _SCOPES.reset(token)
-        scope.close()
-
-
-@contextlib.contextmanager
-def _directory(path: Path) -> Iterator[tuple[_DirectoryHandles, int]]:
-    for scope in reversed(_SCOPES.get()):
-        if scope.relative(path) is not None:
-            yield scope, scope.directory(path)
-            return
-    with directory_scope(path):
-        scope = _SCOPES.get()[-1]
-        yield scope, scope.directory(path)
-
-
-@contextlib.contextmanager
-def pinned_parent(path: Path) -> Iterator[tuple[int, str]]:
-    """Yield a borrowed parent descriptor and basename; callers must not close it."""
-    with _directory(path.parent) as (scope, fd):
-        yield fd, path.name
-        scope.directory(path.parent)
-
-
-def assert_directory_identity(path: Path) -> None:
-    """Check that a retained directory chain still names its opened objects."""
-    with _directory(path):
-        pass
-
-
-def anchored_lstat(path: Path) -> os.stat_result:
-    for scope in reversed(_SCOPES.get()):
-        if scope.relative(path) == ():
-            return os.fstat(scope.directory(path))
-    with pinned_parent(path) as (fd, name):
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
-
-
-def anchored_iterdir(path: Path) -> list[Path]:
-    with _directory(path) as (scope, fd):
-        names = os.listdir(fd)
-        scope.directory(path)
-        return [path / name for name in names]
-
-
-def anchored_mkdir(path: Path, *, mode: int = 0o700) -> None:
-    with pinned_parent(path) as (fd, name):
-        os.mkdir(name, mode, dir_fd=fd)
-
-
-def anchored_rmdir(path: Path) -> None:
-    with _directory(path) as (scope, _fd):
-        with pinned_parent(path) as (parent_fd, name):
-            scope.directory(path)
-            os.rmdir(name, dir_fd=parent_fd)
-            scope.removed(path)
-
-
-def anchored_replace_directory(source: Path, destination: Path) -> None:
-    """Rename a validated directory within an active directory scope."""
-    with _directory(source) as (scope, _fd):
-        with pinned_parent(source) as (source_fd, source_name), pinned_parent(destination) as (dest_fd, dest_name):
-            scope.directory(source)
-            # Recovery authority renames never replace another directory.
-            try:
-                os.stat(dest_name, dir_fd=dest_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise DurableFileError(f'directory rename destination exists: {destination}')
-            os.replace(source_name, dest_name, src_dir_fd=source_fd, dst_dir_fd=dest_fd)
-            scope.moved(source, destination)
 
 
 def sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def classify_entry(path: Path) -> str:
+def _open_nofollow_flags(base: int) -> int:
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise DurableFileError("O_NOFOLLOW is unavailable on this platform")
+    return base | getattr(os, "O_CLOEXEC", 0) | os.O_NOFOLLOW
+
+
+def require_safe_parent(path: Path, *, root: Path | None = None) -> Path:
+    """Verify path.parent (and every ancestor below root, when given) is a real directory, not a symlink."""
+    parent = Path(os.path.abspath(path)).parent
+    if root is None:
+        try:
+            info = parent.lstat()
+        except OSError as exc:
+            raise DurableFileError(f"parent directory missing or unreadable: {parent}: {exc}") from exc
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise DurableFileError(f"parent is a symlink or not a directory: {parent}")
+        return parent
+
+    stop = Path(os.path.abspath(root))
     try:
-        mode = anchored_lstat(path).st_mode
-    except FileNotFoundError:
-        return 'missing'
-    if stat.S_ISREG(mode):
-        return 'regular'
-    if stat.S_ISDIR(mode):
-        return 'directory'
-    if stat.S_ISLNK(mode):
-        return 'symlink'
-    return 'special'
-
-
-def require_safe_parent(path: Path) -> os.stat_result:
-    with pinned_parent(path) as (fd, _name):
-        return os.fstat(fd)
-
-
-def _regular_at(fd: int, name: str, path: Path, *, allow_missing: bool = False) -> os.stat_result | None:
+        root_info = stop.lstat()
+    except OSError as exc:
+        raise DurableFileError(f"root directory missing or unreadable: {stop}: {exc}") from exc
+    if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+        raise DurableFileError(f"root is a symlink or not a directory: {stop}")
     try:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        rel_parts = parent.relative_to(stop).parts
+    except ValueError as exc:
+        raise DurableFileError(f"path is outside root {stop}: {path}") from exc
+    current = stop
+    for part in rel_parts:
+        current = current / part
+        try:
+            info = current.lstat()
+        except OSError as exc:
+            raise DurableFileError(f"parent directory missing or unreadable: {current}: {exc}") from exc
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise DurableFileError(f"parent is a symlink or not a directory: {current}")
+    return parent
+
+
+def require_single_link_regular(
+    path: Path, *, allow_missing: bool = False, root: Path | None = None
+) -> os.stat_result | None:
+    """Require a non-symlink regular file with st_nlink == 1 (or None when missing and allowed)."""
+    require_safe_parent(path, root=root)
+    try:
+        info = path.lstat()
     except FileNotFoundError:
         if allow_missing:
             return None
-        raise DurableFileError(f'required file is missing: {path}')
-    if not stat.S_ISREG(info.st_mode):
-        raise DurableFileError(f'refusing non-regular or symlink authority file: {path}')
+        raise DurableFileError(f"cannot stat regular file {path}: file does not exist") from None
+    except OSError as exc:
+        raise DurableFileError(f"cannot stat regular file {path}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise DurableFileError(f"symlink or non-regular file is not permitted: {path}")
     if info.st_nlink != 1:
-        raise DurableFileError(f'refusing authority file with link count {info.st_nlink}: {path}')
+        raise DurableFileError(f"hardlinked file (link count {info.st_nlink}) is not permitted: {path}")
     return info
 
 
-def require_single_link_regular(path: Path, *, allow_missing: bool = False) -> os.stat_result | None:
-    with pinned_parent(path) as (fd, name):
-        return _regular_at(fd, name, path, allow_missing=allow_missing)
-
-
-def _read_at(parent_fd: int, name: str, path: Path, *, allow_missing: bool = False) -> tuple[bytes | None, os.stat_result | None]:
-    before = _regular_at(parent_fd, name, path, allow_missing=allow_missing)
-    if before is None:
-        return None, None
-    fd = os.open(name, _open_flags(os.O_RDONLY | os.O_NONBLOCK), dir_fd=parent_fd)
+def read_regular_bytes(
+    path: Path, *, allow_missing: bool = False, root: Path | None = None
+) -> tuple[bytes | None, os.stat_result | None]:
+    """Read a single-link regular file without following symlinks."""
+    require_safe_parent(path, root=root)
+    flags = _open_nofollow_flags(os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
-        opened = os.fstat(fd)
-        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or _identity(opened) != _identity(before):
-            raise DurableFileError(f'entry changed while opening: {path}')
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if allow_missing:
+            return None, None
+        raise DurableFileError(f"file does not exist: {path}") from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise DurableFileError(f"symlink is not permitted: {path}") from exc
+        raise DurableFileError(f"cannot open regular file {path}: {exc}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise DurableFileError(f"not a regular file: {path}")
+        if info.st_nlink != 1:
+            raise DurableFileError(f"hardlinked file is not permitted: {path}")
         chunks: list[bytes] = []
         while True:
             chunk = os.read(fd, 1024 * 1024)
             if not chunk:
                 break
             chunks.append(chunk)
-        current = _regular_at(parent_fd, name, path)
-        if current is None or _identity(current) != _identity(opened):
-            raise DurableFileError(f'entry changed while reading: {path}')
-        return b''.join(chunks), opened
+        return b"".join(chunks), info
+    except OSError as exc:
+        if isinstance(exc, DurableFileError):
+            raise
+        raise DurableFileError(f"cannot read regular file {path}: {exc}") from exc
     finally:
         os.close(fd)
 
 
-def read_regular_bytes(path: Path, *, allow_missing: bool = False) -> tuple[bytes | None, os.stat_result | None]:
-    with pinned_parent(path) as (fd, name):
-        return _read_at(fd, name, path, allow_missing=allow_missing)
-
-
 def fsync_directory(path: Path) -> None:
+    """Flush directory metadata updates to stable storage."""
+    require_safe_parent(path / "_probe")
+    flags = _open_nofollow_flags(os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
-        with _directory(path) as (scope, fd):
-            os.fsync(fd)
-            scope.directory(path)
+        fd = os.open(path, flags)
     except OSError as exc:
-        if isinstance(exc, DurableFileError):
-            raise
-        raise DurableFileError(f'cannot fsync directory {path}: {exc}') from exc
+        raise DurableFileError(f"cannot open directory for fsync {path}: {exc}") from exc
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        raise DurableFileError(f"directory fsync failed for {path}: {exc}") from exc
+    finally:
+        os.close(fd)
 
 
 @contextlib.contextmanager
-def stable_lock(lock_path: Path) -> Iterator[int]:
-    """Exclusively lock one sidecar inode through its retained parent handle."""
-    with pinned_parent(lock_path) as (parent_fd, name):
-        before = _regular_at(parent_fd, name, lock_path, allow_missing=True)
-        created = False
-        if before is None:
-            try:
-                fd = os.open(name, _open_flags(os.O_RDWR | os.O_CREAT | os.O_EXCL), 0o600, dir_fd=parent_fd)
-                created = True
-            except FileExistsError:
-                # Another participating writer won first creation. Reopen
-                # without O_CREAT: Darwin can return ENOENT when two openat
-                # O_CREAT|O_NOFOLLOW calls race on the initial creation.
-                fd = os.open(name, _open_flags(os.O_RDWR), dir_fd=parent_fd)
-        else:
-            fd = os.open(name, _open_flags(os.O_RDWR), dir_fd=parent_fd)
+def stable_lock(lock_path: Path) -> Iterator[None]:
+    """Hold an exclusive advisory flock on a persistent sidecar lockfile."""
+    require_safe_parent(lock_path)
+    flags = _open_nofollow_flags(os.O_RDWR | os.O_CREAT)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise DurableFileError(f"cannot open lockfile {lock_path}: {exc}") from exc
+    locked = False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise DurableFileError(f"lockfile must be a single-link regular file: {lock_path}")
         try:
-            opened = os.fstat(fd)
-            current = _regular_at(parent_fd, name, lock_path)
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or opened.st_nlink != 1
-                or current is None
-                or _identity(opened) != _identity(current)
-                or (before is not None and _identity(opened) != _identity(before))
-            ):
-                raise DurableFileError(f'stable lock changed while opening: {lock_path}')
-            os.fchmod(fd, 0o600)
-            if created:
-                os.fsync(fd)
-                os.fsync(parent_fd)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            assert_directory_identity(lock_path.parent)
-            current = _regular_at(parent_fd, name, lock_path)
-            if current is None or _identity(opened) != _identity(current):
-                raise DurableFileError(f'stable lock inode changed while waiting: {lock_path}')
-            yield fd
-        finally:
-            try:
+            current = lock_path.lstat()
+        except OSError as exc:
+            raise DurableFileError(f"lockfile disappeared while locking: {lock_path}") from exc
+        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+            raise DurableFileError(f"lockfile inode changed before flock: {lock_path}")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        locked = True
+        try:
+            after = lock_path.lstat()
+        except OSError as exc:
+            raise DurableFileError(f"lockfile unlinked while acquiring flock: {lock_path}") from exc
+        if (after.st_dev, after.st_ino) != (info.st_dev, info.st_ino):
+            raise DurableFileError(f"lockfile replaced while acquiring flock: {lock_path}")
+        yield
+    finally:
+        try:
+            if locked:
                 fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
+        finally:
+            os.close(fd)
 
 
-def _write_once(fd: int, content: memoryview) -> int:
-    return os.write(fd, content)
-
-
-def _call_fault(fault: FaultHook | None, stage: str) -> None:
-    if fault is not None:
-        fault(stage)
-
-
-def _recheck_at(parent_fd: int, name: str, path: Path, expected_sha256: object) -> None:
-    current, _ = _read_at(parent_fd, name, path, allow_missing=True)
-    if expected_sha256 is None:
-        if current is not None:
-            raise DurableFileError(f'target appeared after planning: {path}')
-    elif current is None or sha256_bytes(current) != expected_sha256:
-        raise DurableFileError(f'target changed after planning: {path}')
+def _write_temp_sibling(path: Path, content: bytes, mode: int) -> Path:
+    parent = path.parent
+    flags = _open_nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    for _ in range(64):
+        candidate = parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, mode)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise DurableFileError(f"cannot create temporary file in {parent}: {exc}") from exc
+        try:
+            os.fchmod(fd, mode)
+            view = memoryview(content)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise DurableFileError(f"zero-progress write for {path}")
+                view = view[written:]
+            os.fsync(fd)
+            return candidate
+        except BaseException:
+            try:
+                os.unlink(candidate)
+            except OSError:
+                pass
+            raise
+        finally:
+            os.close(fd)
+    raise DurableFileError(f"cannot allocate unique temporary file for {path}")
 
 
 def atomic_replace_bytes(
@@ -397,105 +214,152 @@ def atomic_replace_bytes(
     *,
     mode: int = 0o600,
     expected_sha256: str | None | object = _UNSET,
-    fault: FaultHook | None = None,
+    root: Path | None = None,
 ) -> str:
-    """Durably install bytes in the opened parent, detecting namespace changes.
-
-    ``expected_sha256=None`` requires absence. A digest requires those bytes.
-    Omission snapshots and rechecks the target. This is not compare-and-swap
-    against an uncooperative writer between the recheck and replacement.
-    """
+    """Atomically write and fsync bytes into path via a same-directory temp file."""
     if not isinstance(content, bytes):
-        raise TypeError('content must be bytes')
-    with pinned_parent(path) as (parent_fd, name):
-        initial, _ = _read_at(parent_fd, name, path, allow_missing=True)
-        if expected_sha256 is _UNSET:
-            expected_sha256 = sha256_bytes(initial) if initial is not None else None
-        else:
-            _recheck_at(parent_fd, name, path, expected_sha256)
-        temporary_name: str | None = None
-        temporary_identity: tuple[int, int] | None = None
-        fd = -1
+        raise TypeError("content must be bytes")
+    if not isinstance(mode, int) or isinstance(mode, bool) or not 0 <= mode <= 0o7777:
+        raise DurableFileError(f"invalid permission mode: {mode!r}")
+    target = Path(os.path.abspath(path))
+    require_safe_parent(target, root=root)
+    if expected_sha256 is not _UNSET:
+        current, _ = read_regular_bytes(target, allow_missing=True)
+        if expected_sha256 is None:
+            if current is not None:
+                raise DurableFileError(f"expected absent target already exists: {path}")
+        elif current is None or sha256_bytes(current) != expected_sha256:
+            raise DurableFileError(f"target preimage changed before write: {path}")
+    else:
         try:
-            for _ in range(100):
-                candidate = f'.{name}.{secrets.token_hex(8)}'
+            existing = target.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
+                raise DurableFileError(f"refusing to replace non-regular or hardlinked target: {path}")
+    temp_path = _write_temp_sibling(target, content, mode)
+    try:
+        os.replace(temp_path, target)
+        temp_path = None  # type: ignore[assignment]
+        fsync_directory(target.parent)
+        return sha256_bytes(content)
+    except OSError as exc:
+        if isinstance(exc, DurableFileError):
+            raise
+        raise DurableFileError(f"atomic replacement failed for {path}: {exc}") from exc
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def atomic_write_batch(
+    root: Path,
+    outputs: dict[str, bytes],
+    *,
+    expected_preimages: dict[str, bytes | None] | None = None,
+    expected_preimage_modes: dict[str, int | None] | None = None,
+    output_modes: dict[str, int] | None = None,
+    guard_preimages: dict[str, bytes] | None = None,
+    lock_path: Path | None = None,
+) -> None:
+    """Stage and atomically install a multi-file batch with preimage checks and rollback."""
+    if not outputs:
+        return
+    repo_root = root.resolve()
+    ctx = stable_lock(lock_path) if lock_path is not None else contextlib.nullcontext()
+    with ctx:
+        recorded_preimages: dict[str, tuple[bytes | None, int | None]] = {}
+        for rel in sorted(outputs):
+            target = repo_root / rel
+            current, info = read_regular_bytes(target, allow_missing=True, root=repo_root)
+            current_mode = stat.S_IMODE(info.st_mode) if info is not None else None
+            recorded_preimages[rel] = (current, current_mode)
+            if expected_preimages is not None and rel in expected_preimages:
+                if current != expected_preimages[rel]:
+                    raise DurableFileError(f"destination preimage changed: {rel}")
+            if expected_preimage_modes is not None and rel in expected_preimage_modes:
+                if current_mode != expected_preimage_modes[rel]:
+                    raise DurableFileError(f"destination preimage mode changed: {rel}")
+
+        if guard_preimages:
+            for rel, expected_bytes in sorted(guard_preimages.items()):
+                current, _ = read_regular_bytes(repo_root / rel, allow_missing=False, root=repo_root)
+                if current != expected_bytes:
+                    raise DurableFileError(f"guard file changed before commit: {rel}")
+
+        staged: list[tuple[str, Path, Path, int]] = []
+        installed: list[str] = []
+        try:
+            for rel in sorted(outputs):
+                target = repo_root / rel
+                _, pre_mode = recorded_preimages[rel]
+                mode = (
+                    output_modes[rel]
+                    if output_modes and rel in output_modes
+                    else (pre_mode if pre_mode is not None else 0o644)
+                )
+                temp_path = _write_temp_sibling(target, outputs[rel], mode)
+                staged.append((rel, temp_path, target, mode))
+
+            touched_parents: dict[Path, None] = {}
+            for rel, temp_path, target, _mode in staged:
+                os.replace(temp_path, target)
+                installed.append(rel)
+                touched_parents[target.parent] = None
+
+            for parent in touched_parents:
+                fsync_directory(parent)
+        except BaseException as exc:
+            for _rel, temp_path, _target, _mode in staged:
                 try:
-                    fd = os.open(candidate, _open_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL), mode, dir_fd=parent_fd)
-                except FileExistsError:
-                    continue
-                temporary_name = candidate
-                temporary_identity = _identity(os.fstat(fd))
-                break
-            else:
-                raise DurableFileError(f'cannot create unique temporary file: {path}')
-            os.fchmod(fd, mode)
-            _call_fault(fault, 'before_write')
-            remaining = memoryview(content)
-            while remaining:
-                written = _write_once(fd, remaining)
-                if written <= 0:
-                    raise DurableFileError('zero-progress write')
-                remaining = remaining[written:]
-            _call_fault(fault, 'after_write')
-            os.fsync(fd)
-            _call_fault(fault, 'after_file_fsync')
-            os.close(fd)
-            fd = -1
-            assert_directory_identity(path.parent)
-            _recheck_at(parent_fd, name, path, expected_sha256)
-            _call_fault(fault, 'before_replace')
-            assert_directory_identity(path.parent)
-            temporary_info = _regular_at(parent_fd, temporary_name, path.parent / temporary_name)
-            if temporary_info is None or _identity(temporary_info) != temporary_identity:
-                raise DurableFileError(f'temporary file changed before replacement: {path}')
-            os.replace(temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-            temporary_name = None
-            _call_fault(fault, 'after_replace')
-            os.fsync(parent_fd)
-            _call_fault(fault, 'after_dir_fsync')
-            _call_fault(fault, 'before_reopen')
-            assert_directory_identity(path.parent)
-            installed, installed_info = _read_at(parent_fd, name, path)
-            _call_fault(fault, 'after_reopen')
-            if installed != content or installed_info is None or stat.S_IMODE(installed_info.st_mode) != mode:
-                raise DurableFileError(f'installed-byte or mode verification failed: {path}')
-            _call_fault(fault, 'after_verify')
-            assert_directory_identity(path.parent)
-            return sha256_bytes(content)
-        except OSError as exc:
-            if isinstance(exc, DurableFileError):
-                raise
-            raise DurableFileError(f'durable replacement failed for {path}: {exc}') from exc
-        finally:
-            if fd >= 0:
-                os.close(fd)
-            if temporary_name is not None:
-                try:
-                    info = os.stat(temporary_name, dir_fd=parent_fd, follow_symlinks=False)
-                except FileNotFoundError:
+                    if temp_path.exists():
+                        os.unlink(temp_path)
+                except OSError:
                     pass
-                else:
-                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and _identity(info) == temporary_identity:
-                        os.unlink(temporary_name, dir_fd=parent_fd)
-                        os.fsync(parent_fd)
-
-
-def durable_unlink(path: Path, *, expected_sha256: str) -> None:
-    """Remove exact bytes through the same parent used to validate them."""
-    with pinned_parent(path) as (parent_fd, name):
-        current, _ = _read_at(parent_fd, name, path)
-        if current is None or sha256_bytes(current) != expected_sha256:
-            raise DurableFileError(f'target changed before durable unlink: {path}')
-        assert_directory_identity(path.parent)
-        os.unlink(name, dir_fd=parent_fd)
-        os.fsync(parent_fd)
+            rollback_errors: list[str] = []
+            for rel in reversed(installed):
+                target = repo_root / rel
+                pre_bytes, pre_mode = recorded_preimages[rel]
+                rb_tmp: Path | None = None
+                try:
+                    if pre_bytes is None:
+                        os.unlink(target)
+                    else:
+                        rb_tmp = _write_temp_sibling(target, pre_bytes, pre_mode or 0o644)
+                        os.replace(rb_tmp, target)
+                        rb_tmp = None
+                    fsync_directory(target.parent)
+                except (OSError, DurableFileError) as rb_exc:
+                    rollback_errors.append(f"{rel}: {rb_exc}")
+                    if rb_tmp is not None:
+                        try:
+                            os.unlink(rb_tmp)
+                        except OSError:
+                            pass
+            if isinstance(exc, DurableFileError):
+                if rollback_errors:
+                    raise DurableFileError(
+                        f"{exc} (rollback errors: {'; '.join(rollback_errors)})"
+                    ) from exc
+                raise
+            if isinstance(exc, OSError):
+                suffix = f" (rollback errors: {'; '.join(rollback_errors)})" if rollback_errors else ""
+                raise DurableFileError(f"cannot commit atomic write batch: {exc}{suffix}") from exc
+            raise
 
 
 __all__ = [
-    'DurableFileError', 'FaultHook', 'anchored_iterdir', 'anchored_lstat',
-    'anchored_mkdir', 'anchored_replace_directory', 'anchored_rmdir',
-    'assert_directory_identity', 'atomic_replace_bytes', 'classify_entry',
-    'directory_scope', 'durable_unlink', 'fsync_directory', 'pinned_parent',
-    'read_regular_bytes', 'require_safe_parent', 'require_single_link_regular',
-    'sha256_bytes', 'stable_lock',
+    "DurableFileError",
+    "atomic_replace_bytes",
+    "atomic_write_batch",
+    "fsync_directory",
+    "read_regular_bytes",
+    "require_safe_parent",
+    "require_single_link_regular",
+    "sha256_bytes",
+    "stable_lock",
 ]

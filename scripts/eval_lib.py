@@ -15,6 +15,13 @@ specific check needs. Suites that do not migrate cleanly keep their own helpers.
 from __future__ import annotations
 
 
+# Characters str.splitlines treats as line breaks but Markdown does not. Parser,
+# rebuild, and lookup suites share this list so all eight stay covered together.
+NON_MARKDOWN_LINE_SEPARATORS = (
+    "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029",
+)
+
+
 class Results:
     """Collects (name, ok) check results and renders the standard summary.
 

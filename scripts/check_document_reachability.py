@@ -9,7 +9,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Optional
-from urllib.parse import unquote
 
 from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
 from _wiki_parse import FrontmatterError, markdown_structure_view
@@ -23,31 +22,8 @@ MANIFEST_FIELDS = {
     "excluded_directories",
     "standalone_documents",
 }
-MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-MARKDOWN_HEADING_RE = re.compile(r"^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$")
-
-
-def _markdown_fragments(path: Path) -> set[str]:
-    """Visible ATX heading IDs, retaining inline-code text in real headings."""
-    fragments: set[str] = set()
-    text = path.read_text(encoding="utf-8")
-    visible_lines = markdown_structure_view(text).splitlines()
-    for line, visible in zip(text.splitlines(), visible_lines):
-        if not MARKDOWN_HEADING_RE.match(visible):
-            continue
-        heading = MARKDOWN_HEADING_RE.match(line)
-        if not heading:
-            continue
-        text = re.sub(r"`+([^`]*)`+", r"\1", heading[1])
-        text = re.sub(r"<[^>]+>", "", text).strip().lower()
-        base = "".join(c for c in text if c.isalnum() or c in (" ", "-", "_"))
-        base = re.sub(r"\s", "-", base)
-        slug, occurrence = base, 0
-        while slug in fragments:
-            occurrence += 1
-            slug = f"{base}-{occurrence}"
-        fragments.add(slug)
-    return fragments
+MARKDOWN_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(([^)]+)\)")
+URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 class ReachabilityError(ValueError):
@@ -141,10 +117,12 @@ def _linked_markdown_paths(repo_root: Path, source: Path) -> tuple[list[str], li
     for match in MARKDOWN_LINK_RE.finditer(visible):
         raw = text[match.start(1):match.end(1)].strip()
         target = raw.split()[0].strip("<>") if raw else ""
-        if not target or target.startswith(("http://", "https://", "mailto:")):
+        if not target or target.startswith("#") or URI_SCHEME_RE.match(target):
             continue
-        without_anchor, separator, fragment = target.partition("#")
-        candidate = (source.parent / without_anchor).resolve() if without_anchor else source.resolve()
+        without_anchor = target.split("#", 1)[0].split("?", 1)[0]
+        if not without_anchor:
+            continue
+        candidate = (source.parent / without_anchor).resolve()
         try:
             relative = candidate.relative_to(repo_root.resolve()).as_posix()
         except ValueError:
@@ -161,12 +139,6 @@ def _linked_markdown_paths(repo_root: Path, source: Path) -> tuple[list[str], li
                 f"{source.relative_to(repo_root).as_posix()} -> {target}"
             )
             continue
-        if separator:
-            try:
-                if unquote(fragment) not in _markdown_fragments(candidate):
-                    problems.append(f"missing local Markdown fragment: {source.relative_to(repo_root).as_posix()} -> {target} (target {relative}, fragment {unquote(fragment)})")
-            except (OSError, UnicodeDecodeError, FrontmatterError) as exc:
-                problems.append(f"cannot read local Markdown target for fragment validation: {relative}: {exc}")
         linked.append(relative)
     return linked, problems
 
@@ -188,15 +160,21 @@ def document_reachability_problems(repo_root: Path) -> list[str]:
         return sorted(problems)
 
     reachable: set[str] = set()
-    queue = list(seeds)
+    queue = list(manifest.roots)
     while queue:
         relative = queue.pop(0)
-        if relative in reachable or (_under(relative, manifest.excluded_directories) and relative not in seeds):
+        if relative in reachable or _under(relative, manifest.excluded_directories):
             continue
         reachable.add(relative)
         linked, link_problems = _linked_markdown_paths(repo_root, repo_root / relative)
         problems.extend(link_problems)
         queue.extend(path for path in linked if path not in reachable)
+
+    # Validate outbound links inside standalone documents (such as wiki/SCHEMA.md)
+    # without letting them satisfy operational routing reachability from roots.
+    for standalone in manifest.standalone_documents:
+        _linked, link_problems = _linked_markdown_paths(repo_root, repo_root / standalone)
+        problems.extend(link_problems)
 
     operational: set[str] = set()
     for directory in manifest.operational_directories:

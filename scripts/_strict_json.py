@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared duplicate-key rejection for strict JSON contracts."""
+"""Shared duplicate-key rejection for governed JSON contracts."""
 
 from __future__ import annotations
 

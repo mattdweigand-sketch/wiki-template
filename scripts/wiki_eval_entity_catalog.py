@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavior checks for the permanent entity catalog and live folder validation."""
+"""Behavioral regression suite for the governed entity catalog and domain layout."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ import tempfile
 from pathlib import Path
 
 from eval_lib import Results
-from wiki_entity_catalog import CatalogError, load_entity_catalog, validate_configured_layout
+from wiki_entity_catalog import (
+    CatalogError,
+    load_entity_catalog,
+    validate_configured_layout,
+)
 
 
-CATALOG_PATH = Path(__file__).with_name("entity-catalog.json")
-EXPECTED_ENTITY_FOLDER_TYPES = {
+EXPECTED_FOLDER_TYPES = {
     "analyses": "analysis",
     "competitors": "competitor",
     "concepts": "concept",
@@ -40,86 +43,134 @@ EXPECTED_ENTITY_FOLDER_TYPES = {
 }
 
 
+def write_catalog(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def rejected(path: Path, marker: str) -> bool:
+    try:
+        load_entity_catalog(path)
+    except CatalogError as exc:
+        return marker in str(exc)
+    return False
+
+
 def main() -> int:
     results = Results()
     catalog = load_entity_catalog()
     results.record(
-        "live-catalog-matches-exact-governed-folder-type-contract",
-        catalog.folder_types == EXPECTED_ENTITY_FOLDER_TYPES
-        and catalog.type_folders
-        == {type_name: folder for folder, type_name in EXPECTED_ENTITY_FOLDER_TYPES.items()},
-        repr(catalog),
+        "exact-governed-folder-type-contract",
+        catalog.folder_types == EXPECTED_FOLDER_TYPES
+        and catalog.type_folders == {v: k for k, v in EXPECTED_FOLDER_TYPES.items()}
+        and len(catalog.entries) == 24,
+        repr(catalog.folder_types),
     )
-    raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    live_layout = validate_configured_layout(Path(__file__).resolve().parents[1], catalog)
     results.record(
-        "live-catalog-contains-only-governed-schema-fields",
-        raw.get("schema_version") == 3
-        and set(raw) == {"schema_version", "description", "types"}
-        and all(
-            "authority_freshness" not in entry
-            for entry in raw.get("types", [])
-            if isinstance(entry, dict)
-        ),
-        repr(raw),
+        "shipped-repository-has-complete-configured-layout",
+        live_layout.valid,
+        repr(live_layout),
     )
 
-    with tempfile.TemporaryDirectory(prefix="wiki-live-layout-") as temporary:
-        root = Path(temporary)
-        (root / "wiki").mkdir(parents=True)
-        for folder in catalog.folder_types:
-            (root / "wiki" / folder).mkdir()
-        (root / "wiki/domain.md").write_text(
+    source = Path(__file__).with_name("entity-catalog.json")
+    baseline = json.loads(source.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory(prefix="wiki-entity-catalog-") as td:
+        root = Path(td)
+
+        duplicate_folder = json.loads(json.dumps(baseline))
+        duplicate_folder["types"][1]["folder"] = duplicate_folder["types"][0]["folder"]
+        path = root / "duplicate-folder.json"
+        write_catalog(path, duplicate_folder)
+        results.record(
+            "duplicate-folder-rejected", rejected(path, "duplicate folder")
+        )
+
+        duplicate_type = json.loads(json.dumps(baseline))
+        duplicate_type["types"][1]["type"] = duplicate_type["types"][0]["type"]
+        path = root / "duplicate-type.json"
+        write_catalog(path, duplicate_type)
+        results.record("duplicate-type-rejected", rejected(path, "duplicate type"))
+
+        unknown_field = json.loads(json.dumps(baseline))
+        unknown_field["types"][0]["preset"] = "team"
+        path = root / "unknown-field.json"
+        write_catalog(path, unknown_field)
+        results.record(
+            "unknown-field-rejected", rejected(path, "fields differ")
+        )
+
+        invalid_enum = json.loads(json.dumps(baseline))
+        invalid_enum["types"][0]["review_date"] = "sometimes"
+        path = root / "invalid-enum.json"
+        write_catalog(path, invalid_enum)
+        results.record("invalid-enum-rejected", rejected(path, "must be one of"))
+
+        untrimmed = json.loads(json.dumps(baseline))
+        untrimmed["types"][0]["purpose"] = " Trailing or leading whitespace "
+        path = root / "untrimmed.json"
+        write_catalog(path, untrimmed)
+        results.record("untrimmed-string-rejected", rejected(path, "trimmed string"))
+
+        duplicate_key = source.read_text(encoding="utf-8").replace(
+            '"schema_version": 1,', '"schema_version": 1,\n  "schema_version": 1,', 1
+        )
+        path = root / "duplicate-key.json"
+        path.write_text(duplicate_key, encoding="utf-8")
+        results.record(
+            "duplicate-json-key-rejected", rejected(path, "duplicate JSON key")
+        )
+
+        layout_root = root / "layout"
+        for folder in EXPECTED_FOLDER_TYPES:
+            (layout_root / "wiki" / folder).mkdir(parents=True)
+        domain_path = layout_root / "wiki/domain.md"
+        domain_path.write_text(
             "---\ntitle: Domain\ntype: domain\ncreated: 2026-08-20\nupdated: 2026-08-20\n"
             "status: configured\norg: Example\ndomain: Example knowledge\n"
             "example_queries:\n  - One?\n  - Two?\n  - Three?\n"
             "---\n\n# Domain\n",
             encoding="utf-8",
         )
-        validation = validate_configured_layout(root, catalog)
-        results.record("complete-live-folder-layout-passes", not validation.errors, repr(validation))
-        (root / "wiki/teams").rmdir()
-        drift = validate_configured_layout(root, catalog)
+        complete = validate_configured_layout(layout_root, catalog)
+        results.record("complete-layout-accepted", complete.valid, repr(complete))
+
+        (layout_root / "wiki" / "teams").rmdir()
+        missing = validate_configured_layout(layout_root, catalog)
         results.record(
-            "missing-governed-folder-fails",
-            "governed entity folders missing: teams" in drift.errors,
-            repr(drift),
+            "missing-folder-rejected",
+            missing.missing_folders == ("teams",) and not missing.valid,
+            repr(missing),
         )
-        domain_path = root / "wiki/domain.md"
+
+        (layout_root / "wiki" / "teams").mkdir()
+        (layout_root / "wiki" / "custom").mkdir()
+        extra = validate_configured_layout(layout_root, catalog)
+        results.record(
+            "extra-folder-rejected",
+            extra.extra_folders == ("custom",) and not extra.valid,
+            repr(extra),
+        )
+        (layout_root / "wiki" / "custom").rmdir()
+
         domain_path.write_text(
             domain_path.read_text(encoding="utf-8").replace(
                 "status: configured", "status: unconfigured"
             ),
             encoding="utf-8",
         )
-        unsupported_state = validate_configured_layout(root, catalog)
+        unconfigured = validate_configured_layout(layout_root, catalog)
         results.record(
-            "unconfigured-state-is-rejected",
-            any(
-                "status must be configured" in error
-                for error in unsupported_state.errors
-            ),
-            repr(unsupported_state),
+            "unconfigured-domain-status-rejected",
+            any("status must be configured" in err for err in unconfigured.errors),
+            repr(unconfigured),
         )
 
-    live_validation = validate_configured_layout(Path(__file__).resolve().parents[1], catalog)
     results.record(
-        "shipped-repository-has-complete-configured-layout",
-        not live_validation.errors,
-        repr(live_validation),
+        "setup-presets-absent",
+        not hasattr(catalog, "presets")
+        and not hasattr(catalog, "resolve_preset")
+        and all(not hasattr(entry, "presets") for entry in catalog.entries),
     )
-
-    with tempfile.TemporaryDirectory(prefix="wiki-catalog-invalid-") as temporary:
-        path = Path(temporary) / "catalog.json"
-        invalid = dict(raw)
-        invalid["selection"] = ["concept"]
-        path.write_text(json.dumps(invalid), encoding="utf-8")
-        try:
-            load_entity_catalog(path)
-        except CatalogError:
-            rejected = True
-        else:
-            rejected = False
-        results.record("folder-selection-field-is-rejected", rejected)
     return results.finish()
 
 

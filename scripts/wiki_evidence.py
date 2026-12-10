@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import stat
+import sys
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Sequence, cast
 
@@ -64,6 +66,7 @@ class EvidenceRunValidation:
     flagged_ids: tuple[str, ...]
     errors: tuple[str, ...]
     metrics: EvidenceRunMetrics | None
+    diagnostics: EvidenceRunMetrics | None = None
 
 
 def _required_int(payload: dict[str, object], key: str) -> int:
@@ -160,7 +163,10 @@ def publish_evidence_batches(
     run_dir: Path,
     batch_count: int,
 ) -> EvidenceBatchPlan:
-    """Validate a sample and manual plant, then atomically publish its batches."""
+    """Publish staged batches and prompts; roll back caught installation errors.
+
+    The two directory renames do not form a crash-atomic transaction.
+    """
     root = repo_root.resolve()
     resolved_run = safe_run_dir(root, run_dir.as_posix())
     sample = cast(dict[str, object], load_json(resolved_run / "sample.json"))
@@ -171,10 +177,22 @@ def publish_evidence_batches(
 
 
 def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidation:
-    """Validate exact artifacts and snapshot fidelity without changing the run."""
-    root = repo_root.resolve()
-    resolved_run = safe_run_dir(root, run_dir.as_posix())
-    payload = validate_run(root, resolved_run)
+    """Validate exact artifacts and snapshot fidelity, then persist the result."""
+    try:
+        root = repo_root.resolve()
+        resolved_run = safe_run_dir(root, run_dir.as_posix())
+        result_path = resolved_run / "validation.json"
+        try:
+            existing = result_path.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and not stat.S_ISREG(existing.st_mode):
+            raise EvidenceRunError("validation result was not updated: destination is not a regular file")
+        payload = validate_run(root, resolved_run)
+        atomic_json(result_path, payload)
+    except (OSError, UnicodeError) as exc:
+        detail = str(exc).encode("utf-8", "backslashreplace").decode("utf-8")
+        raise EvidenceRunError(f"validation result was not updated: {detail}") from exc
     raw_status = payload.get("status")
     if raw_status not in {"PASSED", "FAILED", "STALE SNAPSHOT"}:
         raise EvidenceRunError("evidence validation returned an invalid status")
@@ -183,10 +201,13 @@ def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidati
         isinstance(error, str) for error in raw_errors
     ):
         raise EvidenceRunError("evidence validation returned invalid errors")
-    raw_metrics = payload.get("metrics")
-    metrics = None
-    if isinstance(raw_metrics, dict):
-        metrics = EvidenceRunMetrics(
+    counts: dict[str, EvidenceRunMetrics | None] = {}
+    for field in ("metrics", "diagnostics"):
+        raw_metrics = payload.get(field)
+        if not isinstance(raw_metrics, dict):
+            counts[field] = None
+            continue
+        counts[field] = EvidenceRunMetrics(
             sampled=_required_int(raw_metrics, "sampled"),
             batches=_required_int(raw_metrics, "batches"),
             verified=_required_int(raw_metrics, "verified"),
@@ -220,36 +241,91 @@ def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidati
         review=cast(EvidenceReview, review),
         flagged_ids=tuple(flagged_ids),
         errors=tuple(raw_errors),
-        metrics=metrics,
+        metrics=counts["metrics"],
+        diagnostics=counts["diagnostics"],
     )
 
 
-def persist_evidence_validation(repo_root: Path, run_dir: Path) -> EvidenceRunValidation:
-    """Record an explicit validation result while keeping reader calls pure."""
+def parser() -> argparse.ArgumentParser:
+    repo_default = Path(__file__).resolve().parents[1]
+    ap = argparse.ArgumentParser(description="Create, batch, and validate claim-evidence runs.")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    sp_sample = sub.add_parser("sample", help="Create one random or exact-page evidence sample.")
+    sp_sample.add_argument("--run-id", required=True)
+    mode = sp_sample.add_mutually_exclusive_group()
+    mode.add_argument("--count", type=int, default=None)
+    mode.add_argument(
+        "--path",
+        action="append",
+        dest="page_paths",
+        help="Include every cited claim on this exact wiki entity page; repeat as needed.",
+    )
+    sp_sample.add_argument("--repo-root", type=Path, default=repo_default, help=argparse.SUPPRESS)
+
+    sp_batches = sub.add_parser("batches", help="Build exact verifier batches and prompts.")
+    sp_batches.add_argument("--run-dir", required=True, help="Canonical tmp/evidence-check/<run-id> path")
+    sp_batches.add_argument("--batches", type=int, choices=(2, 3), required=True)
+    sp_batches.add_argument("--repo-root", type=Path, default=repo_default, help=argparse.SUPPRESS)
+
+    sp_verify = sub.add_parser("verify", help="Validate one completed evidence run.")
+    sp_verify.add_argument("--run-dir", required=True, type=Path)
+    sp_verify.add_argument("--repo-root", type=Path, default=repo_default, help=argparse.SUPPRESS)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
     try:
-        root = repo_root.resolve()
-        resolved_run = safe_run_dir(root, run_dir.as_posix())
-        validation = validate_evidence_run(root, run_dir)
-    except (EvidenceRunError, OSError) as exc:
-        raise EvidenceRunError(f"validation result was not updated: {exc}") from exc
-    validation_path = resolved_run / "validation.json"
-    try:
-        try:
-            mode = validation_path.lstat().st_mode
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISREG(mode):
-                raise EvidenceRunError(
-                    "validation result was not updated: validation.json is not a regular file"
+        if args.command == "sample":
+            if args.page_paths:
+                manifest = create_targeted_evidence_sample(
+                    args.repo_root, args.run_id, args.page_paths
                 )
-        atomic_json(validation_path, {
-            "schema_version": 1,
-            **asdict(validation),
-        })
-    except OSError as exc:
-        raise EvidenceRunError(f"validation result was not updated: {exc}") from exc
-    return validation
+            else:
+                manifest = create_evidence_sample(
+                    args.repo_root,
+                    args.run_id,
+                    25 if args.count is None else args.count,
+                )
+            relative = manifest.run_dir.relative_to(args.repo_root.resolve())
+            print(
+                f"Created {relative}/sample.json with {manifest.selected_count} claims; "
+                f"manifest {manifest.manifest_sha256}"
+            )
+            return 0
+        if args.command == "batches":
+            plan = publish_evidence_batches(args.repo_root, Path(args.run_dir), args.batches)
+            print(f"Built {plan.batch_count} exact verifier batches in {args.run_dir}")
+            return 0
+        validation = validate_evidence_run(args.repo_root, args.run_dir)
+    except EvidenceRunError as exc:
+        print(f"wiki_evidence.py: {exc}", file=sys.stderr)
+        return 1
+
+    if validation.status == "PASSED" and validation.review == "FLAGGED":
+        print("Evidence run: VALID (FLAGGED claims require adjudication)")
+    else:
+        print(f"Evidence fidelity: {validation.status}")
+    print(
+        f"Structure: {validation.structure}; snapshot: {validation.snapshot}; "
+        f"review: {validation.review}"
+    )
+    counts = validation.metrics or validation.diagnostics
+    if counts is not None:
+        label = "Counts" if validation.metrics is not None else "Diagnostics"
+        print(
+            f"{label}: sampled={counts.sampled} "
+            f"verified={counts.verified} "
+            f"flagged={counts.flagged} "
+            f"missing={counts.missing} "
+            f"plant={counts.plant_verdict}"
+        )
+    for claim_id in validation.flagged_ids:
+        print(f"Flagged claim: {claim_id}")
+    for error in validation.errors:
+        print(f"- {error}")
+    return 0 if validation.status == "PASSED" else 1
 
 
 __all__ = [
@@ -264,7 +340,12 @@ __all__ = [
     "EvidenceSampleManifest",
     "create_evidence_sample",
     "create_targeted_evidence_sample",
+    "main",
+    "parser",
     "publish_evidence_batches",
-    "persist_evidence_validation",
     "validate_evidence_run",
 ]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

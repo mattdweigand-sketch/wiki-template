@@ -9,6 +9,7 @@ from pathlib import Path
 
 from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
 
+
 SCHEMA_VOCABULARIES_PATH = Path(__file__).with_name("schema-vocabularies.json")
 SCHEMA_VOCABULARY_FIELDS = {
     "schema_version",
@@ -46,8 +47,11 @@ class WikiSchemaVocabularies:
 def _ordered_unique_strings(payload: object, field: str) -> tuple[str, ...]:
     if not isinstance(payload, list) or not payload:
         raise SchemaVocabularyError(f"{field} must be a nonempty string list")
-    if any(not isinstance(value, str) or not value.strip() for value in payload):
-        raise SchemaVocabularyError(f"{field} must contain nonempty strings")
+    if any(
+        not isinstance(value, str) or not value.strip() or value != value.strip()
+        for value in payload
+    ):
+        raise SchemaVocabularyError(f"{field} must contain nonempty trimmed strings")
     values = tuple(payload)
     if len(values) != len(set(values)):
         raise SchemaVocabularyError(f"{field} must not contain duplicates")
@@ -55,9 +59,11 @@ def _ordered_unique_strings(payload: object, field: str) -> tuple[str, ...]:
 
 
 def load_wiki_schema_vocabularies(
-    path: Path = SCHEMA_VOCABULARIES_PATH,
+    path: Path | None = None,
 ) -> WikiSchemaVocabularies:
     """Load and validate the single owned vocabulary record."""
+    if path is None:
+        path = SCHEMA_VOCABULARIES_PATH
     try:
         payload = json.loads(
             path.read_text(encoding="utf-8"),
@@ -67,8 +73,6 @@ def load_wiki_schema_vocabularies(
         raise SchemaVocabularyError(
             f"duplicate schema vocabulary key {exc.key!r}"
         ) from exc
-    except SchemaVocabularyError:
-        raise
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SchemaVocabularyError(f"cannot read schema vocabularies: {exc}") from exc
     if not isinstance(payload, dict) or set(payload) != SCHEMA_VOCABULARY_FIELDS:
@@ -84,10 +88,10 @@ def load_wiki_schema_vocabularies(
             raise SchemaVocabularyError(f"related label {index} fields are invalid")
         label = item.get("label")
         meaning = item.get("meaning")
-        if not isinstance(label, str) or not label.strip():
-            raise SchemaVocabularyError(f"related label {index} has no label")
-        if not isinstance(meaning, str) or not meaning.strip():
-            raise SchemaVocabularyError(f"related label {index} has no meaning")
+        if not isinstance(label, str) or not label.strip() or label != label.strip():
+            raise SchemaVocabularyError(f"related label {index} has no valid label")
+        if not isinstance(meaning, str) or not meaning.strip() or meaning != meaning.strip():
+            raise SchemaVocabularyError(f"related label {index} has no valid meaning")
         labels.append(RelatedLabelSpec(label=label, meaning=meaning))
     if len({spec.label for spec in labels}) != len(labels):
         raise SchemaVocabularyError("related label names must be unique")

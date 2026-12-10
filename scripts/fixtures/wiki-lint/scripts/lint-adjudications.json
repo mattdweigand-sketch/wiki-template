@@ -1,7 +1,1 @@
-{
-  "accepted_orphans": [],
-  "reviewed_quotes": [],
-  "reviewed_recompile_candidates": [],
-  "reviewed_authority_missing": [],
-  "reviewed_status_drift": []
-}
+{"accepted_orphans": [], "hub_pages": [], "skipped_crossref_pairs": [], "reviewed_confidence_low": [], "reviewed_near_duplicates": []}

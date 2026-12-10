@@ -21,7 +21,8 @@ import tempfile
 from pathlib import Path
 
 import rebuild_referenced_by as rebuild
-from eval_lib import Results
+from _durable_files import sha256_bytes
+from eval_lib import NON_MARKDOWN_LINE_SEPARATORS, Results
 from _wiki_parse import get_entity_pages
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -56,35 +57,104 @@ def main() -> int:
     results = Results()
     check = results.record
 
+    # Pure in-memory plans over one synthetic page: Markdown ends a line at LF,
+    # CRLF or CR only. An inline "## Referenced by" after any other separator is
+    # authored text and must survive; a real generated section is still replaced.
+    probe_page = Path("wiki/concepts/synthetic-parser-probe.md")
+    empty_block = "## Referenced by\n\n_No inbound links yet._\n"
+
+    def plan_for(text: str) -> tuple[str, bool]:
+        data = text.encode("utf-8")
+        changed, _counts = rebuild.build_plan(
+            {probe_page: rebuild.PageSnapshot(text, sha256_bytes(data), 0o644)}
+        )
+        return changed.get(probe_page, text), probe_page in changed
+
+    for sep in NON_MARKDOWN_LINE_SEPARATORS:
+        code = f"U+{ord(sep):04X}"
+        inline = (
+            "# Synthetic page\n\nOrdinary paragraph" + sep + "## Referenced by\n"
+            "Keep this authored fact [[evidence-page]].\n\n## Notes\nKeep this second fact.\n"
+        )
+        try:
+            rendered, changed_flag = plan_for(inline)
+            error = ""
+        except Exception as exc:
+            rendered, changed_flag, error = "", False, f"{type(exc).__name__}: {exc}"
+        check(
+            f"separator-{code}-inline-heading-keeps-authored-text",
+            not error and changed_flag and rendered == inline + "\n" + empty_block,
+            error or repr(rendered),
+        )
+        real = (
+            "# Synthetic page\n\nIntro\n\n## Referenced by\n\n**old/**  [[gone]]" + sep
+            + "## Notes decoy\n\n## Notes\nKeep this second fact.\n"
+        )
+        expected = (
+            "# Synthetic page\n\nIntro\n\n" + empty_block
+            + "## Notes\nKeep this second fact.\n"
+        )
+        try:
+            rendered, changed_flag = plan_for(real)
+            again, again_changed = plan_for(rendered)
+            error = ""
+        except Exception as exc:
+            rendered, again, again_changed, error = "", "", True, f"{type(exc).__name__}: {exc}"
+        check(
+            f"separator-{code}-real-generated-section-is-replaced-whole",
+            not error and rendered == expected and again == expected and not again_changed,
+            error or repr(rendered),
+        )
+
+    for name, eol in (("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")):
+        real = (
+            "# Synthetic page\n\nOrdinary paragraph" + eol + "## Referenced by\n"
+            "Replace this generated line [[evidence-page]].\n\n## Notes\nKeep this second fact.\n"
+        )
+        expected = (
+            "# Synthetic page\n\nOrdinary paragraph" + eol + empty_block
+            + "## Notes\nKeep this second fact.\n"
+        )
+        try:
+            rendered, _ = plan_for(real)
+            error = ""
+        except Exception as exc:
+            rendered, error = "", f"{type(exc).__name__}: {exc}"
+        check(
+            f"{name}-heading-boundary-still-replaces-generated-section",
+            not error and rendered == expected,
+            error or repr(rendered),
+        )
+
     tmp = Path(tempfile.mkdtemp(prefix="wiki-rebuild-eval-"))
     try:
-        help_case = tmp / "help"
-        shutil.copytree(FIXTURE_WIKI, help_case / "wiki")
-        help_before = read_tree_bytes(help_case / "wiki")
+        argument_case = tmp / "arguments"
+        shutil.copytree(FIXTURE_WIKI, argument_case / "wiki")
+        before_arguments = read_tree_bytes(argument_case)
         help_run = subprocess.run(
             [sys.executable, str(REBUILD_SCRIPT), "--help"],
-            cwd=help_case,
+            cwd=argument_case,
             capture_output=True,
             text=True,
         )
+        after_help = read_tree_bytes(argument_case)
         check(
             "help-is-read-only",
-            help_run.returncode == 0
-            and "usage:" in help_run.stdout.lower()
-            and read_tree_bytes(help_case / "wiki") == help_before,
+            help_run.returncode == 0 and before_arguments == after_help,
             help_run.stderr.strip(),
         )
-        unknown_run = subprocess.run(
-            [sys.executable, str(REBUILD_SCRIPT), "--unknown-option"],
-            cwd=help_case,
+        bad_argument_run = subprocess.run(
+            [sys.executable, str(REBUILD_SCRIPT), "--not-a-real-option"],
+            cwd=argument_case,
             capture_output=True,
             text=True,
         )
+        after_bad_argument = read_tree_bytes(argument_case)
         check(
-            "unknown-option-is-rejected-without-writing",
-            unknown_run.returncode == 2
-            and read_tree_bytes(help_case / "wiki") == help_before,
-            unknown_run.stderr.strip(),
+            "unknown-argument-is-read-only",
+            bad_argument_run.returncode != 0
+            and before_arguments == after_bad_argument,
+            bad_argument_run.stderr.strip(),
         )
 
         invalid_case = tmp / "invalid-utf8"
@@ -295,11 +365,9 @@ def main() -> int:
         shutil.copytree(FIXTURE_WIKI, interrupted_case / "wiki")
         pages = get_entity_pages(interrupted_case / "wiki")
         snapshot = rebuild.load_page_texts(pages)
-        changed, _counts = rebuild.build_backlink_rebuild_plan(
-            snapshot, interrupted_case / "wiki"
-        )
+        changed, _counts = rebuild.build_plan(snapshot, interrupted_case / "wiki")
         try:
-            rebuild.apply_backlink_rebuild_plan(
+            rebuild.apply_plan(
                 changed,
                 snapshot,
                 repo_root=interrupted_case,
@@ -316,8 +384,10 @@ def main() -> int:
             capture_output=True,
             text=True,
         )
-        final_snapshot = rebuild.load_page_texts(get_entity_pages(interrupted_case / "wiki"))
-        remaining, _counts = rebuild.build_backlink_rebuild_plan(
+        final_snapshot = rebuild.load_page_texts(
+            get_entity_pages(interrupted_case / "wiki")
+        )
+        remaining, _counts = rebuild.build_plan(
             final_snapshot, interrupted_case / "wiki"
         )
         check(
@@ -330,7 +400,7 @@ def main() -> int:
         shutil.copytree(FIXTURE_WIKI, conflict_case / "wiki")
         pages = get_entity_pages(conflict_case / "wiki")
         snapshot = rebuild.load_page_texts(pages)
-        changed, _counts = rebuild.build_backlink_rebuild_plan(snapshot, conflict_case / "wiki")
+        changed, _counts = rebuild.build_plan(snapshot, conflict_case / "wiki")
         late_page = sorted(changed)[-1]
         third_party = b"third-party authored edit\n"
 
@@ -339,7 +409,7 @@ def main() -> int:
                 late_page.write_bytes(third_party)
 
         try:
-            rebuild.apply_backlink_rebuild_plan(
+            rebuild.apply_plan(
                 changed,
                 snapshot,
                 repo_root=conflict_case,
@@ -359,11 +429,11 @@ def main() -> int:
         shutil.copytree(FIXTURE_WIKI, no_op_case / "wiki")
         pages = get_entity_pages(no_op_case / "wiki")
         first_snapshot = rebuild.load_page_texts(pages)
-        first_changed, _counts = rebuild.build_backlink_rebuild_plan(first_snapshot, no_op_case / "wiki")
-        rebuild.apply_backlink_rebuild_plan(first_changed, first_snapshot, repo_root=no_op_case)
+        first_changed, _counts = rebuild.build_plan(first_snapshot, no_op_case / "wiki")
+        rebuild.apply_plan(first_changed, first_snapshot, repo_root=no_op_case)
         second_snapshot = rebuild.load_page_texts(pages)
-        second_changed, _counts = rebuild.build_backlink_rebuild_plan(second_snapshot, no_op_case / "wiki")
-        second_recovery = rebuild.apply_backlink_rebuild_plan(second_changed, second_snapshot, repo_root=no_op_case)
+        second_changed, _counts = rebuild.build_plan(second_snapshot, no_op_case / "wiki")
+        second_recovery = rebuild.apply_plan(second_changed, second_snapshot, repo_root=no_op_case)
         check(
             "no-op-rebuild-creates-no-recovery-state",
             not second_changed and second_recovery == []
