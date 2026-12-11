@@ -25,14 +25,11 @@ When creating or updating a page, scan related pages for meaningful authored rec
 
 | Entity | Links to |
 |---|---|
-| Skills | Projects or systems that used them |
-| Projects | Skills used, people, teams, or initiatives involved |
-| Decisions | Goals, projects, products, or relationships they affect |
-| People | Teams, projects, customers, or decisions shared |
-| Learnings | Source experience or document that generated them |
-| Goals | Decisions, metrics, and projects that advance them |
-| Properties / Systems | Source records, decisions, analyses, and owner pages that establish or consume current operating facts |
 | Sources | Entity pages created or updated from the ingest |
+| Concepts | Related concepts, decisions that apply them, and supporting sources |
+| Decisions | Concepts, analyses, and domain entity pages they affect |
+| Analyses | Underlying entity pages, decisions, and sources synthesized |
+| Domain entity types | Source records, decisions, analyses, and owner pages that establish or consume current facts |
 
 When stating a specific fact, append `(source: [[source-filename]])`. When stating an opinion or inference, prefix with `Inference:` or `Hypothesis:`.
 
@@ -108,11 +105,11 @@ The wiki separates deterministic capture approval from prose judgment (canonical
 
 ## Naming Disambiguation
 
-`wiki/skills/` — entity pages about demonstrated capabilities in the configured domain (knowledge content, owned by the wiki).
-
 `.agents/skills/` — generated shortcut wrappers pointing agents at canonical `workflows/`.
 
 `workflows/` — vendor-neutral process files that tell any agent how to run wiki workflows, grouped into the `ingest/`, `research/`, and `maintenance/` workspaces.
+
+`wiki/<entity-folder>/` — domain knowledge pages created on demand for types registered in `_meta/entity-catalog.json`.
 
 ---
 

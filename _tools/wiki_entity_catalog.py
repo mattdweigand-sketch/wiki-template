@@ -162,8 +162,6 @@ def load_entity_catalog(catalog_path: Path | None = None) -> EntityCatalog:
         raise CatalogError(f"duplicate folder {duplicate_folders[0]!r}")
     if duplicate_types:
         raise CatalogError(f"duplicate type {duplicate_types[0]!r}")
-    if "property" in type_names and entries[type_names.index("property")].folder != "properties":
-        raise CatalogError("property must map to properties")
     return EntityCatalog(
         description=_nonempty_string(raw.get("description"), "description"),
         entries=entries,
@@ -192,7 +190,11 @@ def validate_configured_layout(
     repo_root: Path,
     catalog: EntityCatalog,
 ) -> EntityLayoutValidation:
-    """Require wiki/domain.md status=configured and exact entity-folder parity."""
+    """Require wiki/domain.md status=configured and only governed wiki/ entity folders.
+
+    Governed entity folders are created on demand when the first page of that type
+    is added; absent governed folders are valid, while ungoverned folders fail.
+    """
     errors: list[str] = []
     try:
         read_domain_configuration(repo_root)
@@ -210,13 +212,10 @@ def validate_configured_layout(
     except OSError as exc:
         return EntityLayoutValidation((), (), (*errors, f"cannot inspect wiki/: {exc}"))
     expected = set(catalog.folder_types)
-    missing = tuple(sorted(expected - actual))
     extra = tuple(sorted(actual - expected))
-    if missing:
-        errors.append("governed entity folders missing: " + ", ".join(missing))
     if extra:
         errors.append("unsupported entity folders: " + ", ".join(extra))
-    return EntityLayoutValidation(missing, extra, tuple(errors))
+    return EntityLayoutValidation((), extra, tuple(errors))
 
 
 __all__ = [

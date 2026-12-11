@@ -72,7 +72,7 @@ def main() -> int:
         output = lookup_wiki_content(root, "skip file", limit=1, offset=1)
         results.record("content-pagination", "Matching pages: 2;" in output
                        and "wiki/sources/guide.md:2" in output and "choice.md:" not in output)
-        results.record("wrong-folder-miss", "Matching pages: 0;" in lookup_wiki_content(root, "skip file", "projects"))
+        results.record("wrong-folder-miss", "Matching pages: 0;" in lookup_wiki_content(root, "skip file", "decisions"))
         results.record("broadening-recovers", "Matching pages: 2;" in lookup_wiki_content(root, "skip file"))
         for query in ("metadata-only", "related-only", "related-child-only", "backlink-only",
                       "unlisted-only", "root-only", "raw-only", "zzq_nonexistent_7391"):
@@ -250,6 +250,25 @@ def main() -> int:
             results.record("catalog-symlink-rejected", True)
         else:
             results.record("catalog-symlink-rejected", False)
+
+        # Custom domain entity types registered in repo_root/_meta/entity-catalog.json work with lookup.
+        index.unlink()
+        (root / "_meta").mkdir()
+        (root / "_meta/entity-catalog.json").write_text(
+            '{"schema_version": 1, "description": "custom", "types": ['
+            '{"folder": "experiments", "type": "experiment", "purpose": "Domain test.", '
+            '"review_date": "optional", "authority_freshness": "contextual", '
+            '"verification": "when-authority-requires"}]}',
+            encoding="utf-8",
+        )
+        (wiki / "experiments").mkdir()
+        (wiki / "experiments/trial.md").write_text("# Trial\ncustom domain needle\n", encoding="utf-8")
+        index.write_text("## experiments/\n| [trial.md](experiments/trial.md) | Trial |\n", encoding="utf-8")
+        results.record(
+            "custom-repo-entity-catalog-supported",
+            "wiki/experiments/trial.md:2" in lookup_wiki_content(root, "custom domain needle", "experiments")
+            and "trial.md" in lookup_wiki_index(root, "", "experiments"),
+        )
     return 0
 
 

@@ -321,6 +321,59 @@ class DurableFilesTests(EvalTestCase):
                     f"refused={refused} link={link.is_symlink()}",
                 )
 
+        # atomic_write_batch create_parents: creates allowed absent parent, rolls back on failure,
+        # and refuses outside-root create_parents.
+        with tempfile.TemporaryDirectory(prefix="wiki-batch-create-parents-") as td:
+            root = Path(td).resolve()
+            (root / "wiki").mkdir()
+            (root / "wiki/existing.md").write_bytes(b"orig\n")
+            new_parent = root / "wiki/analyses"
+            durable.atomic_write_batch(
+                root,
+                {"wiki/analyses/a.md": b"new\n", "wiki/existing.md": b"updated\n"},
+                expected_preimages={"wiki/analyses/a.md": None, "wiki/existing.md": b"orig\n"},
+                create_parents=[new_parent],
+            )
+            results.record(
+                "batch-create-parents-installs-absent-dir",
+                new_parent.is_dir() and (new_parent / "a.md").read_bytes() == b"new\n",
+            )
+
+            outside_parent = root.parent / "outside-dir"
+            try:
+                durable.atomic_write_batch(
+                    root,
+                    {"wiki/existing.md": b"nope\n"},
+                    create_parents=[outside_parent],
+                )
+            except durable.DurableFileError:
+                outside_rejected = True
+            else:
+                outside_rejected = False
+            results.record(
+                "batch-create-parents-rejects-outside-root",
+                outside_rejected and not outside_parent.exists(),
+            )
+
+        # Unresolved root beneath a symlinked OS prefix (e.g. /var -> /private/var on macOS)
+        # must still accept create_parents constructed from that unresolved root.
+        with tempfile.TemporaryDirectory(prefix="wiki-batch-symlink-prefix-") as td:
+            real_base = Path(td).resolve() / "real"
+            (real_base / "wiki").mkdir(parents=True)
+            alias_root = Path(td) / "alias"
+            alias_root.symlink_to(real_base, target_is_directory=True)
+            alias_parent = alias_root / "wiki/concepts"
+            durable.atomic_write_batch(
+                alias_root,
+                {"wiki/concepts/b.md": b"ok\n"},
+                expected_preimages={"wiki/concepts/b.md": None},
+                create_parents=[alias_parent],
+            )
+            results.record(
+                "batch-create-parents-accepts-unresolved-root-alias",
+                (real_base / "wiki/concepts/b.md").read_bytes() == b"ok\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

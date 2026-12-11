@@ -19,29 +19,9 @@ from wiki_entity_catalog import (
 
 EXPECTED_FOLDER_TYPES = {
     "analyses": "analysis",
-    "competitors": "competitor",
     "concepts": "concept",
-    "customers": "customer",
     "decisions": "decision",
-    "features": "feature",
-    "goals": "goal",
-    "health": "health",
-    "initiatives": "initiative",
-    "investments": "investment",
-    "learnings": "learning",
-    "metrics": "metric",
-    "partners": "partner",
-    "people": "person",
-    "personas": "persona",
-    "policies": "policy",
-    "processes": "process",
-    "products": "product",
-    "projects": "project",
-    "properties": "property",
-    "skills": "skill",
     "sources": "source",
-    "systems": "system",
-    "teams": "team",
 }
 
 
@@ -64,7 +44,7 @@ def main() -> int:
         "exact-governed-folder-type-contract",
         catalog.folder_types == EXPECTED_FOLDER_TYPES
         and catalog.type_folders == {v: k for k, v in EXPECTED_FOLDER_TYPES.items()}
-        and len(catalog.entries) == 24,
+        and len(catalog.entries) == 4,
         repr(catalog.folder_types),
     )
     live_layout = validate_configured_layout(Path(__file__).resolve().parents[2], catalog)
@@ -123,8 +103,7 @@ def main() -> int:
         )
 
         layout_root = root / "layout"
-        for folder in EXPECTED_FOLDER_TYPES:
-            (layout_root / "wiki" / folder).mkdir(parents=True)
+        (layout_root / "wiki").mkdir(parents=True)
         domain_path = layout_root / "wiki/domain.md"
         domain_path.write_text(
             "---\ntitle: Domain\ntype: domain\ncreated: 2026-08-20\nupdated: 2026-08-20\n"
@@ -133,18 +112,18 @@ def main() -> int:
             "---\n\n# Domain\n",
             encoding="utf-8",
         )
+        clean_slate = validate_configured_layout(layout_root, catalog)
+        results.record("clean-slate-empty-wiki-accepted", clean_slate.valid, repr(clean_slate))
+
+        (layout_root / "wiki" / "sources").mkdir()
+        partial = validate_configured_layout(layout_root, catalog)
+        results.record("partial-governed-layout-accepted", partial.valid, repr(partial))
+
+        for folder in EXPECTED_FOLDER_TYPES:
+            (layout_root / "wiki" / folder).mkdir(parents=True, exist_ok=True)
         complete = validate_configured_layout(layout_root, catalog)
         results.record("complete-layout-accepted", complete.valid, repr(complete))
 
-        (layout_root / "wiki" / "teams").rmdir()
-        missing = validate_configured_layout(layout_root, catalog)
-        results.record(
-            "missing-folder-rejected",
-            missing.missing_folders == ("teams",) and not missing.valid,
-            repr(missing),
-        )
-
-        (layout_root / "wiki" / "teams").mkdir()
         (layout_root / "wiki" / "custom").mkdir()
         extra = validate_configured_layout(layout_root, catalog)
         results.record(

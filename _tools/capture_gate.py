@@ -17,6 +17,7 @@ from _durable_files import (
     atomic_write_batch,
     read_regular_bytes,
     require_safe_parent,
+    require_single_link_regular,
     sha256_bytes,
     stable_lock,
 )
@@ -40,6 +41,7 @@ from capture_ledger import (
     load_capture_policy,
     parse_and_find_application,
 )
+from wiki_entity_catalog import EntityCatalogError, load_entity_catalog
 
 
 PROPOSAL_FIELDS = {
@@ -89,6 +91,47 @@ def _tmp_existing_path(root: Path, path: str) -> str:
     )
     require_safe_parent(root / relative, root=root)
     return relative
+
+
+def _load_governed_folders(root: Path) -> frozenset[str]:
+    catalog_path = root / "_meta/entity-catalog.json"
+    try:
+        require_single_link_regular(catalog_path, root=root)
+        return frozenset(load_entity_catalog(catalog_path).folder_types)
+    except (DurableFileError, EntityCatalogError) as exc:
+        raise CaptureProposalError(f"cannot validate entity folder: {exc}") from exc
+
+
+def _check_destination_parent(
+    root: Path,
+    destination: str,
+    *,
+    governed_folders: frozenset[str] | None = None,
+) -> tuple[bool, frozenset[str] | None]:
+    """Verify destination's parent is safe, allowing an absent one-level governed wiki folder."""
+    dest_path = root / destination
+    try:
+        require_safe_parent(dest_path, root=root)
+        return False, governed_folders
+    except DurableFileError:
+        parts = destination.split("/")
+        if len(parts) != 3 or parts[0] != "wiki":
+            raise
+        if governed_folders is None:
+            governed_folders = _load_governed_folders(root)
+        if parts[1] not in governed_folders:
+            raise
+        parent = dest_path.parent
+        require_safe_parent(parent, root=root)
+        try:
+            parent.lstat()
+        except FileNotFoundError:
+            return True, governed_folders
+        except OSError as exc:
+            raise DurableFileError(
+                f"parent directory unreadable: {parent}: {exc}"
+            ) from exc
+        raise
 
 
 def _preview_content(value: bytes) -> dict[str, str]:
@@ -209,6 +252,7 @@ def _prepare_capture_descriptor(
         raise CaptureProposalError("editable_scope must be a non-empty sorted unique list")
     if CAPTURE_LEDGER_PATH in scope:
         raise CaptureProposalError(f"{CAPTURE_LEDGER_PATH} is a system output")
+    governed_folders: frozenset[str] | None = None
     for destination in scope:
         resolved_dest = resolve_repo_path(
             destination,
@@ -217,7 +261,9 @@ def _prepare_capture_descriptor(
             allowed_root_files=ALLOWED_ROOT_FILES,
             mode=MAY_CREATE_FILE,
         )
-        require_safe_parent(root / resolved_dest, root=root)
+        _parent_missing, governed_folders = _check_destination_parent(
+            root, resolved_dest, governed_folders=governed_folders
+        )
     primary = descriptor.get("primary_destination")
     if not isinstance(primary, str) or primary not in scope:
         raise CaptureProposalError("primary_destination must name one editable_scope path")
@@ -386,6 +432,7 @@ def create_capture_proposal(
     if not isinstance(targets, list) or not targets:
         raise CaptureProposalError("preparation targets must be a nonempty list")
     prepared_targets: list[dict[str, object]] = []
+    governed_folders: frozenset[str] | None = None
     for index, target in enumerate(targets):
         if not isinstance(target, dict) or set(target) != {"destination", "staged_path"}:
             raise CaptureProposalError(
@@ -399,10 +446,15 @@ def create_capture_proposal(
             mode=MAY_CREATE_FILE,
         )
         destination_path = root / destination
-        require_safe_parent(destination_path, root=root)
+        parent_missing, governed_folders = _check_destination_parent(
+            root, destination, governed_folders=governed_folders
+        )
         staged_relative = _tmp_existing_path(root, target["staged_path"])
         postimage, post_info = read_regular_bytes(root / staged_relative, root=root)
-        preimage, pre_info = read_regular_bytes(destination_path, allow_missing=True, root=root)
+        if parent_missing:
+            preimage, pre_info = None, None
+        else:
+            preimage, pre_info = read_regular_bytes(destination_path, allow_missing=True, root=root)
         assert postimage is not None and post_info is not None
         prepared_targets.append(
             {
@@ -461,12 +513,21 @@ def apply_capture_proposal(
         assert ledger_bytes is not None and ledger_info is not None
         _validation, prior = parse_and_find_application(ledger_bytes, digest, repo_root=root)
 
+        governed_folders: frozenset[str] | None = None
+        missing_parents: list[Path] = []
         target_states: dict[str, tuple[bytes | None, int | None]] = {}
         for target in targets:
             destination = str(target["destination"])
-            current, current_info = read_regular_bytes(
-                root / destination, allow_missing=True, root=root
+            parent_missing, governed_folders = _check_destination_parent(
+                root, destination, governed_folders=governed_folders
             )
+            if parent_missing:
+                missing_parents.append((root / destination).parent)
+                current, current_info = None, None
+            else:
+                current, current_info = read_regular_bytes(
+                    root / destination, allow_missing=True, root=root
+                )
             current_mode = stat.S_IMODE(current_info.st_mode) if current_info is not None else None
             target_states[destination] = (current, current_mode)
 
@@ -545,6 +606,7 @@ def apply_capture_proposal(
             expected_preimage_modes=expected_preimage_modes,
             output_modes=output_modes,
             guard_preimages=guard_preimages,
+            create_parents=missing_parents or None,
         )
         return {
             "result_code": "APPLIED",

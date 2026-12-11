@@ -21,7 +21,7 @@ A fresh clone is operational immediately with `status: configured` in [`wiki/dom
 
 `_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/wiki_entity_catalog.py` validates and exposes it, and `_tools/check_schema_doc_parity.py` keeps documentation enumerations aligned.
 
-Every governed entity folder ships with the template (an intentional exception to ICM's no-empty-folders default). Unused folders stay empty, so changing the domain does not change workflow capabilities or require structural migration.
+The template starts with a clean slate: four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and zero pre-created empty entity folders in `wiki/` (aligned with ICM's no-empty-folders rule). Entity folders are created on demand when their first page is added, and domain-specific entity types are proposed and registered in `_meta/entity-catalog.json` (plus schema parity docs) as the wiki grows.
 
 ## Raw artifacts stay immutable
 

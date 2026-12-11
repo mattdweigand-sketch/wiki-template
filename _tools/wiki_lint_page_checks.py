@@ -52,7 +52,7 @@ def check_filename(ctx: PageContext) -> LintFailures:
 
 def check_entity_folder(ctx: PageContext) -> LintFailures:
     """Every entity page sits in a known entity-type folder."""
-    if ctx.folder is not None and ctx.folder not in FOLDER_TYPE:
+    if ctx.folder is not None and ctx.folder not in ctx.folder_types:
         return [("entity-folder", ctx.rel, f"unknown folder '{ctx.folder}'")]
     return []
 
@@ -89,7 +89,7 @@ def check_required_keys(ctx: PageContext) -> LintFailures:
 
 def check_type_matches_folder(ctx: PageContext) -> LintFailures:
     """frontmatter type matches the folder it lives in."""
-    expected = FOLDER_TYPE.get(ctx.folder)
+    expected = ctx.folder_types.get(ctx.folder) if ctx.folder is not None else None
     if "type" in ctx.fm and expected and ctx.fm["type"] != expected:
         return [("type", ctx.rel, f"type '{ctx.fm['type']}' != folder type '{expected}'")]
     return []

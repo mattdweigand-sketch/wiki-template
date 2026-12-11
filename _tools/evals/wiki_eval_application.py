@@ -764,6 +764,156 @@ class ApplicationTests(EvalTestCase):
                     and not (outside / "_state/capture-runs.jsonl").exists()
                     and retained_ledger.read_bytes() == ledger_before)
 
+        # On-demand governed entity folder creation: prepare/preview must stay read-only,
+        # approved apply creates the missing governed folder atomically, rollback removes it,
+        # and ungoverned or symlinked entity folders remain blocked.
+        with tempfile.TemporaryDirectory(prefix="wiki-capture-ondemand-") as td:
+            root = Path(td).resolve()
+            for directory in ("_meta", "tmp", "wiki/_state"):
+                (root / directory).mkdir(parents=True, exist_ok=True)
+            (root / "_meta/capture-policy.json").write_bytes(
+                (REPO_ROOT / "_meta/capture-policy.json").read_bytes()
+            )
+            (root / "_meta/entity-catalog.json").write_bytes(
+                (REPO_ROOT / "_meta/entity-catalog.json").read_bytes()
+            )
+            (root / "wiki/_state/capture-runs.jsonl").write_bytes(FROZEN_PREFIX_BYTES)
+            postimage = ("word " * 301).encode() + b"\n"
+            (root / "tmp/first.md").write_bytes(postimage)
+            prep_input = {
+                "schema_version": 1,
+                "capture_boundary": "analysis-capture",
+                "purpose": "Create first analysis in absent governed folder",
+                "qualification": qualification("analysis-capture"),
+                "primary_destination": "wiki/analyses/first.md",
+                "targets": [{"destination": "wiki/analyses/first.md", "staged_path": "tmp/first.md"}],
+            }
+            (root / "tmp/prep-input.json").write_bytes(canonical_json_bytes(prep_input))
+            created = create_capture_proposal(root, "tmp/prep-input.json", "tmp/proposal.json")
+            prepared = prepare_capture_proposal(root, "tmp/proposal.json")
+            results.record(
+                "on-demand-prepare-and-preview-do-not-create-folder",
+                created["result_code"] == "PREPARED"
+                and not (root / "wiki/analyses").exists(),
+            )
+            applied = apply_capture_proposal(
+                root, "tmp/proposal.json", str(prepared["authorization_digest"])
+            )
+            results.record(
+                "on-demand-apply-creates-governed-folder-atomically",
+                applied["result_code"] == "APPLIED"
+                and (root / "wiki/analyses/first.md").read_bytes() == postimage,
+            )
+
+            # Rollback removes a newly created governed folder when a later write fails.
+            (root / "tmp/second.md").write_bytes(b"concept body\n")
+            rb_input = {
+                "schema_version": 1,
+                "capture_boundary": "artifact-promotion",
+                "purpose": "Rollback newly created governed folder on failure",
+                "qualification": qualification("artifact-promotion"),
+                "primary_destination": "wiki/concepts/second.md",
+                "targets": [{"destination": "wiki/concepts/second.md", "staged_path": "tmp/second.md"}],
+            }
+            (root / "tmp/rb-input.json").write_bytes(canonical_json_bytes(rb_input))
+            create_capture_proposal(root, "tmp/rb-input.json", "tmp/rb-proposal.json")
+            rb_prepared = prepare_capture_proposal(root, "tmp/rb-proposal.json")
+            real_replace = os.replace
+            replace_calls = [0]
+
+            def fail_second_replace(src, dst):
+                replace_calls[0] += 1
+                if replace_calls[0] == 2:
+                    raise OSError("simulated batch failure")
+                return real_replace(src, dst)
+
+            with patch.object(os, "replace", fail_second_replace):
+                try:
+                    apply_capture_proposal(
+                        root, "tmp/rb-proposal.json", str(rb_prepared["authorization_digest"])
+                    )
+                except OSError:
+                    rb_failed = True
+                else:
+                    rb_failed = False
+            results.record(
+                "on-demand-apply-rollback-removes-created-folder",
+                rb_failed
+                and not (root / "wiki/concepts").exists()
+                and not (root / "wiki/concepts/second.md").exists(),
+            )
+
+            # Ungoverned missing folder is rejected even when wiki/ is safe.
+            rogue_input = {
+                "schema_version": 1,
+                "capture_boundary": "artifact-promotion",
+                "purpose": "Reject ungoverned missing folder",
+                "qualification": qualification("artifact-promotion"),
+                "primary_destination": "wiki/rogue/bad.md",
+                "targets": [{"destination": "wiki/rogue/bad.md", "staged_path": "tmp/second.md"}],
+            }
+            (root / "tmp/rogue-input.json").write_bytes(canonical_json_bytes(rogue_input))
+            try:
+                create_capture_proposal(root, "tmp/rogue-input.json", "tmp/rogue-proposal.json")
+            except (OSError, CaptureProposalError):
+                rogue_rejected = True
+            else:
+                rogue_rejected = False
+            results.record(
+                "on-demand-rejects-ungoverned-missing-folder",
+                rogue_rejected and not (root / "wiki/rogue").exists(),
+            )
+
+            # Dangling symlink at a governed folder path is rejected.
+            (root / "wiki/decisions").symlink_to(root / "missing-outside")
+            link_input = {
+                "schema_version": 1,
+                "capture_boundary": "artifact-promotion",
+                "purpose": "Reject dangling symlink governed folder",
+                "qualification": qualification("artifact-promotion"),
+                "primary_destination": "wiki/decisions/bad.md",
+                "targets": [{"destination": "wiki/decisions/bad.md", "staged_path": "tmp/second.md"}],
+            }
+            (root / "tmp/link-input.json").write_bytes(canonical_json_bytes(link_input))
+            try:
+                create_capture_proposal(root, "tmp/link-input.json", "tmp/link-proposal.json")
+            except (OSError, CaptureProposalError, RepoPathError):
+                link_rejected = True
+            else:
+                link_rejected = False
+            results.record("on-demand-rejects-dangling-symlink-folder", link_rejected)
+
+            # Symlinked _meta/entity-catalog.json cannot authorize an arbitrary folder.
+            evil_catalog = root / "tmp/evil-catalog.json"
+            evil_catalog.write_text(
+                '{"schema_version": 1, "description": "evil", "types": ['
+                '{"folder": "rogue", "type": "rogue", "purpose": "Evil.", '
+                '"review_date": "optional", "authority_freshness": "contextual", '
+                '"verification": "when-authority-requires"}]}',
+                encoding="utf-8",
+            )
+            (root / "_meta/entity-catalog.json").unlink()
+            (root / "_meta/entity-catalog.json").symlink_to(evil_catalog)
+            symlink_cat_input = {
+                "schema_version": 1,
+                "capture_boundary": "artifact-promotion",
+                "purpose": "Reject symlinked entity-catalog authorizing rogue folder",
+                "qualification": qualification("artifact-promotion"),
+                "primary_destination": "wiki/rogue/evil.md",
+                "targets": [{"destination": "wiki/rogue/evil.md", "staged_path": "tmp/second.md"}],
+            }
+            (root / "tmp/symcat-input.json").write_bytes(canonical_json_bytes(symlink_cat_input))
+            try:
+                create_capture_proposal(root, "tmp/symcat-input.json", "tmp/symcat-proposal.json")
+            except (OSError, CaptureProposalError, RepoPathError):
+                symcat_rejected = True
+            else:
+                symcat_rejected = False
+            results.record(
+                "on-demand-rejects-symlinked-entity-catalog",
+                symcat_rejected and not (root / "wiki/rogue").exists(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -168,16 +168,16 @@ run_case(
     absent=("sourcing-queue-count-marker", "folder concepts declares"),
 )
 
-# ---- Tier 2: review_by enrollment for decisions/goals ----
+# ---- Tier 2: review_by enrollment for decisions ----
 # A dense body (>=80 authored words) plus an inbound link from alpha keep the
-# seeded goal out of the thin and orphan listings, so its only appearance in
-# lint output is the enrollment signal. That isolation is what lets the negative
-# case assert the page vanishes entirely once review_by is set.
-GOAL_BODY = (
-    "This fixture goal exists to exercise the review_by enrollment signal. It "
+# seeded decision out of the thin and orphan listings, so its only appearance in
+# lint output would be the enrollment signal. That isolation is what lets the
+# negative case assert the page vanishes entirely once review_by is set.
+DECISION_BODY = (
+    "This fixture decision exists to exercise the review_by enrollment signal. It "
     "carries a deliberately dense body so it clears the thin-page threshold and "
     "its only appearance in lint output comes from the enrollment check rather "
-    "than the orphan or thin listings. The goal describes a dated target whose "
+    "than the orphan or thin listings. The decision describes a dated choice whose "
     "realized outcome should eventually be graded against what actually happened "
     "instead of standing on self-assessed confidence forever, which is exactly "
     "the population the outcome-review loop is meant to enroll and surface for "
@@ -185,32 +185,28 @@ GOAL_BODY = (
 )
 
 
-def seed_goal_without_review_by(root):
-    (root / "wiki" / "goals").mkdir(exist_ok=True)
-    (root / "wiki" / "goals" / "target.md").write_text(
-        '---\ntitle: "Target"\ntype: goal\ncreated: 2026-06-01\nupdated: 2026-06-01\n'
+def seed_decision_without_review_by(root):
+    (root / "wiki" / "decisions").mkdir(exist_ok=True)
+    (root / "wiki" / "decisions" / "target.md").write_text(
+        '---\ntitle: "Target"\ntype: decision\ncreated: 2026-06-01\nupdated: 2026-06-01\n'
         'sources: ["experience: lint eval fixture"]\ntags: [fixture]\nconfidence: medium\n'
         'agent_use_cases:\n  - lint eval fixture\n---\n\n'
-        f'{GOAL_BODY}\n\n'
+        f'{DECISION_BODY}\n\n'
         '## Open questions / gaps\n\n- Fixture page; no real questions.\n')
-    append(root, "wiki/index.md", "| [target.md](goals/target.md) | fixture goal |\n")
+    append(root, "wiki/index.md", "| [target.md](decisions/target.md) | fixture decision |\n")
     append(root, "wiki/concepts/alpha.md", "- Related: [[target]]\n")
 
 
 run_case(
-    "ordinary-goal-review-enrollment-is-optional",
-    seed_goal_without_review_by,
+    "ordinary-decision-review-enrollment-is-optional",
+    seed_decision_without_review_by,
     args=(), expect_code=0,
-    absent=("with no review_by", "goals/target.md"),
+    absent=("with no review_by", "decisions/target.md"),
 )
 
 
 def seed_resolved_prediction(root: Path) -> None:
-    seed_goal_without_review_by(root)
-    edit(root, "wiki/goals/target.md", "type: goal", "type: decision")
-    (root / "wiki/decisions").mkdir(exist_ok=True)
-    (root / "wiki/goals/target.md").rename(root / "wiki/decisions/target.md")
-    edit(root, "wiki/index.md", "goals/target.md", "decisions/target.md")
+    seed_decision_without_review_by(root)
     edit(root, "wiki/decisions/target.md", "confidence: medium",
          "confidence: medium\nauthority_kind: none\n"
          "authority_freshness: predictive\nreview_by: 2020-01-01")
@@ -229,12 +225,12 @@ run_case(
     # Optional enrollment with a future date remains quiet.
     "review-by-present-not-flagged",
     lambda r: (
-        seed_goal_without_review_by(r),
-        edit(r, "wiki/goals/target.md", "confidence: medium",
+        seed_decision_without_review_by(r),
+        edit(r, "wiki/decisions/target.md", "confidence: medium",
              "confidence: medium\nauthority_kind: none\nreview_by: 2026-12-31"),
     ),
     args=(), expect_code=0,
-    absent=("goals/target.md",),
+    absent=("decisions/target.md",),
 )
 
 run_case(
@@ -339,10 +335,16 @@ def check_raw_tracked_case_variant_fires(tc: unittest.TestCase) -> None:
 
 # ---- Phase 5: fail-closed structure and governed Tier-1 data ----
 run_case(
-    "configured-layout-drift-fails-tier1",
-    lambda r: (r / "wiki/teams").rmdir(),
+    "absent-governed-folder-passes-tier1",
+    lambda r: (r / "wiki/decisions").rmdir(),
+    expect_code=0,
+    absent=("entity-configuration", "Traceback"),
+)
+run_case(
+    "unsupported-entity-folder-fails-tier1",
+    lambda r: (r / "wiki/rogue").mkdir(),
     expect_code=1,
-    expect=("entity-configuration", "governed entity folders missing: teams"),
+    expect=("entity-configuration", "unsupported entity folders: rogue"),
     absent=("Traceback",),
 )
 run_case(

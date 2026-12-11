@@ -30,7 +30,10 @@ from wiki_lint_contract import (
     WIKI_ROOT,
 )
 from wiki_lint_frontmatter import nonblocking_frontmatter_block, source_items, source_repo_references, tokens
-from wiki_lint_repository_checks import parse_sourcing_queue_count_markers
+from wiki_lint_repository_checks import (
+    parse_sourcing_queue_count_markers,
+    resolve_active_entity_catalog,
+)
 
 
 def _latest_status_date_parsed(parsed: ParsedPage) -> date | None:
@@ -453,7 +456,11 @@ def signal_log_rotation_due(ctx: Tier2Context) -> Tier2SignalResult:
 
 def signal_sourcing_queue_count_drift(ctx: Tier2Context) -> Tier2SignalResult:
     """Entity-count markers in sourcing-queue.md that disagree with the corpus."""
-    markers, fails = parse_sourcing_queue_count_markers(meta_texts=ctx.meta_texts)
+    active_catalog, _ = resolve_active_entity_catalog()
+    markers, fails = parse_sourcing_queue_count_markers(
+        meta_texts=ctx.meta_texts,
+        folder_types=active_catalog.folder_types,
+    )
     if fails or not markers:
         return [], 0
     counts: dict[str, int] = {}

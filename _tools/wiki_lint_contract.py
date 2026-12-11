@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from datetime import date
 from pathlib import Path
 
@@ -115,7 +115,7 @@ class PageContext:
 
     __slots__ = ("path", "rel", "stem", "folder", "text", "parsed", "fm",
                  "fm_block", "frontmatter_error", "valid_slugs", "source_slugs",
-                 "restored_tree")
+                 "restored_tree", "folder_types")
 
     path: Path
     rel: str
@@ -129,6 +129,7 @@ class PageContext:
     valid_slugs: Collection[str]
     source_slugs: Collection[str]
     restored_tree: bool
+    folder_types: Mapping[str, str]
 
     def __init__(
         self,
@@ -139,6 +140,7 @@ class PageContext:
         *,
         parsed: ParsedPage | None = None,
         restored_tree: bool = False,
+        folder_types: Mapping[str, str] | None = None,
     ) -> None:
         self.path = path
         self.rel = str(path.relative_to(WIKI_ROOT))
@@ -152,6 +154,7 @@ class PageContext:
         self.valid_slugs = valid_slugs
         self.source_slugs = source_slugs
         self.restored_tree = restored_tree
+        self.folder_types = FOLDER_TYPE if folder_types is None else folder_types
 
 
 Tier1Check = Callable[[PageContext], LintFailures]

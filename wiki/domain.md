@@ -16,7 +16,7 @@ example_queries:
 
 Single source of truth for who this wiki is about and what it should help answer.
 
-The clone ships with `status: configured` so deterministic layout checks run immediately. Say `setup` or invoke `wiki-setup` to replace the placeholder values below, or edit them directly and continue through [`AGENTS.md`](../AGENTS.md). All governed entity folders remain available; unused folders may stay empty. [`_meta/raw-buckets.json`](../_meta/raw-buckets.json) governs raw source buckets.
+The clone ships with `status: configured` so deterministic layout checks run immediately. Say `setup` or invoke `wiki-setup` to replace the placeholder values below, or edit them directly and continue through [`AGENTS.md`](../AGENTS.md). Entity folders are created on demand from [`_meta/entity-catalog.json`](../_meta/entity-catalog.json) as pages are added; register domain-specific entity types there as the wiki grows. [`_meta/raw-buckets.json`](../_meta/raw-buckets.json) governs raw source buckets.
 
 | Field | Meaning |
 |---|---|

@@ -1036,6 +1036,81 @@ class ExportTests(EvalTestCase):
                 repr(broken_cat_errors),
             )
 
+            # Verify backup & restore of a derived wiki with a custom domain entity folder
+            # (not in the host 4-type template catalog) passes lint --restored-tree.
+            custom_wiki = root / "custom-domain-wiki"
+            shutil.copytree(destination, custom_wiki)
+            custom_cat = json.loads((custom_wiki / "_meta/entity-catalog.json").read_text(encoding="utf-8"))
+            custom_cat["types"].append(
+                {
+                    "folder": "projects",
+                    "type": "project",
+                    "purpose": "Bounded work with a concrete output.",
+                    "review_date": "optional",
+                    "authority_freshness": "contextual",
+                    "verification": "when-authority-requires",
+                }
+            )
+            write(
+                custom_wiki / "_meta/entity-catalog.json",
+                json.dumps(custom_cat, indent=2) + "\n",
+            )
+            write(
+                custom_wiki / "AGENTS.md",
+                (custom_wiki / "AGENTS.md").read_text(encoding="utf-8").replace(
+                    "analyses, concepts, decisions, sources",
+                    "analyses, concepts, decisions, projects, sources",
+                    1,
+                ),
+            )
+            write(
+                custom_wiki / "_meta/schema.md",
+                (custom_wiki / "_meta/schema.md").read_text(encoding="utf-8")
+                .replace(
+                    "| **Source** | `wiki/sources/`",
+                    "| **Project** | `wiki/projects/` | Bounded work with a concrete output. | optional | contextual | when-authority-requires |\n"
+                    "| **Source** | `wiki/sources/`",
+                    1,
+                )
+                .replace(
+                    "type: analysis | concept | decision | source",
+                    "type: analysis | concept | decision | project | source",
+                    1,
+                ),
+            )
+            write(
+                custom_wiki / "wiki/projects/launch.md",
+                "---\n"
+                "title: Launch\n"
+                "type: project\n"
+                "created: 2026-12-11\n"
+                "updated: 2026-12-11\n"
+                'sources: ["experience: restore eval"]\n'
+                "tags: [project]\n"
+                "confidence: medium\n"
+                "agent_use_cases:\n"
+                "  - Track custom domain project\n"
+                "---\n\n"
+                "Custom domain project page.\n\n"
+                "## Open questions / gaps\n\n"
+                "- None.\n",
+            )
+            write(
+                custom_wiki / "wiki/index.md",
+                (custom_wiki / "wiki/index.md").read_text(encoding="utf-8")
+                + "\n## projects/\n\n| File | Summary |\n|---|---|\n"
+                "| [launch.md](projects/launch.md) | Custom domain project |\n",
+            )
+            custom_zip = root / "custom-domain-backup.zip"
+            export_wiki.build_zip(custom_wiki, custom_zip, export_wiki.export_files(custom_wiki))
+            custom_restored = root / "custom-domain-restored"
+            restore_wiki.restore_backup_archive(custom_zip, custom_restored)
+            results.record(
+                "restore-supports-custom-domain-entity-catalog",
+                (custom_restored / "wiki/projects/launch.md").is_file()
+                and (custom_restored / "_meta/entity-catalog.json").is_file(),
+            )
+
 
 if __name__ == "__main__":
     args, remaining = parser().parse_known_args()
