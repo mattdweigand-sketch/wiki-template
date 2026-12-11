@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Seeded evals for lint repository structure and Git boundaries."""
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 from eval_lint_fixture import *
+from _wiki_parse import META_PAGES
 
 # ---- Tier 1: index-row uniqueness ----
 run_case(
@@ -151,22 +147,6 @@ run_case(
     ),
 )
 
-# ---- Tier 1: home-record registry integrity ----
-run_case(
-    "home-records-missing-file-fails-tier1",
-    lambda r: (r / "wiki" / "_state" / "home-records.json").unlink(),
-    expect_code=1, expect=("home-records", "missing home-record registry"),
-)
-run_case(
-    "home-records-bad-shape-fails-tier1",
-    lambda r: register_home_records(r, consumer_slugs="not-a-list"),
-    expect_code=1, expect=("home-records", "'consumer_slugs' must be a list of strings"),
-)
-run_case(
-    "home-records-missing-page-fails-tier1",
-    lambda r: register_home_records(r, consumer_slugs=["ghost-page"]),
-    expect_code=1, expect=("home-records", "entry references missing page 'ghost-page'"),
-)
 run_case(
     "sourcing-queue-count-plural-near-miss-fails-tier1",
     lambda r: write_sourcing_queue(
@@ -186,48 +166,6 @@ run_case(
     None,
     args=(), expect=("sourcing queue entity count drift: 0",),
     absent=("sourcing-queue-count-marker", "folder concepts declares"),
-)
-
-# ---- Tier 2: owner-registry Status-note coverage (content:staleness#1/#4) ----
-run_case(
-    # A registered current-state owner with no parseable **Status (date)** note
-    # is surfaced (non-blocking). The fixture owner concepts/beta.md ships
-    # without one. Removing the owner_status_missing check stops this firing.
-    "owner-without-status-note-surfaces",
-    None,
-    args=(), expect_code=0,
-    # The bare, exactly-indented listing line is unique to this check (the thin
-    # and orphan listings carry a "(Nw)" suffix or different framing), so it
-    # disappears if owner_status_missing stops firing.
-    expect=("retire from the registry): 1", "\n      concepts/beta.md\n"),
-)
-run_case(
-    # Negative: once the owner page carries a dated Status note it is no longer
-    # flagged, and the suite still exits 0.
-    "owner-with-status-note-not-flagged",
-    lambda r: append(r, "wiki/concepts/beta.md",
-                     "\n**Status (2026-06-20):** Beta is current.\n"),
-    args=(), expect_code=0,
-    absent=("      concepts/beta.md\n",),
-)
-run_case(
-    # O1 guard: an empty owner registry is structurally valid (Tier-1 passes),
-    # but it silently disables the whole current-state drift family. The fixture
-    # has entity pages, so emptying the registry must surface the warning. The
-    # "drift detection is inert" phrasing is unique to the item line (the label
-    # says "disabled"), so it only appears when the check actually fires.
-    "empty-owner-registry-surfaces",
-    lambda r: write_current_state_owners(r, []),
-    args=(), expect_code=0,
-    expect=("drift detection is inert",),
-)
-run_case(
-    # Negative: a populated registry (fixture default) does not surface the
-    # empty-registry warning, and the suite still exits 0.
-    "populated-owner-registry-not-flagged",
-    None,
-    args=(), expect_code=0,
-    absent=("drift detection is inert",),
 )
 
 # ---- Tier 2: review_by enrollment for decisions/goals ----
@@ -311,51 +249,6 @@ run_case(
     expect_code=1, expect=("capture-policy", "positive integer"),
 )
 
-# ---- Tier 2: owner self-drift (Status note newer than the owner's updated:) ----
-run_case(
-    # The fixture owner concepts/beta.md (updated 2026-06-01) gets a Status note
-    # dated later, so its declared freshness lags its own latest status. Removing
-    # signal_owner_self_drift stops the label and detail line, failing this case.
-    "owner-self-drift-fires",
-    lambda r: append(r, "wiki/concepts/beta.md",
-                     "\n**Status (2026-06-25):** Beta status is newer than its updated date.\n"),
-    args=(), expect_code=0,
-    expect=("newer than their own updated:",
-            "concepts/beta.md (status 2026-06-25 newer than updated 2026-06-01)"),
-)
-run_case(
-    # Negative/precision: when updated: is at or after the Status note date the
-    # owner is not flagged, so the check is directional, not just "has a note".
-    "owner-self-drift-not-flagged-when-updated-fresh",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md",
-               "\n**Status (2026-06-25):** Beta status note.\n"),
-        edit(r, "wiki/concepts/beta.md", "updated: 2026-06-01", "updated: 2026-06-30"),
-    ),
-    args=(), expect_code=0,
-    # expect the self-drift label (proves the check actually ran, so this case
-    # also fails if the check is silently removed), absent the detail (proves
-    # beta was not flagged). "newer than updated" is unique to the detail line:
-    # status_drift says "freshness" and the label says "their own updated:".
-    expect=("newer than their own updated:",),
-    absent=("newer than updated",),
-)
-run_case(
-    # A **Status (date)** that appears only inside a fenced code block (a format
-    # example, not a real note) must not count: latest_status_date strips code
-    # spans, so the owner is still 'missing a status note' and is NOT
-    # self-drift-flagged. Reverting the strip_code_spans call makes the fenced
-    # date count, which drops the owner_status_missing hit (bare beta line) and
-    # adds a spurious self-drift hit ("newer than updated") -- so this fails both
-    # ways if the strip is removed.
-    "code-fenced-status-note-ignored",
-    lambda r: append(r, "wiki/concepts/beta.md",
-                     "\n```\n**Status (2026-06-25):** documentation example, not real.\n```\n"),
-    args=(), expect_code=0,
-    expect=("\n      concepts/beta.md\n",),
-    absent=("newer than updated",),
-)
-
 # ---- Tier 1: meta-page dangling links (promoted from Tier-2; gates commit) ----
 run_case(
     "meta-dangling-link-fires",
@@ -388,7 +281,7 @@ run_case(
     absent=("double-meta-decoy", "tilde-meta-decoy", "four-meta-decoy"),
 )
 
-def check_raw_tracked_fires():
+def check_raw_tracked_fires(tc: unittest.TestCase) -> None:
     """Seed a tracked raw file in the shared Git-backed fixture.
 
     Missing Git prerequisites fail the eval rather than skipping the guard.
@@ -410,15 +303,12 @@ def check_raw_tracked_fires():
             return
         proc = subprocess.run([sys.executable, str(LINT), "--tier1"],
                               cwd=root, text=True, capture_output=True)
-        ok = (proc.returncode == 1 and "raw-tracked" in proc.stdout
-              and "leak.pdf" in proc.stdout)
-        results.append(("raw-tracked-fires", ok))
-        print(("PASS " if ok else "FAIL ") + "raw-tracked-fires")
-        if not ok:
-            print(f"  exit {proc.returncode}; stdout: {proc.stdout[:300]}")
+        tc.assertEqual(proc.returncode, 1, proc.stdout[:300])
+        tc.assertIn("raw-tracked", proc.stdout)
+        tc.assertIn("leak.pdf", proc.stdout)
 
 
-def check_raw_tracked_case_variant_fires():
+def check_raw_tracked_case_variant_fires(tc: unittest.TestCase) -> None:
     """The raw no-commit guard must catch case variants such as Raw/ too:
     default git pathspecs are case-sensitive even when core.ignorecase=true."""
     with tempfile.TemporaryDirectory(prefix="wiki-rawtracked-case-") as td:
@@ -442,12 +332,9 @@ def check_raw_tracked_case_variant_fires():
             return
         proc = subprocess.run([sys.executable, str(LINT), "--tier1"],
                               cwd=root, text=True, capture_output=True)
-        ok = (proc.returncode == 1 and "raw-tracked" in proc.stdout
-              and "Raw/leak.pdf" in proc.stdout)
-        results.append(("raw-tracked-case-variant-fires", ok))
-        print(("PASS " if ok else "FAIL ") + "raw-tracked-case-variant-fires")
-        if not ok:
-            print(f"  exit {proc.returncode}; stdout: {proc.stdout[:300]}")
+        tc.assertEqual(proc.returncode, 1, proc.stdout[:300])
+        tc.assertIn("raw-tracked", proc.stdout)
+        tc.assertIn("Raw/leak.pdf", proc.stdout)
 
 
 # ---- Phase 5: fail-closed structure and governed Tier-1 data ----
@@ -589,54 +476,6 @@ for meta_name in sorted(META_PAGES):
         absent=("Traceback",),
     )
 
-for case_name, updates, marker in (
-    ("home-description-blank-fails", {"description": "  "}, "'description' must be a nonempty string"),
-    ("home-records-slug-blank-fails", {"records_slug": "''"}, "'records_slug' must be a nonempty string"),
-    ("home-record-tag-blank-fails", {"record_tag": ""}, "'record_tag' must be a nonempty string"),
-    ("home-record-prefix-blank-fails", {"record_raw_prefix": ""}, "'record_raw_prefix' must be a nonempty string"),
-    ("home-service-prefixes-empty-fails", {"service_raw_prefixes": []}, "'service_raw_prefixes' must be a nonempty list"),
-    ("home-service-tags-empty-fails", {"service_marker_tags": []}, "'service_marker_tags' must be a nonempty list"),
-    ("home-consumers-empty-fails", {"consumer_slugs": []}, "'consumer_slugs' must be a nonempty list"),
-    ("home-consumers-blank-fails", {"consumer_slugs": ["beta", "  "]}, "'consumer_slugs' entries must be nonempty strings"),
-    ("home-consumers-duplicate-fails", {"consumer_slugs": ["beta", "beta"]}, "'consumer_slugs' entries must be unique"),
-    ("home-records-slug-nonkebab-fails", {"records_slug": "Bad Slug"}, "'records_slug' must be kebab-case"),
-    ("home-consumer-slug-nonkebab-fails", {"consumer_slugs": ["Bad Slug"]}, "consumer slug 'Bad Slug' must be kebab-case"),
-    ("home-record-tag-nonkebab-fails", {"record_tag": "Bad Tag"}, "'record_tag' must be kebab-case"),
-    ("home-service-tag-nonkebab-fails", {"service_marker_tags": ["Bad Tag"]}, "service marker tag 'Bad Tag' must be kebab-case"),
-):
-    run_case(
-        case_name,
-        lambda r, values=updates: write_home_registry(r, **values),
-        expect_code=1,
-        expect=("home-records", marker),
-        absent=("Traceback",),
-    )
-
-for case_name, value in (
-    ("home-prefix-no-trailing-slash-fails", "raw/notes"),
-    ("home-prefix-double-trailing-slash-fails", "raw/notes//"),
-    ("home-prefix-absolute-fails", "/raw/notes/"),
-    ("home-prefix-backslash-fails", "raw\\notes\\"),
-    ("home-prefix-dot-component-fails", "raw/./notes/"),
-    ("home-prefix-dotdot-component-fails", "raw/../notes/"),
-    ("home-prefix-uri-fails", "file:raw/notes/"),
-):
-    run_case(
-        case_name,
-        lambda r, prefix=value: write_home_registry(r, record_raw_prefix=prefix),
-        expect_code=1,
-        expect=("home-records", "'record_raw_prefix' must be a canonical repo-relative raw directory prefix"),
-        absent=("Traceback",),
-    )
-
-run_case(
-    "home-service-prefix-invalid-fails",
-    lambda r: write_home_registry(r, service_raw_prefixes=["raw/notes"]),
-    expect_code=1,
-    expect=("home-records", "'service_raw_prefixes' must be a canonical repo-relative raw directory prefix"),
-    absent=("Traceback",),
-)
-
 run_case(
     "sourcing-marker-duplicate-attribute-fails",
     lambda r: write_sourcing_queue(
@@ -702,7 +541,7 @@ run_case(
 )
 
 
-def check_git_failure_inside_worktree_fails():
+def check_git_failure_inside_worktree_fails(tc: unittest.TestCase) -> None:
     """A failed Git invariant query cannot look clean once worktree status is known."""
     real_git = shutil.which("git")
     if real_git is None:
@@ -734,27 +573,24 @@ def check_git_failure_inside_worktree_fails():
             env=env,
         )
         output = proc.stdout + proc.stderr
-        ok = (
-            proc.returncode == 1
-            and "raw-tracked" in output
-            and "git ls-files failed inside worktree" in output
-            and "Traceback" not in output
-        )
-        results.append(("git-failure-inside-worktree-fails", ok))
-        print(("PASS " if ok else "FAIL ") + "git-failure-inside-worktree-fails")
-        if not ok:
-            print(f"  exit {proc.returncode}; output: {output[:500]}")
+        tc.assertEqual(proc.returncode, 1, output[:500])
+        tc.assertIn("raw-tracked", output)
+        tc.assertIn("git ls-files failed inside worktree", output)
+        tc.assertNotIn("Traceback", output)
 
 
-check_raw_tracked_fires()
-check_raw_tracked_case_variant_fires()
-check_git_failure_inside_worktree_fails()
+def check_git_unavailable_never_counts_as_pass(tc: unittest.TestCase) -> None:
+    prerequisite_probe: list[tuple[str, bool]] = []
+    fail_prerequisite("probe", "unavailable", sink=prerequisite_probe, emit=False)
+    tc.assertEqual(prerequisite_probe, [("probe", False)])
 
-prerequisite_probe = []
-fail_prerequisite("probe", "unavailable", sink=prerequisite_probe, emit=False)
-results.append(("git-unavailable-never-counts-as-pass",
-                prerequisite_probe == [("probe", False)]))
-print(("PASS " if results[-1][1] else "FAIL ")
-      + "git-unavailable-never-counts-as-pass")
 
-raise SystemExit(finish_lint_eval())
+register_lint_test("raw-tracked-fires", check_raw_tracked_fires)
+register_lint_test("raw-tracked-case-variant-fires", check_raw_tracked_case_variant_fires)
+register_lint_test("git-failure-inside-worktree-fails", check_git_failure_inside_worktree_fails)
+register_lint_test("git-unavailable-never-counts-as-pass", check_git_unavailable_never_counts_as_pass)
+
+LintRepositoryTests = build_lint_testcase("LintRepositoryTests")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

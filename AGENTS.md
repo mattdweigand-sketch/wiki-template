@@ -18,7 +18,7 @@ You are the wiki maintainer. Own `wiki/`. [`wiki/domain.md`](wiki/domain.md) con
 | Capture a decision or experience (`wiki-capture`) | [`workflows/maintenance/capture.md`](workflows/maintenance/capture.md) |
 | Promote or route an artifact (`wiki-promote`) | [`workflows/maintenance/artifact-promotion.md`](workflows/maintenance/artifact-promotion.md) |
 | Lint the wiki (`wiki-lint`) | [`workflows/maintenance/lint.md`](workflows/maintenance/lint.md) |
-| Synthesize, eval, export, rotate log, review, or audit docs | [`workflows/maintenance/CONTEXT.md`](workflows/maintenance/CONTEXT.md) |
+| Synthesize, eval, export, rotate log, review, refresh sourcing queue, or audit docs | [`workflows/maintenance/CONTEXT.md`](workflows/maintenance/CONTEXT.md) |
 
 <!-- wrapper-names:start -->
 The default wrapped workflows: `wiki-setup`, `wiki-ask`, `wiki-research`, `wiki-ingest`, `wiki-capture`, `wiki-lint`, `wiki-eval`, `wiki-promote`, `wiki-synthesize`, and `wiki-export`.
@@ -39,7 +39,7 @@ Exact approval is required before three durable actions (all others skip this ga
 2. Applying an artifact promotion (`artifact-promotion`)
 3. Promoting reviewed synthesis output (`synthesis-promotion`)
 
-Thresholds and triggers live in `_meta/capture-policy.json`. Stage every authored postimage (including `wiki/index.md` and `wiki/log.md` edits) under `tmp/`, prepare the proposal with `_tools/wiki-run python3 _tools/capture_gate.py --prepare tmp/<input>.json --output tmp/<proposal>.json`, preview with `--proposal tmp/<proposal>.json --json`, show the complete preview, and stop. User approval binds only the displayed Authorization ID, content, modes, scope, qualification, and preimages. Apply only with `--proposal tmp/<proposal>.json --approve-digest <digest>`; never copy staged files by hand. Afterward run `capture_ledger.py`, `rebuild_referenced_by.py`, and `lint.py --tier1`.
+Thresholds and triggers live in `_meta/capture-policy.json`; the preparation JSON shape, `capture_gate.py` commands, and post-apply checks live in [`_meta/references.md#approval-gate-contract`](_meta/references.md#approval-gate-contract). Never copy staged files by hand.
 
 ## Corpus rules
 

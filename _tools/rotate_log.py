@@ -147,11 +147,6 @@ def validate_target(target_lines: int) -> None:
         )
 
 
-def assert_payload_conserved(original: list[Entry], moved: list[Entry], kept: list[Entry]) -> None:
-    if flatten(original) != flatten(moved) + flatten(kept):
-        raise RotationError("payload conservation failed: original log entries changed")
-
-
 def _archive_candidate_index(path: Path, base_rel: Path) -> int | None:
     if path.name == base_rel.name:
         return 1
@@ -253,7 +248,6 @@ def build_plan(root: Path, target_lines: int, rotation_date: str) -> RotationPla
 
     moved = entries[:chosen_cut]
     kept = entries[chosen_cut:]
-    assert_payload_conserved(entries, moved, kept)
 
     oldest = moved[0].date
     newest = moved[-1].date

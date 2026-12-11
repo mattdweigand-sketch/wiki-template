@@ -210,12 +210,7 @@ def _parse_yaml_scalar(key: str, raw_value: str) -> str:
     return value
 
 
-def split_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
-    """Return (frontmatter_dict_of_toplevel_keys, body_text)."""
-    parts = _leading_frontmatter(text)
-    if parts is None:
-        return None, text
-    fm_block, body = parts.block, parts.body
+def _parse_frontmatter_block(fm_block: str) -> dict[str, str]:
     fm: dict[str, str] = {}
     for raw_line in markdown_lines(fm_block):
         line = _line_value(raw_line)
@@ -230,7 +225,15 @@ def split_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
             fm[key] = _parse_yaml_scalar(key, km.group(2))
         elif not re.match(r"^[ \t]+(?:-|\S)", line):
             raise FrontmatterError(f"malformed frontmatter line: {line}")
-    return fm, body
+    return fm
+
+
+def split_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
+    """Return (frontmatter_dict_of_toplevel_keys, body_text)."""
+    parts = _leading_frontmatter(text)
+    if parts is None:
+        return None, text
+    return _parse_frontmatter_block(parts.block), parts.body
 
 
 def frontmatter_block(text: str) -> str:
@@ -408,11 +411,6 @@ def section_body(text: str, name: str) -> str | None:
 def strip_sections(text: str, *names: str) -> str:
     """Remove named sections while preserving every byte outside their spans."""
     return _splice_out_spans(text, _section_spans(text, set(names), parse_frontmatter=True))
-
-
-def strip_body_sections(text: str, *names: str) -> str:
-    """Remove sections from already-split body text (no frontmatter reparse)."""
-    return _splice_out_spans(text, _section_spans(text, set(names), parse_frontmatter=False))
 
 
 def authored_link_view(text: str) -> str:
@@ -610,7 +608,7 @@ class ParsedPage:
                 self.fm_block = parts.block
                 self.body = parts.body
                 self._body_offset = parts.end
-                self.fm, _ = split_frontmatter(self.text)
+                self.fm = _parse_frontmatter_block(parts.block)
         except FrontmatterError as exc:
             self.fm = None
             self.fm_error = str(exc)
@@ -713,7 +711,6 @@ __all__ = [
     "split_frontmatter",
     "split_quoted_csv",
     "status_review_view",
-    "strip_body_sections",
     "strip_code_spans",
     "strip_sections",
 ]

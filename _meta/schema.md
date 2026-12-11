@@ -144,7 +144,7 @@ Four provenance rules:
 
 In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority, and [references.md](references.md) documents each label's meaning. Use plain `- [[page]]` only when a label would add noise; `_tools/rebuild_referenced_by.py` reads embedded `[[page]]` links either way.
 
-**Live current-state:** Do not restate volatile specifics for a changing thread (target, price, status, dates, rates, stage, model state) across pages. Put those values on the owner page, register the owner in `wiki/_state/current-state-owners.json`, and let other pages link the owner with stable pointer language. See [design-notes.md](design-notes.md) for the single-source current-state convention.
+**Live current-state:** Do not restate volatile specifics for a changing thread (target, price, status, dates, rates, stage, model state) across pages. Put those values on the owner page, and let other pages link the owner with stable pointer language. See [design-notes.md](design-notes.md) for the single-source current-state convention.
 
 ---
 

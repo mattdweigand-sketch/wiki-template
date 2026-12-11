@@ -230,17 +230,21 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("commits", nargs="+")
     sub.add_parser("pre-push")
     args = p.parse_args(argv)
-    repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
-    suites = full_suites()
-    if args.command == "status":
-        full = git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
-        entry = load(default_proof_path(repo)).get(full)
-        print(json.dumps(entry, indent=1, sort_keys=True) if entry else f"no proof for {full}")
-        found = problems(repo, full, required_suites=suites)
-    elif args.command == "check":
-        found = [item for commit in args.commits for item in problems(repo, commit, required_suites=suites)]
-    else:
-        found = pre_push_problems(repo, sys.stdin.read().splitlines(), required_suites=suites)
+    try:
+        repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
+        suites = full_suites()
+        if args.command == "status":
+            full = git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
+            entry = load(default_proof_path(repo)).get(full)
+            print(json.dumps(entry, indent=1, sort_keys=True) if entry else f"no proof for {full}")
+            found = problems(repo, full, required_suites=suites)
+        elif args.command == "check":
+            found = [item for commit in args.commits for item in problems(repo, commit, required_suites=suites)]
+        else:
+            found = pre_push_problems(repo, sys.stdin.read().splitlines(), required_suites=suites)
+    except ProofError as exc:
+        print(f"test proof: {exc}", file=sys.stderr)
+        return 1
     for item in found:
         print(f"test proof: {item}", file=sys.stderr)
     if found:

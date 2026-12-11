@@ -14,12 +14,8 @@ permissions:
 
 jobs:
   wiki-checks:
-    name: Wiki checks (Python ${{ matrix.python-version }})
+    name: Wiki checks (Python 3.13)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13"]
 
     steps:
       - name: Check out repository
@@ -30,10 +26,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
 
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install --yes ripgrep
+        run: command -v rg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install --yes ripgrep)
 
       - name: Validate raw provenance
         env:

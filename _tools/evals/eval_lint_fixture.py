@@ -4,11 +4,9 @@
 Guards lint's checks against going vacuous: the page registries in
 wiki_lint_page_checks, the runner in wiki_lint_tier1, and TIER2_SIGNALS
 in wiki_lint_signals own the checks. Each check gets a seeded violation
-that must fire. Adjudication and suppression get positive and negative cases. A check that cannot fail is indistinguishable from no check;
-these suites exist so a future lint edit cannot silently disarm one.
-
-Runs against the fixture mini-wiki in _tools/evals/fixtures/wiki-lint/, copied to
-a system temp directory per case. Writes nothing inside the repo.
+that must fire. Adjudication and suppression get positive and negative cases.
+Runs against the fixture mini-wiki in _tools/evals/fixtures/wiki-lint/,
+copied to a system temp directory per case. Writes nothing inside the repo.
 """
 
 from __future__ import annotations
@@ -19,27 +17,27 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 from typing import Callable, Optional
 
+import eval_lib  # noqa: F401  (bootstraps _tools/ onto sys.path)
+import lint as lint_module
+from _wiki_parse import frontmatter_block
+from wiki_lint_contract import FOLDER_TYPE
+from wiki_lint_frontmatter import source_items, source_repo_references
+from wiki_provenance import build_backfill_manifest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT / "_tools") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "_tools"))
-
-import lint as lint_module  # noqa: E402
-from _wiki_parse import META_PAGES, frontmatter_block, get_entity_pages  # noqa: E402
-from wiki_lint_contract import FOLDER_TYPE  # noqa: E402
-from wiki_lint_frontmatter import source_items, source_repo_references  # noqa: E402
-from wiki_provenance import build_backfill_manifest  # noqa: E402
-
 LINT = REPO_ROOT / "_tools" / "lint.py"
 FIXTURE = REPO_ROOT / "_tools" / "evals" / "fixtures" / "wiki-lint"
 
-results: list[tuple[str, bool]] = []
+_REGISTERED_TESTS: list[tuple[str, Callable[[unittest.TestCase], None]]] = []
 _TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
 
 
@@ -117,17 +115,16 @@ def sync_fixture_provenance(root: Path) -> None:
     )
 
 
-def run_case(
-    name: str,
+def _execute_lint_case(
+    tc: unittest.TestCase,
     mutate: Optional[Callable[[Path], object]],
-    args: tuple[str, ...] = ("--tier1",),
-    expect_code: int = 0,
-    expect: tuple[str, ...] = (),
-    absent: tuple[str, ...] = (),
-    *,
-    sync_provenance: bool = False,
+    args: tuple[str, ...],
+    expect_code: int,
+    expect: tuple[str, ...],
+    absent: tuple[str, ...],
+    sync_provenance: bool,
 ) -> None:
-    """Copy the fixture, apply `mutate(root)`, run lint, assert on output."""
+    """Copy the fixture, apply `mutate(root)`, run lint, assert via unittest."""
     with tempfile.TemporaryDirectory(prefix="wiki-lint-eval-") as td:
         root = Path(td)
         copy_fixture(root)
@@ -150,23 +147,54 @@ def run_case(
             os.chdir(prev_cwd)
             sys.argv = prev_argv
         output = buf_out.getvalue() + buf_err.getvalue()
-        ok = returncode == expect_code
+        tc.assertEqual(
+            returncode,
+            expect_code,
+            f"exit {returncode} (expected {expect_code}); output={output[:600]}",
+        )
         for marker in expect:
-            ok = ok and marker in output
+            tc.assertIn(marker, output, f"missing expected marker {marker!r}")
         for marker in absent:
-            ok = ok and marker not in output
-        results.append((name, ok))
-        if not ok:
-            print(f"FAIL {name}")
-            print(f"  exit {returncode} (expected {expect_code})")
-            for marker in expect:
-                if marker not in output:
-                    print(f"  missing: {marker!r}")
-            for marker in absent:
-                if marker in output:
-                    print(f"  unexpected: {marker!r}")
-        else:
-            print(f"PASS {name}")
+            tc.assertNotIn(marker, output, f"unexpected marker {marker!r}")
+
+
+def run_case(
+    name: str,
+    mutate: Optional[Callable[[Path], object]],
+    args: tuple[str, ...] = ("--tier1",),
+    expect_code: int = 0,
+    expect: tuple[str, ...] = (),
+    absent: tuple[str, ...] = (),
+    *,
+    sync_provenance: bool = False,
+) -> None:
+    """Register one fixture lint case as an individual unittest method."""
+    def _test(self: unittest.TestCase) -> None:
+        _execute_lint_case(self, mutate, args, expect_code, expect, absent, sync_provenance)
+    _REGISTERED_TESTS.append((name, _test))
+
+
+def register_lint_test(name: str, fn: Callable[[unittest.TestCase], None]) -> None:
+    """Register a custom unittest method on the current lint suite."""
+    _REGISTERED_TESTS.append((name, fn))
+
+
+def build_lint_testcase(class_name: str) -> type[unittest.TestCase]:
+    """Build a unittest.TestCase subclass from all registered cases and clear the queue."""
+    attrs: dict[str, object] = {}
+    used: set[str] = set()
+    for raw_name, fn in _REGISTERED_TESTS:
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", raw_name).strip("_").lower() or "case"
+        method_name = f"test_{slug}"
+        suffix = 2
+        while method_name in used:
+            method_name = f"test_{slug}_{suffix}"
+            suffix += 1
+        used.add(method_name)
+        fn.__name__ = method_name
+        attrs[method_name] = fn
+    _REGISTERED_TESTS.clear()
+    return type(class_name, (unittest.TestCase,), attrs)
 
 
 def append(root: Path, rel: str, text: str) -> None:
@@ -193,28 +221,10 @@ def edit(root: Path, rel: str, old: str, new: str) -> None:
 def write_adjudications(root: Path, **kwargs: object) -> None:
     base = {"accepted_orphans": [], "hub_pages": [], "skipped_crossref_pairs": [],
             "reviewed_confidence_low": [], "reviewed_near_duplicates": [],
-            "reviewed_status_drift": [], "reviewed_recompile_candidates": [],
-            "reviewed_home_record_isolation": [], "reviewed_quotes": [],
-            "reviewed_authority_missing": [], "reviewed_glossary_volatile": [],
-            "reviewed_unconsumed_sources": []}
+            "reviewed_recompile_candidates": [], "reviewed_quotes": [],
+            "reviewed_glossary_volatile": [], "reviewed_unconsumed_sources": []}
     base.update(kwargs)
     (root / "wiki" / "_state" / "lint-adjudications.json").write_text(json.dumps(base))
-
-
-def write_current_state_owners(root: Path, owners: list[str]) -> None:
-    (root / "wiki" / "_state" / "current-state-owners.json").write_text(json.dumps(owners))
-
-
-def write_home_registry(root: Path, **updates: object) -> None:
-    path = root / "wiki" / "_state" / "home-records.json"
-    data = json.loads(path.read_text())
-    data.update(updates)
-    path.write_text(json.dumps(data))
-
-
-def register_home_records(root: Path, **updates: object) -> None:
-    """Update the fixture home-record registry without changing other fields."""
-    write_home_registry(root, **updates)
 
 
 def write_raw_buckets(root: Path, value: object) -> None:
@@ -288,15 +298,7 @@ def fail_prerequisite(
     emit: bool = True,
 ) -> None:
     """Record an unavailable eval prerequisite as a real failed case."""
-    target = results if sink is None else sink
-    target.append((name, False))
-    if emit:
-        print(f"FAIL {name} ({detail})")
-
-
-def finish_lint_eval() -> int:
-    """Print this suite result count and return its exit code."""
-    print()
-    failed = [name for name, ok in results if not ok]
-    print(f"Summary: {len(results) - len(failed)} passed, {len(failed)} failed")
-    return 1 if failed else 0
+    if sink is not None:
+        sink.append((name, False))
+        return
+    raise AssertionError(f"{name}: {detail}")

@@ -30,17 +30,12 @@ SUITES = {
     "lint-pages": [sys.executable, "_tools/evals/wiki_eval_lint_pages.py"],
     "lint-repository": [sys.executable, "_tools/evals/wiki_eval_lint_repository.py"],
     "lint-signals": [sys.executable, "_tools/evals/wiki_eval_lint_signals.py"],
-    "lint-policies": [
-        sys.executable,
-        "_tools/evals/wiki_eval_lint_policies.py",
-    ],
     "entity-catalog": [sys.executable, "_tools/evals/wiki_eval_entity_catalog.py"],
     "lookup": [sys.executable, "_tools/evals/wiki_eval_lookup.py"],
     "document-reachability": [
         sys.executable,
         "_tools/evals/wiki_eval_document_reachability.py",
     ],
-    "prompt-artifacts": [sys.executable, "_tools/evals/wiki_eval_prompt_artifacts.py"],
     "gate": [sys.executable, "_tools/evals/wiki_eval_gate.py"],
     "application": [sys.executable, "_tools/evals/wiki_eval_application.py"],
     "capture-runs": [sys.executable, "_tools/capture_ledger.py"],
@@ -48,7 +43,6 @@ SUITES = {
     "rotate-log": [sys.executable, "_tools/evals/wiki_eval_rotate_log.py"],
     "backup-state": [sys.executable, "_tools/evals/wiki_eval_backup.py"],
     "review-due": [sys.executable, "_tools/evals/wiki_eval_review.py"],
-    "corpus-mix": [sys.executable, "_tools/evals/wiki_eval_corpus.py"],
     "stale-text-sweep": [sys.executable, "_tools/evals/wiki_eval_stale_text_sweep.py"],
     "ledger-validators": [sys.executable, "_tools/evals/wiki_eval_ledgers.py"],
     "schema-docs": [sys.executable, "_tools/evals/wiki_eval_schema_docs.py"],
@@ -59,6 +53,7 @@ SUITES = {
     "wrapper-parity": [sys.executable, "_tools/evals/wiki_eval_wrappers.py"],
     "evidence-fidelity": [sys.executable, "_tools/evals/wiki_eval_evidence.py"],
     "durable-files": [sys.executable, "_tools/evals/wiki_eval_durable_files.py"],
+    "regressions": [sys.executable, "_tools/evals/wiki_eval_regressions.py"],
     "test-proof": [sys.executable, "_tools/evals/wiki_eval_test_proof.py"],
     "tier1": [sys.executable, "_tools/lint.py", "--tier1"],
 }
@@ -77,11 +72,9 @@ SUITE_PROFILES = {
     "lint-pages": {FULL_PROFILE, PORTABLE_PROFILE},
     "lint-repository": {FULL_PROFILE, PORTABLE_PROFILE},
     "lint-signals": {FULL_PROFILE, PORTABLE_PROFILE},
-    "lint-policies": {FULL_PROFILE, PORTABLE_PROFILE},
     "entity-catalog": {FULL_PROFILE, PORTABLE_PROFILE},
     "lookup": {FULL_PROFILE, PORTABLE_PROFILE},
     "document-reachability": {FULL_PROFILE, PORTABLE_PROFILE},
-    "prompt-artifacts": {FULL_PROFILE, PORTABLE_PROFILE},
     "gate": {FULL_PROFILE, PORTABLE_PROFILE},
     "application": {FULL_PROFILE, PORTABLE_PROFILE},
     "capture-runs": {FULL_PROFILE, PORTABLE_PROFILE},
@@ -89,7 +82,6 @@ SUITE_PROFILES = {
     "rotate-log": {FULL_PROFILE, PORTABLE_PROFILE},
     "backup-state": {FULL_PROFILE, PORTABLE_PROFILE},
     "review-due": {FULL_PROFILE, PORTABLE_PROFILE},
-    "corpus-mix": {FULL_PROFILE, PORTABLE_PROFILE},
     "stale-text-sweep": {FULL_PROFILE, PORTABLE_PROFILE},
     "ledger-validators": {FULL_PROFILE, PORTABLE_PROFILE},
     "schema-docs": {FULL_PROFILE, PORTABLE_PROFILE},
@@ -97,6 +89,7 @@ SUITE_PROFILES = {
     "wrapper-parity": {FULL_PROFILE, PORTABLE_PROFILE},
     "evidence-fidelity": {FULL_PROFILE, PORTABLE_PROFILE},
     "durable-files": {FULL_PROFILE, PORTABLE_PROFILE},
+    "regressions": {FULL_PROFILE, PORTABLE_PROFILE},
     "test-proof": {FULL_PROFILE, PORTABLE_PROFILE},
     "tier1": {FULL_PROFILE},
 }
@@ -165,13 +158,37 @@ def unregistered_suites(
     suites: dict[str, list[str]] | None = None,
 ) -> list[str]:
     """Return ``wiki_eval_*.py`` files absent from command position 1."""
-    directory = scripts_dir or (Path(__file__).resolve().parent / "evals")
-    registered = registered_eval_scripts(SUITES if suites is None else suites)
-    return sorted(
-        path.name
-        for path in directory.glob("wiki_eval_*.py")
-        if path.name not in registered
-    )
+    active_suites = SUITES if suites is None else suites
+    if scripts_dir is not None:
+        evals_dir = scripts_dir / "evals"
+        if not evals_dir.is_dir():
+            registered = registered_eval_scripts(active_suites)
+            return sorted(
+                path.name
+                for path in scripts_dir.glob("wiki_eval_*.py")
+                if path.name not in registered
+            )
+        root_dir = scripts_dir
+    else:
+        root_dir = Path(__file__).resolve().parent
+    repo_root = root_dir.parent
+    registered_paths = {
+        (
+            Path(command[1]).resolve()
+            if Path(command[1]).is_absolute()
+            else (repo_root / command[1]).resolve()
+        )
+        for command in active_suites.values()
+        if len(command) >= 2
+        and Path(command[1]).name.startswith("wiki_eval_")
+        and Path(command[1]).name.endswith(".py")
+    }
+    orphans: set[str] = set()
+    for directory in (root_dir / "evals", root_dir):
+        for path in directory.glob("wiki_eval_*.py"):
+            if path.resolve() not in registered_paths:
+                orphans.add(path.relative_to(root_dir).as_posix())
+    return sorted(orphans)
 
 
 def should_record_proof(profile: str, suite_filter: list[str] | None) -> bool:
@@ -206,6 +223,7 @@ def _execute_buffered(command: list[str]) -> tuple[int, str]:
     tools_dir = str(Path(__file__).resolve().parent)
     evals_dir = str(Path(__file__).resolve().parent / "evals")
     env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (tools_dir, evals_dir, existing) if part
@@ -262,16 +280,20 @@ def main() -> int:
         )
 
     workers = max(1, args.jobs)
-    # In full profile, run `export` after `tier1` so provenance stat-cache initialization
-    # inside `.git/` cannot race `export_files(REPO_ROOT)` directory enumeration.
-    defer_export = (
+    # In full profile, run `tier1` before `export` so provenance stat-cache
+    # initialization inside `.git/` cannot race `export_files(REPO_ROOT)`.
+    # Running `tier1` first (~1s) lets `export` (~20s) run in parallel with all
+    # other suites instead of serializing `export` at the end.
+    tier1_first = (
         args.profile == FULL_PROFILE
         and "export" in suite_names
         and "tier1" in suite_names
         and workers > 1
     )
-    parallel_names = [n for n in suite_names if not (defer_export and n == "export")]
     results_map: dict[str, tuple[int, str]] = {}
+    if tier1_first:
+        results_map["tier1"] = _execute_buffered(profile_commands["tier1"])
+    parallel_names = [n for n in suite_names if n not in results_map]
 
     if workers == 1 or len(parallel_names) <= 1:
         for name in parallel_names:
@@ -284,9 +306,6 @@ def main() -> int:
             }
             for name, fut in futures.items():
                 results_map[name] = fut.result()
-
-    if defer_export:
-        results_map["export"] = _execute_buffered(profile_commands["export"])
 
     for name in suite_names:
         code, out = results_map[name]

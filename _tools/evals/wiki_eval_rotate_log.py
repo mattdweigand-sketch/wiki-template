@@ -12,13 +12,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import unittest
+
+from eval_lib import EvalTestCase, active_results
+
+import rotate_log
+from wiki_lint_contract import FOLDER_TYPE
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "_tools"))
-
-import rotate_log  # noqa: E402
-from eval_lib import Results  # noqa: E402
-from wiki_lint_contract import FOLDER_TYPE  # noqa: E402
 
 
 ROTATE = REPO_ROOT / "_tools" / "rotate_log.py"
@@ -101,440 +102,444 @@ def with_temp_root(fn) -> None:
     with tempfile.TemporaryDirectory(prefix="wiki-rotate-eval-") as td:
         fn(Path(td))
 
-
-results = Results()
-record = results.record
-
-
-def case_rotates_losslessly(root: Path) -> None:
-    entries = [
-        plain_entry(1, "bootstrap", "Body date 2025-10-28 must not name archive.\n"),
-        plain_entry(2, "second"),
-        bracket_entry(3, "ingest | third"),
-        bracket_entry(4, "maintenance | fourth", "Future body date 2026-12-31 must not name archive.\n"),
-        bracket_entry(5, "promotion | fifth"),
-        bracket_entry(6, "query | sixth"),
-        bracket_entry(7, "ingest | seventh"),
-        bracket_entry(8, "lint"),
-    ]
-    write_log(root, entries)
-    original_entries = parse_entries_from_text((root / "wiki" / "log.md").read_text(encoding="utf-8"))
-    target = 35
-
-    proc = run_rotate(root, "--target-lines", str(target))
-    archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    archive_entries = parse_entries_from_text(archive_payload(archive_files[0]))
-    kept_entries = live_original_entries(root)
-    live_line_count = len((root / "wiki" / "log.md").read_text(encoding="utf-8").splitlines())
-
-    record("rotate-exits-zero", proc.returncode == 0, proc.stderr.strip())
-    record("rotates-under-target", live_line_count <= target, f"{live_line_count} > {target}")
-    record("archive-created-on-header-dates",
-           len(archive_files) == 1
-           and archive_files[0].name.startswith("2026-01-01-to-")
-           and "2025-10-28" not in archive_files[0].name
-           and "2026-12-31" not in archive_files[0].name,
-           f"archive files: {[p.name for p in archive_files]}")
-    record("archive-has-human-header",
-           archive_files and "Rotated Wiki Log" in archive_files[0].read_text(encoding="utf-8"),
-           "archive header missing")
-    record("live-log-has-pointer",
-           "Archived entries:" in (root / "wiki" / "log.md").read_text(encoding="utf-8"),
-           "live log pointer missing")
-    record("live-log-has-rotation-entry",
-           "maintenance | Log rotation" in (root / "wiki" / "log.md").read_text(encoding="utf-8"),
-           "rotation entry missing")
-    record("payload-conserved",
-           original_entries == archive_entries + kept_entries,
-           "original entries were not exactly partitioned across archive and live log")
-
-    before_second = {
-        str(p.relative_to(root)): p.read_text(encoding="utf-8")
-        for p in sorted(root.rglob("*.md"))
-    }
-    second = run_rotate(root, "--target-lines", str(target))
-    after_second = {
-        str(p.relative_to(root)): p.read_text(encoding="utf-8")
-        for p in sorted(root.rglob("*.md"))
-    }
-    record("second-run-noop",
-           second.returncode == 0 and before_second == after_second and "No rotation needed" in second.stdout,
-           f"stdout={second.stdout!r} stderr={second.stderr!r}")
-
-
-with_temp_root(case_rotates_losslessly)
-
-
-def case_dry_run_no_write(root: Path) -> None:
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    write_log(root, entries)
-    before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    proc = run_rotate(root, "--dry-run", "--target-lines", "30")
-    after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    record("dry-run-no-write",
-           proc.returncode == 0 and before == after and not (root / "wiki" / "_archive").exists(),
-           f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-
-
-with_temp_root(case_dry_run_no_write)
-
-
-def case_under_target_noop(root: Path) -> None:
-    write_log(root, [plain_entry(1, "small"), bracket_entry(2, "small | two")])
-    before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    proc = run_rotate(root, "--target-lines", "80")
-    after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    record("under-target-left-untouched",
-           proc.returncode == 0 and before == after and "No rotation needed" in proc.stdout,
-           f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-
-
-with_temp_root(case_under_target_noop)
-
-
-def case_target_validation(root: Path) -> None:
-    write_log(root, [plain_entry(i, f"entry {i}") for i in range(1, 8)])
-    before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    bad_target = rotate_log.LOG_ROTATION_WARN_LINES - rotate_log.MIN_ROTATION_HEADROOM_LINES
-    proc = run_rotate(root, "--target-lines", str(bad_target))
-    after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    record("target-at-headroom-rejected",
-           proc.returncode != 0 and before == after and "must be below" in proc.stderr,
-           f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-
-
-with_temp_root(case_target_validation)
-
-
-def case_newest_entry_floor(root: Path) -> None:
-    huge_body = "".join(f"Newest line {i}.\n" for i in range(40))
-    write_log(root, [plain_entry(1, "old"), bracket_entry(2, "huge newest", huge_body)])
-    before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    proc = run_rotate(root, "--target-lines", "20")
-    after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    record("newest-entry-floor-refuses-impossible-cut",
-           proc.returncode != 0 and before == after and not (root / "wiki" / "_archive").exists(),
-           f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-
-
-with_temp_root(case_newest_entry_floor)
-
-
-def selected_path_is_embedded(root: Path, archive_path: Path) -> bool:
-    """Both planned live references must name the selected archive."""
-    relative = archive_path.relative_to(root).as_posix()
-    live = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    return f"-> {relative}." in live and f" to {relative}." in live
-
-
-def seed_base_archive(root: Path, entries: list[str]) -> tuple[Path, str]:
-    write_log(root, entries)
-    proc = run_rotate(root, "--target-lines", "30")
-    archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    assert proc.returncode == 0 and len(archive_files) == 1, proc.stderr
-    base = archive_files[0]
-    return base, base.read_text(encoding="utf-8")
-
-
-def case_identical_base_reused(root: Path) -> None:
-    """An interrupted same-date run reuses the identical base archive."""
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    base, archive_before = seed_base_archive(root, entries)
-    write_log(root, entries)
-    plan = rotate_log.build_plan(root, 30, ROTATION_DATE)
-    recover = run_rotate(root, "--target-lines", "30")
-    archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    record(
-        "identical-base-selected-in-build-plan",
-        plan.archive_path == base,
-        f"planned={plan.archive_path} expected={base}",
-    )
-    record(
-        "identical-base-rerun-completes-idempotently",
-        recover.returncode == 0
-        and archive_files == [base]
-        and base.read_text(encoding="utf-8") == archive_before
-        and selected_path_is_embedded(root, base),
-        f"stdout={recover.stdout!r} stderr={recover.stderr!r} files={archive_files}",
-    )
-
-
-with_temp_root(case_identical_base_reused)
-
-
-def case_distinct_content_gets_suffix_and_reruns(root: Path) -> None:
-    """Distinct same-range content takes -2; an interrupted rerun reuses it."""
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    base, base_before = seed_base_archive(root, entries)
-    write_log(root, entries)
-    expected = base.with_name(f"{base.stem}-2.md")
-    plan = rotate_log.build_plan(root, 30, "2026-06-28")
-    later = subprocess.run(
-        [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
-        cwd=root, text=True, capture_output=True,
-    )
-    record(
-        "distinct-content-selects-minus-2-in-build-plan",
-        plan.archive_path == expected,
-        f"planned={plan.archive_path} expected={expected}",
-    )
-    record(
-        "distinct-content-writes-suffix-with-selected-live-paths",
-        later.returncode == 0
-        and expected.is_file()
-        and base.read_text(encoding="utf-8") == base_before
-        and expected.read_text(encoding="utf-8") != base_before
-        and selected_path_is_embedded(root, expected),
-        f"stdout={later.stdout!r} stderr={later.stderr!r}",
-    )
-
-    suffix_before = expected.read_text(encoding="utf-8") if expected.exists() else ""
-    archive_before = {
-        path.name: path.read_text(encoding="utf-8")
-        for path in sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    }
-    write_log(root, entries)
-    recovery_plan = rotate_log.build_plan(root, 30, "2026-06-28")
-    recovery = subprocess.run(
-        [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
-        cwd=root, text=True, capture_output=True,
-    )
-    archive_after = {
-        path.name: path.read_text(encoding="utf-8")
-        for path in sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    }
-    record(
-        "identical-suffixed-rerun-reuses-minus-2",
-        recovery_plan.archive_path == expected
-        and recovery.returncode == 0
-        and expected.read_text(encoding="utf-8") == suffix_before
-        and archive_after == archive_before
-        and selected_path_is_embedded(root, expected),
-        f"planned={recovery_plan.archive_path}; stdout={recovery.stdout!r}; "
-        f"stderr={recovery.stderr!r}; files={sorted(archive_after)}",
-    )
-
-
-with_temp_root(case_distinct_content_gets_suffix_and_reruns)
-
-
-def case_identical_later_suffix_beats_earlier_gap(root: Path) -> None:
-    """An identical -3 is reused even when the unused -2 name is available."""
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    base, _base_before = seed_base_archive(root, entries)
-    write_log(root, entries)
-    candidate_plan = rotate_log.build_plan(root, 30, "2026-06-28")
-    assert candidate_plan.archive_lines is not None
-    matching_suffix = base.with_name(f"{base.stem}-3.md")
-    matching_suffix.write_text("".join(candidate_plan.archive_lines), encoding="utf-8")
-
-    selected = rotate_log.build_plan(root, 30, "2026-06-28")
-    proc = subprocess.run(
-        [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
-        cwd=root, text=True, capture_output=True,
-    )
-    gap = base.with_name(f"{base.stem}-2.md")
-    record(
-        "identical-existing-suffix-wins-over-earlier-free-name",
-        selected.archive_path == matching_suffix
-        and proc.returncode == 0
-        and not gap.exists()
-        and selected_path_is_embedded(root, matching_suffix),
-        f"planned={selected.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
-    )
-
-
-with_temp_root(case_identical_later_suffix_beats_earlier_gap)
-
-
-def case_first_unused_gap_selected(root: Path) -> None:
-    """With distinct base and -3 content, the first free suffix is -2."""
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    base, _base_before = seed_base_archive(root, entries)
-    occupied_later = base.with_name(f"{base.stem}-3.md")
-    occupied_later.write_text("different pre-existing archive\n", encoding="utf-8")
-    write_log(root, entries)
-    expected = base.with_name(f"{base.stem}-2.md")
-    plan = rotate_log.build_plan(root, 30, "2026-06-29")
-    proc = subprocess.run(
-        [sys.executable, str(ROTATE), "--date", "2026-06-29", "--target-lines", "30"],
-        cwd=root, text=True, capture_output=True,
-    )
-    record(
-        "first-unused-suffix-gap-is-selected",
-        plan.archive_path == expected
-        and proc.returncode == 0
-        and expected.is_file()
-        and occupied_later.read_text(encoding="utf-8") == "different pre-existing archive\n"
-        and selected_path_is_embedded(root, expected),
-        f"planned={plan.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
-    )
-
-
-with_temp_root(case_first_unused_gap_selected)
-
-
-def case_minus_3_selected_after_occupied_minus_2(root: Path) -> None:
-    """When base and -2 are distinct, the next deterministic slot is -3."""
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    base, _base_before = seed_base_archive(root, entries)
-    occupied = base.with_name(f"{base.stem}-2.md")
-    occupied.write_text("different pre-existing minus-2 archive\n", encoding="utf-8")
-    write_log(root, entries)
-    expected = base.with_name(f"{base.stem}-3.md")
-    plan = rotate_log.build_plan(root, 30, "2026-06-29")
-    proc = subprocess.run(
-        [sys.executable, str(ROTATE), "--date", "2026-06-29", "--target-lines", "30"],
-        cwd=root, text=True, capture_output=True,
-    )
-    record(
-        "occupied-minus-2-selects-minus-3",
-        plan.archive_path == expected
-        and proc.returncode == 0
-        and expected.is_file()
-        and occupied.read_text(encoding="utf-8")
-            == "different pre-existing minus-2 archive\n"
-        and selected_path_is_embedded(root, expected),
-        f"planned={plan.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
-    )
-
-
-with_temp_root(case_minus_3_selected_after_occupied_minus_2)
-
-
-def case_no_recognized_headers(root: Path) -> None:
-    write_log(root, ["Free prose with no entry headers at all.\n" for _ in range(40)])
-    before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    proc = run_rotate(root, "--target-lines", "30")
-    after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
-    record("no-recognized-headers-refused",
-           proc.returncode != 0 and before == after
-           and "no recognized log entry headers" in proc.stderr
-           and not (root / "wiki" / "_archive").exists(),
-           f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
-
-
-with_temp_root(case_no_recognized_headers)
-
-
-def case_archive_ignored_by_lint(root: Path) -> None:
-    shutil.copytree(LINT_FIXTURE / "wiki", root / "wiki")
-    shutil.copytree(LINT_FIXTURE / "_meta", root / "_meta")
-    shutil.copy2(REPO_ROOT / "_meta/capture-policy.json", root / "_meta/capture-policy.json")
-    for folder in FOLDER_TYPE:
-        (root / "wiki" / folder).mkdir(parents=True, exist_ok=True)
-    (root / "raw/notes").mkdir(parents=True)
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    write_log(root, entries)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
-    subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run(
-        [
-            "git", "-c", "user.name=Wiki Rotate Eval",
-            "-c", "user.email=wiki-rotate-eval@example.invalid",
-            "commit", "-q", "-m", "fixture baseline",
-        ],
-        cwd=root,
-        check=True,
-    )
-    proc = run_rotate(root, "--target-lines", "30")
-    lint = subprocess.run(
-        [sys.executable, str(LINT), "--tier1"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-    )
-    record("archive-ignored-by-tier1-lint",
-           proc.returncode == 0 and lint.returncode == 0,
-           f"rotate stderr={proc.stderr!r}; lint stdout={lint.stdout!r}; lint stderr={lint.stderr!r}")
-
-
-with_temp_root(case_archive_ignored_by_lint)
-
-
-def case_fenced_header_not_cut_point(root: Path) -> None:
-    fenced_body = (
-        "Example format:\n"
-        "```markdown\n"
-        "## [2019-01-01] ingest | decoy inside code fence\n"
-        "Decoy line.\n"
-        "```\n"
-    )
-    entries = [
-        bracket_entry(1, "ingest | first", fenced_body),
-        bracket_entry(2, "ingest | second"),
-        bracket_entry(3, "ingest | third"),
-        bracket_entry(4, "ingest | fourth"),
-        bracket_entry(5, "ingest | fifth"),
-    ]
-    write_log(root, entries)
-    proc = run_rotate(root, "--target-lines", "25")
-    archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
-    record(
-        "fenced-header-never-becomes-cut-point-or-archive-date",
-        proc.returncode == 0
-        and len(archive_files) == 1
-        and "2019-01-01" not in archive_files[0].name
-        and archive_files[0].name.startswith("2026-01-01-to-"),
-        f"files={[p.name for p in archive_files]} stderr={proc.stderr!r}",
-    )
-
-
-with_temp_root(case_fenced_header_not_cut_point)
-
-
-def case_batch_rollback_and_preimage_conflict(root: Path) -> None:
-    from unittest.mock import patch
-    import _durable_files as durable
-
-    entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
-    write_log(root, entries)
-    original = (root / "wiki/log.md").read_bytes()
-    plan = rotate_log.build_plan(root, 30, ROTATION_DATE)
-    assert plan.archive_path is not None
-
-    # 1. Mid-batch write failure after archive install rolls back cleanly.
-    import os
-
-    real_os_replace = os.replace
-    calls = [0]
-
-    def fail_on_live_log(src, dst, *args, **kwargs):
-        calls[0] += 1
-        if calls[0] == 2:
-            raise OSError("injected live log replace failure")
-        return real_os_replace(src, dst, *args, **kwargs)
-
-    with patch.object(os, "replace", side_effect=fail_on_live_log):
-        try:
-            rotate_log.write_plan(root, plan)
-        except (rotate_log.RotationError, durable.DurableFileError, OSError):
-            rolled_back = (
-                not plan.archive_path.exists()
-                and (root / "wiki/log.md").read_bytes() == original
+results = active_results
+
+
+class RotateLogTests(EvalTestCase):
+    def test_suite(self) -> None:
+        record = results.record
+
+
+        def case_rotates_losslessly(root: Path) -> None:
+            entries = [
+                plain_entry(1, "bootstrap", "Body date 2025-10-28 must not name archive.\n"),
+                plain_entry(2, "second"),
+                bracket_entry(3, "ingest | third"),
+                bracket_entry(4, "maintenance | fourth", "Future body date 2026-12-31 must not name archive.\n"),
+                bracket_entry(5, "promotion | fifth"),
+                bracket_entry(6, "query | sixth"),
+                bracket_entry(7, "ingest | seventh"),
+                bracket_entry(8, "lint"),
+            ]
+            write_log(root, entries)
+            original_entries = parse_entries_from_text((root / "wiki" / "log.md").read_text(encoding="utf-8"))
+            target = 35
+
+            proc = run_rotate(root, "--target-lines", str(target))
+            archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            archive_entries = parse_entries_from_text(archive_payload(archive_files[0]))
+            kept_entries = live_original_entries(root)
+            live_line_count = len((root / "wiki" / "log.md").read_text(encoding="utf-8").splitlines())
+
+            record("rotate-exits-zero", proc.returncode == 0, proc.stderr.strip())
+            record("rotates-under-target", live_line_count <= target, f"{live_line_count} > {target}")
+            record("archive-created-on-header-dates",
+                   len(archive_files) == 1
+                   and archive_files[0].name.startswith("2026-01-01-to-")
+                   and "2025-10-28" not in archive_files[0].name
+                   and "2026-12-31" not in archive_files[0].name,
+                   f"archive files: {[p.name for p in archive_files]}")
+            record("archive-has-human-header",
+                   archive_files and "Rotated Wiki Log" in archive_files[0].read_text(encoding="utf-8"),
+                   "archive header missing")
+            record("live-log-has-pointer",
+                   "Archived entries:" in (root / "wiki" / "log.md").read_text(encoding="utf-8"),
+                   "live log pointer missing")
+            record("live-log-has-rotation-entry",
+                   "maintenance | Log rotation" in (root / "wiki" / "log.md").read_text(encoding="utf-8"),
+                   "rotation entry missing")
+            record("payload-conserved",
+                   original_entries == archive_entries + kept_entries,
+                   "original entries were not exactly partitioned across archive and live log")
+
+            before_second = {
+                str(p.relative_to(root)): p.read_text(encoding="utf-8")
+                for p in sorted(root.rglob("*.md"))
+            }
+            second = run_rotate(root, "--target-lines", str(target))
+            after_second = {
+                str(p.relative_to(root)): p.read_text(encoding="utf-8")
+                for p in sorted(root.rglob("*.md"))
+            }
+            record("second-run-noop",
+                   second.returncode == 0 and before_second == after_second and "No rotation needed" in second.stdout,
+                   f"stdout={second.stdout!r} stderr={second.stderr!r}")
+
+
+        with_temp_root(case_rotates_losslessly)
+
+
+        def case_dry_run_no_write(root: Path) -> None:
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            write_log(root, entries)
+            before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            proc = run_rotate(root, "--dry-run", "--target-lines", "30")
+            after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            record("dry-run-no-write",
+                   proc.returncode == 0 and before == after and not (root / "wiki" / "_archive").exists(),
+                   f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+
+        with_temp_root(case_dry_run_no_write)
+
+
+        def case_under_target_noop(root: Path) -> None:
+            write_log(root, [plain_entry(1, "small"), bracket_entry(2, "small | two")])
+            before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            proc = run_rotate(root, "--target-lines", "80")
+            after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            record("under-target-left-untouched",
+                   proc.returncode == 0 and before == after and "No rotation needed" in proc.stdout,
+                   f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+
+        with_temp_root(case_under_target_noop)
+
+
+        def case_target_validation(root: Path) -> None:
+            write_log(root, [plain_entry(i, f"entry {i}") for i in range(1, 8)])
+            before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            bad_target = rotate_log.LOG_ROTATION_WARN_LINES - rotate_log.MIN_ROTATION_HEADROOM_LINES
+            proc = run_rotate(root, "--target-lines", str(bad_target))
+            after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            record("target-at-headroom-rejected",
+                   proc.returncode != 0 and before == after and "must be below" in proc.stderr,
+                   f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+
+        with_temp_root(case_target_validation)
+
+
+        def case_newest_entry_floor(root: Path) -> None:
+            huge_body = "".join(f"Newest line {i}.\n" for i in range(40))
+            write_log(root, [plain_entry(1, "old"), bracket_entry(2, "huge newest", huge_body)])
+            before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            proc = run_rotate(root, "--target-lines", "20")
+            after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            record("newest-entry-floor-refuses-impossible-cut",
+                   proc.returncode != 0 and before == after and not (root / "wiki" / "_archive").exists(),
+                   f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+
+        with_temp_root(case_newest_entry_floor)
+
+
+        def selected_path_is_embedded(root: Path, archive_path: Path) -> bool:
+            """Both planned live references must name the selected archive."""
+            relative = archive_path.relative_to(root).as_posix()
+            live = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            return f"-> {relative}." in live and f" to {relative}." in live
+
+
+        def seed_base_archive(root: Path, entries: list[str]) -> tuple[Path, str]:
+            write_log(root, entries)
+            proc = run_rotate(root, "--target-lines", "30")
+            archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            assert proc.returncode == 0 and len(archive_files) == 1, proc.stderr
+            base = archive_files[0]
+            return base, base.read_text(encoding="utf-8")
+
+
+        def case_identical_base_reused(root: Path) -> None:
+            """An interrupted same-date run reuses the identical base archive."""
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            base, archive_before = seed_base_archive(root, entries)
+            write_log(root, entries)
+            plan = rotate_log.build_plan(root, 30, ROTATION_DATE)
+            recover = run_rotate(root, "--target-lines", "30")
+            archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            record(
+                "identical-base-selected-in-build-plan",
+                plan.archive_path == base,
+                f"planned={plan.archive_path} expected={base}",
             )
-        else:
-            rolled_back = False
-    record("mid-batch-failure-rolls-back-archive-and-preserves-live-log", rolled_back)
-
-    # 2. Concurrent third-party edit to live log after planning is rejected without overwrite.
-    third_party = b"third-party live log edit\n"
-    (root / "wiki/log.md").write_bytes(third_party)
-    try:
-        rotate_log.write_plan(root, plan)
-    except (rotate_log.RotationError, durable.DurableFileError, OSError):
-        preserved = (
-            (root / "wiki/log.md").read_bytes() == third_party
-            and not plan.archive_path.exists()
-        )
-    else:
-        preserved = False
-    record("concurrent-live-log-edit-is-preserved", preserved)
+            record(
+                "identical-base-rerun-completes-idempotently",
+                recover.returncode == 0
+                and archive_files == [base]
+                and base.read_text(encoding="utf-8") == archive_before
+                and selected_path_is_embedded(root, base),
+                f"stdout={recover.stdout!r} stderr={recover.stderr!r} files={archive_files}",
+            )
 
 
-with_temp_root(case_batch_rollback_and_preimage_conflict)
+        with_temp_root(case_identical_base_reused)
 
 
-sys.exit(results.finish())
+        def case_distinct_content_gets_suffix_and_reruns(root: Path) -> None:
+            """Distinct same-range content takes -2; an interrupted rerun reuses it."""
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            base, base_before = seed_base_archive(root, entries)
+            write_log(root, entries)
+            expected = base.with_name(f"{base.stem}-2.md")
+            plan = rotate_log.build_plan(root, 30, "2026-06-28")
+            later = subprocess.run(
+                [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
+                cwd=root, text=True, capture_output=True,
+            )
+            record(
+                "distinct-content-selects-minus-2-in-build-plan",
+                plan.archive_path == expected,
+                f"planned={plan.archive_path} expected={expected}",
+            )
+            record(
+                "distinct-content-writes-suffix-with-selected-live-paths",
+                later.returncode == 0
+                and expected.is_file()
+                and base.read_text(encoding="utf-8") == base_before
+                and expected.read_text(encoding="utf-8") != base_before
+                and selected_path_is_embedded(root, expected),
+                f"stdout={later.stdout!r} stderr={later.stderr!r}",
+            )
+
+            suffix_before = expected.read_text(encoding="utf-8") if expected.exists() else ""
+            archive_before = {
+                path.name: path.read_text(encoding="utf-8")
+                for path in sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            }
+            write_log(root, entries)
+            recovery_plan = rotate_log.build_plan(root, 30, "2026-06-28")
+            recovery = subprocess.run(
+                [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
+                cwd=root, text=True, capture_output=True,
+            )
+            archive_after = {
+                path.name: path.read_text(encoding="utf-8")
+                for path in sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            }
+            record(
+                "identical-suffixed-rerun-reuses-minus-2",
+                recovery_plan.archive_path == expected
+                and recovery.returncode == 0
+                and expected.read_text(encoding="utf-8") == suffix_before
+                and archive_after == archive_before
+                and selected_path_is_embedded(root, expected),
+                f"planned={recovery_plan.archive_path}; stdout={recovery.stdout!r}; "
+                f"stderr={recovery.stderr!r}; files={sorted(archive_after)}",
+            )
+
+
+        with_temp_root(case_distinct_content_gets_suffix_and_reruns)
+
+
+        def case_identical_later_suffix_beats_earlier_gap(root: Path) -> None:
+            """An identical -3 is reused even when the unused -2 name is available."""
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            base, _base_before = seed_base_archive(root, entries)
+            write_log(root, entries)
+            candidate_plan = rotate_log.build_plan(root, 30, "2026-06-28")
+            assert candidate_plan.archive_lines is not None
+            matching_suffix = base.with_name(f"{base.stem}-3.md")
+            matching_suffix.write_text("".join(candidate_plan.archive_lines), encoding="utf-8")
+
+            selected = rotate_log.build_plan(root, 30, "2026-06-28")
+            proc = subprocess.run(
+                [sys.executable, str(ROTATE), "--date", "2026-06-28", "--target-lines", "30"],
+                cwd=root, text=True, capture_output=True,
+            )
+            gap = base.with_name(f"{base.stem}-2.md")
+            record(
+                "identical-existing-suffix-wins-over-earlier-free-name",
+                selected.archive_path == matching_suffix
+                and proc.returncode == 0
+                and not gap.exists()
+                and selected_path_is_embedded(root, matching_suffix),
+                f"planned={selected.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
+            )
+
+
+        with_temp_root(case_identical_later_suffix_beats_earlier_gap)
+
+
+        def case_first_unused_gap_selected(root: Path) -> None:
+            """With distinct base and -3 content, the first free suffix is -2."""
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            base, _base_before = seed_base_archive(root, entries)
+            occupied_later = base.with_name(f"{base.stem}-3.md")
+            occupied_later.write_text("different pre-existing archive\n", encoding="utf-8")
+            write_log(root, entries)
+            expected = base.with_name(f"{base.stem}-2.md")
+            plan = rotate_log.build_plan(root, 30, "2026-06-29")
+            proc = subprocess.run(
+                [sys.executable, str(ROTATE), "--date", "2026-06-29", "--target-lines", "30"],
+                cwd=root, text=True, capture_output=True,
+            )
+            record(
+                "first-unused-suffix-gap-is-selected",
+                plan.archive_path == expected
+                and proc.returncode == 0
+                and expected.is_file()
+                and occupied_later.read_text(encoding="utf-8") == "different pre-existing archive\n"
+                and selected_path_is_embedded(root, expected),
+                f"planned={plan.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
+            )
+
+
+        with_temp_root(case_first_unused_gap_selected)
+
+
+        def case_minus_3_selected_after_occupied_minus_2(root: Path) -> None:
+            """When base and -2 are distinct, the next deterministic slot is -3."""
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            base, _base_before = seed_base_archive(root, entries)
+            occupied = base.with_name(f"{base.stem}-2.md")
+            occupied.write_text("different pre-existing minus-2 archive\n", encoding="utf-8")
+            write_log(root, entries)
+            expected = base.with_name(f"{base.stem}-3.md")
+            plan = rotate_log.build_plan(root, 30, "2026-06-29")
+            proc = subprocess.run(
+                [sys.executable, str(ROTATE), "--date", "2026-06-29", "--target-lines", "30"],
+                cwd=root, text=True, capture_output=True,
+            )
+            record(
+                "occupied-minus-2-selects-minus-3",
+                plan.archive_path == expected
+                and proc.returncode == 0
+                and expected.is_file()
+                and occupied.read_text(encoding="utf-8")
+                    == "different pre-existing minus-2 archive\n"
+                and selected_path_is_embedded(root, expected),
+                f"planned={plan.archive_path}; stdout={proc.stdout!r}; stderr={proc.stderr!r}",
+            )
+
+
+        with_temp_root(case_minus_3_selected_after_occupied_minus_2)
+
+
+        def case_no_recognized_headers(root: Path) -> None:
+            write_log(root, ["Free prose with no entry headers at all.\n" for _ in range(40)])
+            before = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            proc = run_rotate(root, "--target-lines", "30")
+            after = (root / "wiki" / "log.md").read_text(encoding="utf-8")
+            record("no-recognized-headers-refused",
+                   proc.returncode != 0 and before == after
+                   and "no recognized log entry headers" in proc.stderr
+                   and not (root / "wiki" / "_archive").exists(),
+                   f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+
+        with_temp_root(case_no_recognized_headers)
+
+
+        def case_archive_ignored_by_lint(root: Path) -> None:
+            shutil.copytree(LINT_FIXTURE / "wiki", root / "wiki")
+            shutil.copytree(LINT_FIXTURE / "_meta", root / "_meta")
+            shutil.copy2(REPO_ROOT / "_meta/capture-policy.json", root / "_meta/capture-policy.json")
+            for folder in FOLDER_TYPE:
+                (root / "wiki" / folder).mkdir(parents=True, exist_ok=True)
+            (root / "raw/notes").mkdir(parents=True)
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            write_log(root, entries)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+            subprocess.run(["git", "config", "gc.auto", "0"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git", "-c", "user.name=Wiki Rotate Eval",
+                    "-c", "user.email=wiki-rotate-eval@example.invalid",
+                    "commit", "-q", "-m", "fixture baseline",
+                ],
+                cwd=root,
+                check=True,
+            )
+            proc = run_rotate(root, "--target-lines", "30")
+            lint = subprocess.run(
+                [sys.executable, str(LINT), "--tier1"],
+                cwd=root,
+                text=True,
+                capture_output=True,
+            )
+            record("archive-ignored-by-tier1-lint",
+                   proc.returncode == 0 and lint.returncode == 0,
+                   f"rotate stderr={proc.stderr!r}; lint stdout={lint.stdout!r}; lint stderr={lint.stderr!r}")
+
+
+        with_temp_root(case_archive_ignored_by_lint)
+
+
+        def case_fenced_header_not_cut_point(root: Path) -> None:
+            fenced_body = (
+                "Example format:\n"
+                "```markdown\n"
+                "## [2019-01-01] ingest | decoy inside code fence\n"
+                "Decoy line.\n"
+                "```\n"
+            )
+            entries = [
+                bracket_entry(1, "ingest | first", fenced_body),
+                bracket_entry(2, "ingest | second"),
+                bracket_entry(3, "ingest | third"),
+                bracket_entry(4, "ingest | fourth"),
+                bracket_entry(5, "ingest | fifth"),
+            ]
+            write_log(root, entries)
+            proc = run_rotate(root, "--target-lines", "25")
+            archive_files = sorted((root / "wiki" / "_archive" / "wiki-log").glob("*.md"))
+            record(
+                "fenced-header-never-becomes-cut-point-or-archive-date",
+                proc.returncode == 0
+                and len(archive_files) == 1
+                and "2019-01-01" not in archive_files[0].name
+                and archive_files[0].name.startswith("2026-01-01-to-"),
+                f"files={[p.name for p in archive_files]} stderr={proc.stderr!r}",
+            )
+
+
+        with_temp_root(case_fenced_header_not_cut_point)
+
+
+        def case_batch_rollback_and_preimage_conflict(root: Path) -> None:
+            from unittest.mock import patch
+            import _durable_files as durable
+
+            entries = [plain_entry(i, f"entry {i}") for i in range(1, 8)]
+            write_log(root, entries)
+            original = (root / "wiki/log.md").read_bytes()
+            plan = rotate_log.build_plan(root, 30, ROTATION_DATE)
+            assert plan.archive_path is not None
+
+            # 1. Mid-batch write failure after archive install rolls back cleanly.
+            import os
+
+            real_os_replace = os.replace
+            calls = [0]
+
+            def fail_on_live_log(src, dst, *args, **kwargs):
+                calls[0] += 1
+                if calls[0] == 2:
+                    raise OSError("injected live log replace failure")
+                return real_os_replace(src, dst, *args, **kwargs)
+
+            with patch.object(os, "replace", side_effect=fail_on_live_log):
+                try:
+                    rotate_log.write_plan(root, plan)
+                except (rotate_log.RotationError, durable.DurableFileError, OSError):
+                    rolled_back = (
+                        not plan.archive_path.exists()
+                        and (root / "wiki/log.md").read_bytes() == original
+                    )
+                else:
+                    rolled_back = False
+            record("mid-batch-failure-rolls-back-archive-and-preserves-live-log", rolled_back)
+
+            # 2. Concurrent third-party edit to live log after planning is rejected without overwrite.
+            third_party = b"third-party live log edit\n"
+            (root / "wiki/log.md").write_bytes(third_party)
+            try:
+                rotate_log.write_plan(root, plan)
+            except (rotate_log.RotationError, durable.DurableFileError, OSError):
+                preserved = (
+                    (root / "wiki/log.md").read_bytes() == third_party
+                    and not plan.archive_path.exists()
+                )
+            else:
+                preserved = False
+            record("concurrent-live-log-edit-is-preserved", preserved)
+
+
+        with_temp_root(case_batch_rollback_and_preimage_conflict)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

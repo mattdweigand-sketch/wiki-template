@@ -17,7 +17,7 @@ from typing import Sequence
 
 from _durable_files import atomic_replace_bytes
 from _strict_json import reject_duplicate_json_keys
-from _wiki_parse import FACTORY_RULE_PAGES, FrontmatterError, evidentiary_line_views, frontmatter_block, get_entity_pages
+from _wiki_parse import FACTORY_RULE_PAGES, FrontmatterError, evidentiary_line_views, frontmatter_block, get_entity_pages, markdown_lines
 from wiki_lint_frontmatter import source_items
 from wiki_provenance import RawSourceClosure, SourceProvenanceSnapshot, load_live_provenance_snapshot
 
@@ -630,7 +630,7 @@ def evidence_snapshot_errors(repo_root: Path, sample: dict[str, object]) -> list
             else:
                 # Equal file hashes bind UTF-8 bytes already checked in the sample.
                 try:
-                    lines = content.decode("utf-8").splitlines(keepends=True)
+                    lines = markdown_lines(content.decode("utf-8"))
                 except UnicodeError:
                     errors.append(f"STALE SNAPSHOT: file is not UTF-8: {relative}")
                 else:

@@ -79,16 +79,15 @@ The main checks and guardrails that protect the corpus:
 | Ready clone and CI | Every supported entity folder and neutral raw bucket ships with the clone. GitHub Actions runs portable checks on Python 3.13. |
 | Route-first workflows | Point agents from `AGENTS.md` through `wiki/domain.md` directly to the right workflow, with bounded lookup via `_tools/wiki_lookup.py` (`index`, `content`, `glossary`). |
 | Sourcing queue & contradictions | `wiki/sourcing-queue.md` tracks evidence gaps; `wiki/contradictions.md` records conflicts instead of overwriting contested claims. |
-| Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (current-state drift, missing cross-links, unconsumed sources, optional record isolation, volatile glossary terms, and compiled-page recompile candidates). |
-| Freshness and authority rails | Authority metadata and `wiki/_state/current-state-owners.json` identify where live status lives. Ingests that change established facts record structured `_tools/stale_text_sweep.py` proof. |
+| Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (missing cross-links, unconsumed sources, volatile glossary terms, outcome reviews due, and compiled-page recompile candidates). |
+| Freshness and stale-text proof | Authority metadata identifies where live status lives, and ingests that change established facts record structured `_tools/stale_text_sweep.py` proof. |
 | Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run sampled or exact-page citation checks through `_tools/wiki_evidence.py` with a hidden plant and independent verifiers. |
 | Raw provenance | `wiki/_state/raw-artifacts.json` binds each local raw file to one source page, size, hash, and capture date across live, staged, CI history, and restored views. |
 | Approval gate and ledger | `_tools/capture_gate.py` previews exact staged postimages before filing analyses, applying artifact promotions, or promoting synthesis, and installs targets plus `wiki/_state/capture-runs.jsonl` in one lock-guarded atomic batch. |
 | Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and approved applications use `O_NOFOLLOW` temp-file replacements and rollback-capable batches in `_tools/_durable_files.py`. |
 | Verified backup and restore | `tmp/wiki-export.zip` binds every file, hash, and file/directory mode in a v3 manifest. `_tools/restore_wiki.py` verifies before extraction, checks the staged tree, and installs only into an absent destination. |
 | Generated wrapper parity | `_meta/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically and enforces shortcut parity across `AGENTS.md` and `README.md`. |
-| Live evals and push proof | `_tools/wiki_eval.py` runs parallelized suites under `_tools/evals/` and records commit-bound proof via `_tools/test_proof.py`, enforced before push by `_tools/hooks/pre-push`. |
-| Prompt review clock | `_meta/prompt-artifacts.json` tracks owners, review intervals, and removal tests for every active prompt surface. |
+| Live evals and push proof | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/` and records commit-bound proof via `_tools/test_proof.py`, enforced before push by `_tools/hooks/pre-push`. |
 
 The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
 

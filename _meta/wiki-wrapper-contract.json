@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "description": "Generated agent wiki shortcut wrappers; canonical behavior lives in workflows/.",
   "shortcuts": {
     "wiki-ask": {
@@ -14,7 +14,6 @@
     "wiki-capture": {
       "name": "wiki-capture",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/capture.md"
       ],
       "script_hint": null,
@@ -24,7 +23,6 @@
     "wiki-eval": {
       "name": "wiki-eval",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/eval.md"
       ],
       "script_hint": null,
@@ -34,7 +32,6 @@
     "wiki-export": {
       "name": "wiki-export",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/export.md"
       ],
       "script_hint": "_tools/wiki-run python3 _tools/export_wiki.py --dry-run",
@@ -53,7 +50,6 @@
     "wiki-lint": {
       "name": "wiki-lint",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/lint.md"
       ],
       "script_hint": null,
@@ -63,7 +59,6 @@
     "wiki-promote": {
       "name": "wiki-promote",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/artifact-promotion.md"
       ],
       "script_hint": null,
@@ -73,7 +68,6 @@
     "wiki-research": {
       "name": "wiki-research",
       "workflow_refs": [
-        "workflows/research/CONTEXT.md",
         "workflows/research/research.md"
       ],
       "script_hint": null,
@@ -83,7 +77,6 @@
     "wiki-setup": {
       "name": "wiki-setup",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/setup.md"
       ],
       "script_hint": null,
@@ -93,7 +86,6 @@
     "wiki-synthesize": {
       "name": "wiki-synthesize",
       "workflow_refs": [
-        "workflows/maintenance/CONTEXT.md",
         "workflows/maintenance/synthesize.md"
       ],
       "script_hint": null,

@@ -481,7 +481,7 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
                         )
                         if permission_mode != archived_mode:
                             errors.append(f"archive member mode does not match manifest: {path}")
-                if path in names:
+                if path in infos_by_name:
                     count = 0
                     member_digest = hashlib.sha256()
                     with zf.open(path) as member_stream:
@@ -524,15 +524,36 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
                 not isinstance(raw_sha, str) or not SHA256_RE.fullmatch(raw_sha)
             ):
                 errors.append("raw_artifact_manifest_sha256 must be null or lowercase SHA-256")
-            raw_member = next(
+            canonical_raw = next(
                 (
                     m
                     for m in members
                     if isinstance(m, dict)
-                    and m.get("path") in {"wiki/_state/raw-artifacts.json", "scripts/raw-artifacts.json"}
+                    and m.get("path") == "wiki/_state/raw-artifacts.json"
                 ),
                 None,
             )
+            legacy_raw = next(
+                (
+                    m
+                    for m in members
+                    if isinstance(m, dict)
+                    and m.get("path") == "scripts/raw-artifacts.json"
+                ),
+                None,
+            )
+            if canonical_raw is not None and legacy_raw is not None:
+                errors.append(
+                    "archive must not contain both wiki/_state/raw-artifacts.json and legacy scripts/raw-artifacts.json"
+                )
+            if (
+                "_meta/raw-buckets.json" in member_paths
+                and "scripts/raw-buckets.json" in member_paths
+            ):
+                errors.append(
+                    "archive must not contain both _meta/raw-buckets.json and legacy scripts/raw-buckets.json"
+                )
+            raw_member = canonical_raw if canonical_raw is not None else legacy_raw
             expected_raw_sha = raw_member.get("sha256") if raw_member is not None else None
             if raw_sha != expected_raw_sha:
                 errors.append("raw artifact manifest hash does not match its member")

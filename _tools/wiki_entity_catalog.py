@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
+from _strict_json import DuplicateJsonKeyError, load_strict_json
 from _wiki_parse import FrontmatterError, split_frontmatter
 
 
@@ -138,14 +138,9 @@ def load_entity_catalog(catalog_path: Path | None = None) -> EntityCatalog:
     """Load and fail closed on any catalog shape or vocabulary drift."""
     path = CATALOG_PATH if catalog_path is None else catalog_path
     try:
-        raw = json.loads(
-            path.read_text(encoding="utf-8"),
-            object_pairs_hook=reject_duplicate_json_keys,
-        )
+        raw = load_strict_json(path)
     except DuplicateJsonKeyError as exc:
         raise CatalogError(f"duplicate JSON key {exc.key!r}") from exc
-    except CatalogError:
-        raise
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CatalogError(f"cannot read entity catalog: {exc}") from exc
     if not isinstance(raw, dict):

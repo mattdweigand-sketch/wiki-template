@@ -8,10 +8,13 @@ import errno
 import fcntl
 import hashlib
 import os
+import re
 import secrets
 import stat
 from pathlib import Path
 from typing import Iterator
+
+SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class DurableFileError(OSError):
@@ -21,8 +24,21 @@ class DurableFileError(OSError):
 _UNSET = object()
 
 
+def is_strict_int(value: object) -> bool:
+    """Return True only for real ints (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _open_nofollow_flags(base: int) -> int:
@@ -354,12 +370,15 @@ def atomic_write_batch(
 
 __all__ = [
     "DurableFileError",
+    "SHA256_RE",
     "atomic_replace_bytes",
     "atomic_write_batch",
     "fsync_directory",
+    "is_strict_int",
     "read_regular_bytes",
     "require_safe_parent",
     "require_single_link_regular",
     "sha256_bytes",
+    "sha256_file",
     "stable_lock",
 ]

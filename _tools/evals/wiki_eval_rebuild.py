@@ -13,21 +13,18 @@ Runs against the fixture mini-wiki in _tools/evals/fixtures/wiki-rebuild/, copie
 into a system temp directory. Writes nothing inside the repo.
 """
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
+
+from eval_lib import EvalTestCase, NON_MARKDOWN_LINE_SEPARATORS, active_results
 
 import rebuild_referenced_by as rebuild
 from _durable_files import sha256_bytes
-from eval_lib import NON_MARKDOWN_LINE_SEPARATORS, Results
 from _wiki_parse import get_entity_pages
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,7 +56,7 @@ def referenced_by_section(text: str) -> str:
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     check = results.record
 
     # Pure in-memory plans over one synthetic page: Markdown ends a line at LF,
@@ -448,8 +445,13 @@ def main() -> int:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    return results.finish()
+    return 0
+
+
+class RebuildTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)

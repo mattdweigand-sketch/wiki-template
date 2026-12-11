@@ -49,6 +49,7 @@ class _RepositoryView:
     issues: tuple[str, ...] = ()
     revision: str | None = None
     raw_digests: Mapping[str, tuple[int, str]] = field(default_factory=dict)
+    allow_legacy: bool = False
 
 
 @dataclass(frozen=True)
@@ -269,7 +270,7 @@ def _stream_raw_digest(path: Path, expected_meta: os.stat_result) -> tuple[int, 
 
 
 def _live_view(
-    repo_root: Path, *, verify_bytes: bool = False, allow_legacy_paths: bool = False
+    repo_root: Path, *, verify_bytes: bool = False, allow_legacy: bool = False
 ) -> _RepositoryView:
     """Inspect live repo files, streaming raw/ SHA-256 digests without buffering 500MB in RAM."""
     files: dict[str, bytes] = {}
@@ -277,13 +278,12 @@ def _live_view(
     raw_digests: dict[str, tuple[int, str]] = {}
     issues: list[str] = []
 
-    manifest_rel = MANIFEST_PATH
-    if allow_legacy_paths and not (repo_root / manifest_rel).exists() and (repo_root / LEGACY_MANIFEST_PATH).exists():
-        manifest_rel = LEGACY_MANIFEST_PATH
-    buckets_rel = RAW_BUCKETS_PATH
-    if allow_legacy_paths and not (repo_root / buckets_rel).exists() and (repo_root / LEGACY_RAW_BUCKETS_PATH).exists():
-        buckets_rel = LEGACY_RAW_BUCKETS_PATH
-    small_candidates = [repo_root / manifest_rel, repo_root / buckets_rel]
+    small_candidates = [
+        repo_root / MANIFEST_PATH,
+        repo_root / RAW_BUCKETS_PATH,
+        repo_root / LEGACY_MANIFEST_PATH,
+        repo_root / LEGACY_RAW_BUCKETS_PATH,
+    ]
     source_root = repo_root / "wiki/sources"
     if source_root.is_dir() and not source_root.is_symlink():
         small_candidates.extend(sorted(source_root.glob("*.md")))
@@ -363,27 +363,46 @@ def _live_view(
     if cache_path is not None and (cache_dirty or set(new_cache) != set(old_cache)):
         _save_stat_cache(cache_path, new_cache)
 
-    return _RepositoryView(files, modes, tuple(issues), None, raw_digests)
+    return _RepositoryView(files, modes, tuple(issues), None, raw_digests, allow_legacy=allow_legacy)
+
+
+def _select_view_registry(
+    view: _RepositoryView,
+    canonical: str,
+    legacy: str,
+    *,
+    allow_legacy_paths: bool = False,
+) -> tuple[str, bytes | None, list[str]]:
+    can_fallback = allow_legacy_paths or view.allow_legacy
+    if canonical in view.files and legacy in view.files:
+        return canonical, None, [f"{canonical}: ambiguous duplicate with legacy {legacy}"]
+    if legacy in view.files and not can_fallback:
+        return legacy, None, [f"{legacy}: retired legacy registry path; move to {canonical}"]
+    if canonical in view.files:
+        return canonical, view.files[canonical], []
+    if can_fallback and legacy in view.files:
+        return legacy, view.files[legacy], []
+    return canonical, None, []
 
 
 def _selected_raw_buckets(
     view: _RepositoryView, *, allow_legacy_paths: bool = False
 ) -> tuple[set[str], list[str]]:
-    buckets_path = RAW_BUCKETS_PATH
-    content = view.files.get(buckets_path)
-    if content is None and allow_legacy_paths and LEGACY_RAW_BUCKETS_PATH in view.files:
-        buckets_path = LEGACY_RAW_BUCKETS_PATH
-        content = view.files.get(buckets_path)
+    label, content, dup_issues = _select_view_registry(
+        view, RAW_BUCKETS_PATH, LEGACY_RAW_BUCKETS_PATH, allow_legacy_paths=allow_legacy_paths
+    )
+    if dup_issues:
+        return set(), dup_issues
     if content is None:
-        return set(), [f"{RAW_BUCKETS_PATH}: missing"]
-    value, issues = _strict_json(content, buckets_path)
+        return set(), [f"{label}: missing"]
+    value, issues = _strict_json(content, label)
     if issues:
         return set(), issues
     if not isinstance(value, dict) or not isinstance(value.get("buckets"), dict):
-        return set(), [f"{buckets_path}: missing buckets object"]
+        return set(), [f"{label}: missing buckets object"]
     buckets = value["buckets"]
     if not all(isinstance(key, str) for key in buckets):
-        return set(), [f"{buckets_path}: bucket names must be strings"]
+        return set(), [f"{label}: bucket names must be strings"]
     return set(buckets), []
 
 
@@ -399,16 +418,16 @@ def _safe_raw_path(path: str, buckets: set[str]) -> bool:
 def _parse_manifest(
     view: _RepositoryView, *, allow_missing: bool, allow_legacy_paths: bool = False
 ) -> tuple[list[dict[str, object]], list[str]]:
-    manifest_path = MANIFEST_PATH
-    content = view.files.get(manifest_path)
-    if content is None and allow_legacy_paths and LEGACY_MANIFEST_PATH in view.files:
-        manifest_path = LEGACY_MANIFEST_PATH
-        content = view.files.get(manifest_path)
+    label, content, dup_issues = _select_view_registry(
+        view, MANIFEST_PATH, LEGACY_MANIFEST_PATH, allow_legacy_paths=allow_legacy_paths
+    )
+    if dup_issues:
+        return [], dup_issues
     if content is None:
         if allow_missing:
             return [], []
-        return [], [f"{MANIFEST_PATH}: missing"]
-    value, issues = _strict_json(content, manifest_path)
+        return [], [f"{label}: missing"]
+    value, issues = _strict_json(content, label)
     if issues:
         return [], issues
     canonical = (
@@ -416,14 +435,14 @@ def _parse_manifest(
         + b"\n"
     )
     if content != canonical:
-        issues.append(f"{manifest_path}: JSON is not canonical")
+        issues.append(f"{label}: JSON is not canonical")
     if not isinstance(value, dict) or set(value) != MANIFEST_FIELDS:
-        return [], issues + [f"{manifest_path}: fields must be artifacts and schema_version"]
+        return [], issues + [f"{label}: fields must be artifacts and schema_version"]
     if value.get("schema_version") != 1 or isinstance(value.get("schema_version"), bool):
-        issues.append(f"{manifest_path}: schema_version must be integer 1")
+        issues.append(f"{label}: schema_version must be integer 1")
     artifacts = value.get("artifacts")
     if not isinstance(artifacts, list):
-        return [], issues + [f"{manifest_path}: artifacts must be a list"]
+        return [], issues + [f"{label}: artifacts must be a list"]
     return artifacts, issues
 
 
@@ -443,12 +462,13 @@ def _source_raw_paths(
     paths: set[str] = set()
     issues: list[str] = []
     for item in source_items(block):
+        cleaned = re.sub(r"https?://\S+", "", item)
         matches = (
             [item.rstrip(".,:")]
             if item.startswith("raw/")
-            else [match.group(0).rstrip(".,:") for match in RAW_REPO_TOKEN_RE.finditer(item)]
+            else [match.group(0).rstrip(".,:") for match in RAW_REPO_TOKEN_RE.finditer(cleaned)]
         )
-        if "raw/" in item and not matches:
+        if "raw/" in cleaned and not matches:
             issues.append(f"{source_path}: unsafe raw path in sources")
         for match in matches:
             prefix = match.rstrip("/") + "/"
@@ -715,7 +735,7 @@ def validate_restored_provenance(repo_root: Path) -> tuple[str, ...]:
     """Validate one restored tree's complete raw/source closure without Git history."""
     try:
         _artifacts, issues = _validate_view(
-            _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy_paths=True),
+            _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy=True),
             allow_missing_manifest=False,
             require_raw_bytes=True,
             allow_legacy_paths=True,
@@ -723,6 +743,19 @@ def validate_restored_provenance(repo_root: Path) -> tuple[str, ...]:
         return issues
     except (OSError, ValueError) as exc:
         return (f"restored provenance validation failed: {exc}",)
+
+
+def _empty_prior_view(proposed: _RepositoryView) -> _RepositoryView:
+    if RAW_BUCKETS_PATH in proposed.files or LEGACY_RAW_BUCKETS_PATH not in proposed.files:
+        return _RepositoryView(
+            {RAW_BUCKETS_PATH: proposed.files.get(RAW_BUCKETS_PATH, b"")},
+            {RAW_BUCKETS_PATH: "100644"},
+        )
+    return _RepositoryView(
+        {LEGACY_RAW_BUCKETS_PATH: proposed.files[LEGACY_RAW_BUCKETS_PATH]},
+        {LEGACY_RAW_BUCKETS_PATH: "100644"},
+        allow_legacy=True,
+    )
 
 
 def validate_staged_provenance(repo_root: Path) -> tuple[str, ...]:
@@ -740,10 +773,7 @@ def validate_staged_provenance(repo_root: Path) -> tuple[str, ...]:
             head_ref = symbolic_head.stdout.decode("utf-8").strip()
             if _git(root, ("show-ref", "--verify", "--quiet", head_ref)).returncode != 1:
                 raise
-            baseline = _RepositoryView(
-                {RAW_BUCKETS_PATH: proposed.files.get(RAW_BUCKETS_PATH, b"")},
-                {RAW_BUCKETS_PATH: "100644"},
-            )
+            baseline = _empty_prior_view(proposed)
         return _validate_against_baseline(
             proposed,
             baseline,
@@ -781,15 +811,7 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
             return views[revision]
 
         def empty_prior(proposed: _RepositoryView) -> _RepositoryView:
-            buckets_key = (
-                RAW_BUCKETS_PATH
-                if RAW_BUCKETS_PATH in proposed.files
-                else LEGACY_RAW_BUCKETS_PATH
-            )
-            return _RepositoryView(
-                {buckets_key: proposed.files.get(buckets_key, b"")},
-                {buckets_key: "100644"},
-            )
+            return _empty_prior_view(proposed)
 
         head = view("HEAD")
         baseline = empty_prior(head) if initial_push else view(trusted_base)
@@ -810,7 +832,18 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
         revisions = _git(root, ("rev-list", "--reverse", "--topo-order", rev_range))
         if revisions.returncode != 0:
             raise ValueError("introduced Git history is unreadable")
-        validated_unchanged: set[str] = set()
+        validated_commits: set[str] = set()
+        if not initial_push:
+            _base_artifacts, base_view_issues = _validate_view(
+                baseline,
+                allow_missing_manifest=False,
+                require_raw_bytes=False,
+                allow_legacy_paths=True,
+            )
+            if not base_view_issues and not _tracked_raw_issues(baseline):
+                resolved_base = _git(root, ("rev-parse", "--verify", f"{trusted_base}^{{commit}}"))
+                if resolved_base.returncode == 0:
+                    validated_commits.add(resolved_base.stdout.decode("ascii", "replace").strip())
         for commit in revisions.stdout.decode("ascii").splitlines():
             if not commit:
                 continue
@@ -827,8 +860,13 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
                 raise ValueError("unexpected root commit inside an ancestral provenance range")
             proposed = view(commit)
             is_historical_non_head = commit != head.revision
-            baselines = [view(parent) for parent in parents] or [empty_prior(proposed)]
-            for prior in baselines:
+            parent_edges = (
+                [(parent, view(parent)) for parent in parents]
+                if parents
+                else [(None, empty_prior(proposed))]
+            )
+            commit_ok = True
+            for parent_sha, prior in parent_edges:
                 if (
                     initial_push
                     and MANIFEST_PATH not in proposed.files
@@ -838,14 +876,17 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
                 ):
                     # Historical template commits prior to raw-artifacts.json introduction:
                     # still enforce zero tracked raw files on every commit.
-                    issues.extend(f"{commit[:12]}: {issue}" for issue in _tracked_raw_issues(proposed))
+                    tracked_issues = _tracked_raw_issues(proposed)
+                    if tracked_issues:
+                        commit_ok = False
+                    issues.extend(f"{commit[:12]}: {issue}" for issue in tracked_issues)
                     continue
                 if (
-                    proposed.files == prior.files
+                    parent_sha in validated_commits
+                    and proposed.files == prior.files
                     and proposed.modes == prior.modes
                     and not proposed.issues
                     and not prior.issues
-                    and commit in validated_unchanged
                 ):
                     continue
                 edge_issues = _validate_against_baseline(
@@ -858,9 +899,13 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
                     proposed_allow_legacy_paths=is_historical_non_head,
                     baseline_allow_legacy_paths=True,
                 )
+                if edge_issues:
+                    commit_ok = False
                 issues.extend(f"{commit[:12]}: {issue}" for issue in edge_issues)
-                if not edge_issues:
-                    validated_unchanged.add(commit)
+            if commit_ok and (
+                MANIFEST_PATH in proposed.files or LEGACY_MANIFEST_PATH in proposed.files
+            ):
+                validated_commits.add(commit)
         return tuple(dict.fromkeys(issues))
     except (OSError, ValueError) as exc:
         return (f"provenance validation failed: {exc}",)
@@ -887,11 +932,10 @@ def _source_provenance_snapshot(
                 for member in artifact["files"]  # type: ignore[union-attr]
             ),
         )
-    manifest_bytes = (
-        view.files[MANIFEST_PATH]
-        if MANIFEST_PATH in view.files
-        else view.files[LEGACY_MANIFEST_PATH]
+    _label, manifest_bytes, _dup = _select_view_registry(
+        view, MANIFEST_PATH, LEGACY_MANIFEST_PATH, allow_legacy_paths=allow_legacy_paths
     )
+    assert manifest_bytes is not None
     return SourceProvenanceSnapshot(
         baseline_revision=baseline_revision,
         manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
@@ -924,7 +968,7 @@ def resolve_live_source_closure(repo_root: Path, source_slug: str) -> RawSourceC
 
 def resolve_restored_source_closure(repo_root: Path, source_slug: str) -> RawSourceClosure:
     """Validate offline provenance without Git and resolve one source page's raw closure."""
-    live = _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy_paths=True)
+    live = _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy=True)
     _artifacts, issues = _validate_view(
         live,
         allow_missing_manifest=False,
@@ -1012,7 +1056,7 @@ def write_backfill_manifest(repo_root: Path) -> tuple[int, int]:
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Validate raw artifact provenance.")
-    ap.add_argument("view", choices=("live", "staged", "ci", "backfill"))
+    ap.add_argument("view", choices=("live", "staged", "pre-commit", "ci", "backfill"))
     ap.add_argument("--repo-root", type=Path, default=None)
     ap.add_argument("--trusted-base")
     ap.add_argument("--write", action="store_true")
@@ -1051,6 +1095,14 @@ def main(argv: list[str] | None = None) -> int:
         issues = validate_live_provenance(root, verify_bytes=args.verify_bytes)
     elif args.view == "staged":
         issues = validate_staged_provenance(root)
+    elif args.view == "pre-commit":
+        live_issues = tuple(
+            f"live: {issue}" for issue in validate_live_provenance(root, verify_bytes=args.verify_bytes)
+        )
+        staged_issues = tuple(
+            f"staged: {issue}" for issue in validate_staged_provenance(root)
+        )
+        issues = (*live_issues, *staged_issues)
     elif not args.trusted_base:
         parser().error("ci view requires --trusted-base")
     else:

@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """Seeded evals for Tier-2 review signals and meta maintenance."""
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 from eval_lint_fixture import *
-from _wiki_parse import canonical_authored_text
+from _wiki_parse import canonical_authored_text, get_entity_pages
 
 # ---- Tier 2: quote mismatches (evidence check, deterministic half) ----
 FIXTURE_QUOTE = "The gamma fixture contains this exact sentence for verbatim quoting."
@@ -104,164 +99,6 @@ run_case(
     "quote-fragments-one-source-passes",
     lambda r: seed_split_quote(r, coherent=True),
     args=(), absent=("not found in cited source",),
-)
-
-# ---- Tier 2: current-state drift ----
-def seed_status_drift(root):
-    append(root, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n")
-    edit(
-        root,
-        "wiki/concepts/alpha.md",
-        "\n## Related pages\n",
-        "\nAlpha's authored body depends on [[beta]].\n\n## Related pages\n",
-    )
-
-
-run_case(
-    "status-drift-body-wikilink-fires",
-    seed_status_drift,
-    args=(), expect=("current-state drift", "concepts/alpha.md -> concepts/beta.md"),
-)
-run_case(
-    "status-drift-body-markdown-link-fires",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        edit(r, "wiki/concepts/alpha.md", "\n## Related pages\n",
-             "\nSee [beta](concepts/beta.md) in the authored body.\n\n## Related pages\n"),
-    ),
-    args=(), expect=("current-state drift", "concepts/alpha.md -> concepts/beta.md"),
-)
-run_case(
-    "status-drift-generic-related-label-skips",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(r, "wiki/concepts/alpha.md", "\n- Related: [[beta]]\n"),
-    ),
-    args=(), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-untyped-related-link-skips",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(r, "wiki/concepts/alpha.md", "\n- [[beta]]\n"),
-    ),
-    args=(), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-depends-on-related-link-fires",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(r, "wiki/concepts/alpha.md", "\n- Depends on: [[beta]]\n"),
-    ),
-    args=(), expect=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-supports-related-link-fires",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(r, "wiki/concepts/alpha.md", "\n- Supports: [[beta]]\n"),
-    ),
-    args=(), expect=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-owner-authority-ref-fires",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        add_authority(r, "wiki/concepts/alpha.md",
-                      "authority_kind: owner-page",
-                      "authority_ref: wiki/concepts/beta.md"),
-    ),
-    args=(), expect=("concepts/alpha.md -> concepts/beta.md",),
-)
-for quote in ('"', "'"):
-    run_case(
-        f"status-drift-quoted-owner-{quote}-fires",
-        lambda r, quote=quote: (
-            append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-            add_authority(r, "wiki/concepts/alpha.md",
-                          f"authority_kind: {quote}owner-page{quote}",
-                          f"authority_ref: {quote}wiki/concepts/beta.md{quote}"),
-        ),
-        args=(), expect=("concepts/alpha.md -> concepts/beta.md",),
-    )
-
-run_case(
-    "status-drift-skips-fresh",
-    lambda r: (
-        seed_status_drift(r),
-        edit(r, "wiki/concepts/alpha.md", "updated: 2026-06-01", "updated: 2026-06-21"),
-    ),
-    args=(), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-skips-same-day",
-    lambda r: (
-        seed_status_drift(r),
-        edit(r, "wiki/concepts/alpha.md", "updated: 2026-06-01", "updated: 2026-06-20"),
-    ),
-    args=(), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    # A [[link]] to an owner inside a code fence is a syntax example, not a
-    # drift edge: no pair may surface from it.
-    "status-drift-skips-code-fence-link",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(r, "wiki/concepts/alpha.md", "\n```\nExample: link [[beta]] like this.\n```\n"),
-    ),
-    args=(), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-skips-rich-code-links",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        append(
-            r,
-            "wiki/concepts/alpha.md",
-            "\nDouble ``[[beta]]``.\n~~~\n[[beta]]\n~~~\n"
-            "````python\n``` inner literal\n[[beta]]\n````\n",
-        ),
-    ),
-    args=(),
-    absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    "status-drift-suppressed",
-    lambda r: (
-        seed_status_drift(r),
-        write_adjudications(r, reviewed_status_drift=[
-            {"pair": ["concepts/alpha.md", "concepts/beta.md"],
-             "reason": "fixture", "date": "2026-06-17"}]),
-    ),
-    args=(), expect=("suppressed",), absent=("concepts/alpha.md -> concepts/beta.md",),
-)
-run_case(
-    # A sources/ page is a fixed artifact representation and is excluded as the
-    # stale side of status_drift, even when it references an owner with a newer
-    # Status note. gamma (updated 2026-06-01) references beta (Status 2026-06-20)
-    # and so would qualify, but must NOT be flagged. Reverting the sources/ skip
-    # flags "sources/gamma.md -> concepts/beta.md", so this fails when removed.
-    "status-drift-skips-source-stale-side",
-    lambda r: (
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-20):** Beta changed.\n"),
-        edit(r, "wiki/sources/gamma.md", "\n## Related pages\n",
-             "\nSource body depends on [[beta]].\n\n## Related pages\n"),
-    ),
-    args=(), expect_code=0,
-    absent=("sources/gamma.md -> concepts/beta.md",),
-)
-
-run_case(
-    "status-drift-durable-exception-survives-owner-edit",
-    lambda r: (
-        seed_status_drift(r),
-        write_adjudications(r, reviewed_status_drift=[{
-            "pair": ["concepts/alpha.md", "concepts/beta.md"],
-            "reason": "fixture durable exception", "date": "2026-06-17",
-        }]),
-        append(r, "wiki/concepts/beta.md", "\n**Status (2026-06-21):** Another owner update.\n"),
-    ),
-    args=(), expect=("suppressed",), absent=("concepts/alpha.md -> concepts/beta.md",),
 )
 
 # ---- Tier 2: compiled-page recompile candidates ----
@@ -370,19 +207,19 @@ run_case(
 for relative in ("concepts/alpha.md", "sources/gamma.md"):
     run_case(
         f"recompile-review-expires-on-authored-edit-{relative}",
-        lambda r: (seed_reviewed_recompile(r), append(r, f"wiki/{relative}", "\nAuthored change without a date change.\n")),
+        lambda r, relative=relative: (seed_reviewed_recompile(r), append(r, f"wiki/{relative}", "\nAuthored change without a date change.\n")),
         args=(), expect=("newer sources: sources/gamma.md", "missing or outdated authored digests"),
     )
     run_case(
         f"recompile-review-survives-generated-backlinks-{relative}",
-        lambda r: (seed_reviewed_recompile(r), append(r, f"wiki/{relative}", "\n## Referenced by\n\n- [[beta]]\n")),
+        lambda r, relative=relative: (seed_reviewed_recompile(r), append(r, f"wiki/{relative}", "\n## Referenced by\n\n- [[beta]]\n")),
         args=(), absent=("newer sources: sources/gamma.md", "missing or outdated authored digests"),
     )
 for digest_values in ({"compiled_sha256": "a" * 64},
                       {"compiled_sha256": "A" * 64, "source_sha256": "b" * 64}):
     run_case(
         f"recompile-review-malformed-digests-{digest_values}",
-        lambda r: write_adjudications(r, reviewed_recompile_candidates=[{
+        lambda r, digest_values=digest_values: write_adjudications(r, reviewed_recompile_candidates=[{
             "pair": ["concepts/alpha.md", "sources/gamma.md"],
             "reason": "fixture", "date": "2026-06-26", **digest_values,
         }]),
@@ -392,7 +229,7 @@ for pair, fragment in ((["concepts/missing.md", "sources/gamma.md"], "missing co
                        (["concepts/alpha.md", "concepts/beta.md"], "source page must be under sources")):
     run_case(
         f"legacy-recompile-review-reference-error-{pair}",
-        lambda r: write_adjudications(r, reviewed_recompile_candidates=[{
+        lambda r, pair=pair: write_adjudications(r, reviewed_recompile_candidates=[{
             "pair": pair, "reason": "fixture", "date": "2026-06-26",
         }]),
         expect_code=1, expect=("adjudication-stale", fragment),
@@ -488,32 +325,6 @@ run_case(
     args=(), expect=("reviewed_glossary_volatile: Alpha Term -> not yet",),
 )
 
-# ---- Tier 2: authority metadata adoption and owner registry alignment ----
-run_case(
-    "authority-missing-registered-owner-fires",
-    None,
-    args=(), expect=("pages likely needing authority metadata",
-                     "concepts/beta.md: registered current-state owner"),
-)
-run_case(
-    "authority-owner-mismatch-fires",
-    lambda r: add_authority(r, "wiki/concepts/alpha.md",
-                            "authority_kind: owner-page",
-                            "authority_ref: wiki/concepts/delta-one.md"),
-    args=(), expect=("authority owner-page refs not registered in current-state owners",
-                     "concepts/alpha.md: authority_ref wiki/concepts/delta-one.md "
-                     "is not registered"),
-)
-run_case(
-    "authority-missing-suppressed-by-adjudication",
-    lambda r: write_adjudications(r, reviewed_authority_missing=[
-        {"page": "concepts/beta.md", "reason": "fixture no-change",
-         "date": "2026-07-04"}]),
-    args=(), expect=("suppressed",),
-    absent=("concepts/beta.md: registered current-state owner",
-            "reviewed_authority_missing: concepts/beta.md"),
-)
-
 # ---- Tier 2: candidates and suppression ----
 run_case(
     "orphan-and-crossref-surface",
@@ -571,277 +382,19 @@ run_case(
     args=(), absent=("concepts/alpha.md  +  concepts/beta.md",),
 )
 
-# ---- Tier 2: record-isolation ----
-HOME_RECORD_BODY = (
-    "This fixture source represents a concrete post-close home-service record "
-    "for the Harbor House operations cluster. It is deliberately long enough to "
-    "avoid the thin-page signal so the isolation check can be tested without "
-    "incidental noise from short content. The record should be represented in "
-    "the records index and consumed by at least one non-source operating page, "
-    "because a source summary alone does not update the live home operations "
-    "surface. The exact maintenance, follow-up, vendor, or contradiction update "
-    "remains a judgment call for the maintainer, while this signal only checks "
-    "that the source has not been left isolated."
-)
-
-
-def add_raw_file(root, raw_ref):
-    buckets_path = root / "_meta" / "raw-buckets.json"
-    buckets = json.loads(buckets_path.read_text())
-    parts = Path(raw_ref).parts
-    assert len(parts) >= 2 and parts[0] == "raw", f"bad raw ref: {raw_ref}"
-    buckets.setdefault("buckets", {})[parts[1]] = f"fixture {parts[1]} records"
-    buckets_path.write_text(json.dumps(buckets))
-    p = root / raw_ref
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("fixture home record")
-
-
-def register_home_records(root, **updates):
-    """Update the sandbox's wiki/_state/home-records.json, mirroring how the live
-    registry is extended: builders register the records page and consumers they
-    create, so Tier-1's existence validation and the Tier-2 signal both see the
-    same graph the case constructed."""
-    p = root / "wiki" / "_state" / "home-records.json"
-    reg = json.loads(p.read_text())
-    for key, value in updates.items():
-        if key == "consumer_slugs" and isinstance(value, list):
-            reg[key] = sorted(set(reg[key]) | set(value))
-        else:
-            reg[key] = value  # non-list passthrough lets shape cases seed bad data
-    p.write_text(json.dumps(reg))
-
-
-def write_home_record_source(root, *, link_records=True, name="home-service-record",
-                             candidate=True, source_ref=None, tags=None):
-    if source_ref is None:
-        source_ref = (f"raw/real-estate/harbor-house-home-records/{name}.pdf"
-                      if candidate else None)
-    if source_ref:
-        add_raw_file(root, source_ref)
-    tags = tags or (
-        "[real-estate, home-services, harbor-house]"
-        if candidate else "[real-estate, harbor-house]"
-    )
-    sources = f'["{source_ref}"]' if source_ref else '["experience: tag-only fixture"]'
-    related = f"\n## Related pages\n\n- Related: [[harbor-house-records]]\n" if link_records else ""
-    p = root / "wiki" / "sources" / f"{name}.md"
-    p.write_text(
-        f'---\ntitle: "Home Service Record"\ntype: source\ncreated: 2026-06-01\n'
-        f'updated: 2026-06-01\nsources: {sources}\ntags: {tags}\n'
-        'confidence: medium\nsource_type: other\nagent_use_cases:\n'
-        '  - lint eval fixture\n---\n\n'
-        f'{HOME_RECORD_BODY}{related}'
-    )
-    add_index_row(root, f"sources/{name}.md", "fixture home service record")
-
-
-def write_records_index(root, *, link_source=True, generated_only=False,
-                        source_name="home-service-record"):
-    register_home_records(root, records_slug="harbor-house-records")
-    (root / "wiki" / "properties").mkdir(exist_ok=True)
-    authored = f"\n## Related pages\n\n- Related: [[{source_name}]]\n" if link_source and not generated_only else ""
-    generated = f"\n## Referenced by\n\n**sources/**  [[{source_name}]]\n" if generated_only else ""
-    (root / "wiki" / "properties" / "harbor-house-records.md").write_text(
-        '---\ntitle: "Harbor House Records"\ntype: property\ncreated: 2026-06-01\n'
-        'updated: 2026-06-01\nsources: ["experience: lint eval fixture"]\n'
-        'tags: [fixture, harbor-house]\nconfidence: medium\n'
-        'agent_use_cases:\n  - lint eval fixture\n---\n\n'
-        'This fixture records index owns filing for concrete Harbor House home '
-        'records. It is dense enough to avoid thin-page noise while still '
-        'serving only as a routing surface for the isolation check.\n\n'
-        '## Open questions / gaps\n\n- Fixture page; no real questions.\n'
-        f'{generated}{authored}'
-    )
-    add_index_row(root, "properties/harbor-house-records.md", "fixture records index")
-
-
-def write_home_operations_consumer(root, source_name="home-service-record"):
-    register_home_records(root, consumer_slugs=["harbor-house-home-operations"])
-    (root / "wiki" / "properties").mkdir(exist_ok=True)
-    (root / "wiki" / "properties" / "harbor-house-home-operations.md").write_text(
-        '---\ntitle: "Harbor House Home Operations"\ntype: property\n'
-        'created: 2026-06-01\nupdated: 2026-06-01\n'
-        'sources: ["experience: lint eval fixture"]\n'
-        'tags: [fixture, harbor-house]\nconfidence: medium\n'
-        'agent_use_cases:\n  - lint eval fixture\n---\n\n'
-        f'This operations fixture consumes [[{source_name}]] as an authored '
-        'non-source page so the source is integrated into the operating graph. '
-        'The page is intentionally concise but long enough to remain out of the '
-        'thin-page signal and preserve isolation for the home-record test.\n\n'
-        '## Open questions / gaps\n\n- Fixture page; no real questions.\n'
-    )
-    add_index_row(root, "properties/harbor-house-home-operations.md", "fixture operations")
-
-
-def write_peer_source(root, source_name="home-service-record"):
+# ---- Tier 2: unconsumed source pages (general isolation invariant) ----
+def write_peer_source(root, source_name="gamma"):
     (root / "wiki" / "sources" / "peer-source.md").write_text(
         '---\ntitle: "Peer Source"\ntype: source\ncreated: 2026-06-01\n'
         'updated: 2026-06-01\nsources: ["experience: lint eval fixture"]\n'
         'tags: [fixture]\nconfidence: medium\nsource_type: notes\n'
         'agent_use_cases:\n  - lint eval fixture\n---\n\n'
         f'This peer source links [[{source_name}]], but source-to-source links '
-        'must not satisfy the home-record consumption invariant.\n'
+        'must not satisfy the consumption invariant.\n'
     )
     add_index_row(root, "sources/peer-source.md", "fixture peer source")
 
 
-def seed_home_record_isolation(root, **kwargs):
-    write_home_record_source(root, **{k: v for k, v in kwargs.items()
-                                     if k in {"link_records", "name", "candidate"}})
-    write_records_index(root, **{k: v for k, v in kwargs.items()
-                                if k in {"link_source", "generated_only", "source_name"}})
-
-
-run_case(
-    "home-record-isolation-records-only-fires",
-    lambda r: seed_home_record_isolation(r),
-    args=(), sync_provenance=True, expect=("home-record sources not consumed",
-                     "sources/home-service-record.md: no authored non-source operations consumer"),
-)
-run_case(
-    "home-record-isolation-source-link-missing-fires",
-    lambda r: (
-        write_home_record_source(r, link_records=False),
-        write_records_index(r),
-        write_home_operations_consumer(r),
-    ),
-    args=(), sync_provenance=True,
-    expect=("source page does not link [[harbor-house-records]]",),
-)
-run_case(
-    "home-record-isolation-records-page-missing-fires",
-    lambda r: (
-        write_home_record_source(r, link_records=False),
-        write_home_operations_consumer(r),
-        # Registry names the records page but nothing created it: Tier-1 fails
-        # loudly on the missing page AND the Tier-2 signal still reports why.
-        register_home_records(r, records_slug="harbor-house-records"),
-    ),
-    args=(), expect_code=1,
-    expect=("entry references missing page 'harbor-house-records'",
-            "source page does not link [[harbor-house-records]]",
-            "not registered from [[harbor-house-records]]"),
-)
-run_case(
-    "home-record-isolation-raw-folder-without-tag-fires",
-    lambda r: (
-        seed_home_record_isolation(r),
-        edit(r, "wiki/sources/home-service-record.md",
-             "tags: [real-estate, home-services, harbor-house]",
-             "tags: [real-estate]"),
-    ),
-    args=(), sync_provenance=True,
-    expect=("sources/home-service-record.md: no authored non-source operations consumer",),
-)
-run_case(
-    "home-record-isolation-raw-purchases-service-fires",
-    lambda r: (
-        write_home_record_source(
-            r,
-            name="utility-order",
-            source_ref="raw/purchases/utility-order.pdf",
-            tags="[real-estate, utilities, harbor-house]",
-        ),
-        write_records_index(r, source_name="utility-order"),
-    ),
-    args=(), sync_provenance=True,
-    expect=("sources/utility-order.md: no authored non-source operations consumer",),
-)
-run_case(
-    "home-record-isolation-purchase-transaction-service-fires",
-    lambda r: (
-        write_home_record_source(
-            r,
-            name="pest-contract",
-            source_ref=("raw/real-estate/harbor-house-purchase-transaction/"
-                        "pest-contract.pdf"),
-            tags="[real-estate, pest-control, harbor-house]",
-        ),
-        write_records_index(r, source_name="pest-contract"),
-    ),
-    args=(), sync_provenance=True,
-    expect=("sources/pest-contract.md: no authored non-source operations consumer",),
-)
-run_case(
-    "home-record-isolation-purchase-without-marker-not-in-scope",
-    lambda r: (
-        write_home_record_source(
-            r,
-            name="purchase-no-marker",
-            source_ref=("raw/real-estate/harbor-house-purchase-transaction/"
-                        "purchase-no-marker.pdf"),
-            tags="[real-estate, harbor-house]",
-        ),
-        write_records_index(r, source_name="purchase-no-marker"),
-    ),
-    args=(), sync_provenance=True, absent=("sources/purchase-no-marker.md:",),
-)
-run_case(
-    "home-record-isolation-valid-consumer-passes",
-    lambda r: (
-        seed_home_record_isolation(r),
-        write_home_operations_consumer(r),
-    ),
-    args=(), sync_provenance=True, absent=("sources/home-service-record.md:",),
-)
-run_case(
-    "home-record-isolation-generated-backlink-does-not-count",
-    lambda r: (
-        write_home_record_source(r),
-        write_records_index(r, link_source=False, generated_only=True),
-        write_home_operations_consumer(r),
-    ),
-    args=(), sync_provenance=True,
-    expect=("not registered from [[harbor-house-records]]",),
-)
-run_case(
-    "home-record-isolation-peer-source-does-not-count",
-    lambda r: (
-        seed_home_record_isolation(r),
-        write_peer_source(r),
-    ),
-    args=(), sync_provenance=True,
-    expect=("sources/home-service-record.md: no authored non-source operations consumer",),
-)
-run_case(
-    "home-record-isolation-tag-only-not-in-scope",
-    lambda r: (
-        write_home_record_source(r, name="tag-only-harbor-house", candidate=False),
-        write_records_index(r, link_source=False, source_name="tag-only-harbor-house"),
-        write_home_operations_consumer(r, source_name="tag-only-harbor-house"),
-        append(r, "wiki/concepts/alpha.md", "- Related: [[tag-only-harbor-house]]\n"),
-    ),
-    args=(), absent=("sources/tag-only-harbor-house.md:",),
-)
-run_case(
-    "home-record-isolation-suppressed",
-    lambda r: (
-        seed_home_record_isolation(r),
-        write_adjudications(r, reviewed_home_record_isolation=[
-            {"page": "sources/home-service-record.md",
-             "reason": "fixture no-update", "date": "2026-06-24"}]),
-    ),
-    args=(), sync_provenance=True,
-    expect=("suppressed",), absent=("sources/home-service-record.md:",),
-)
-run_case(
-    # An adjudicated home record whose source is now fully integrated is no
-    # longer a candidate, so its entry must surface as DEAD, not as "used".
-    "home-record-adjudication-dead-when-integrated",
-    lambda r: (
-        seed_home_record_isolation(r),
-        write_home_operations_consumer(r),
-        write_adjudications(r, reviewed_home_record_isolation=[
-            {"page": "sources/home-service-record.md",
-             "reason": "fixture no-update", "date": "2026-06-24"}]),
-    ),
-    args=(), sync_provenance=True,
-    expect=("reviewed_home_record_isolation: sources/home-service-record.md",),
-    absent=("sources/home-service-record.md:",),
-)
-
-# ---- Tier 2: unconsumed source pages (general isolation invariant) ----
 UNCONSUMED_LABEL = ("source pages not consumed by any non-source entity page "
                     "(wire an authored link or adjudicate)")
 UNCONSUMED_GAMMA = ("sources/gamma.md: no authored link from any non-source "
@@ -1053,19 +606,16 @@ run_case(
                      "accepted_orphans: concepts/alpha.md"),
 )
 run_case(
-    # Dormant-by-design categories (hub_pages, reviewed_status_drift) suppress
-    # event-driven candidates that legitimately go quiet between events; they
-    # are excluded from the dead-entry report (decided 2026-07-02).
+    # Dormant-by-design category (hub_pages) suppresses event-driven candidates
+    # that legitimately go quiet between events; it is excluded from the
+    # dead-entry report (decided 2026-07-02).
     "adjudication-dead-skips-dormant-categories",
     lambda r: write_adjudications(
         r,
         hub_pages=[{"page": "concepts/alpha.md", "reason": "fixture",
                     "date": "2026-06-11"}],
-        reviewed_status_drift=[{"pair": ["concepts/alpha.md", "concepts/beta.md"],
-                                "reason": "fixture", "date": "2026-06-11"}],
     ),
-    args=(), absent=("hub_pages: concepts/alpha.md",
-                     "reviewed_status_drift: concepts/alpha.md"),
+    args=(), absent=("hub_pages: concepts/alpha.md",),
 )
 
 
@@ -1231,4 +781,7 @@ run_case(
 )
 
 
-raise SystemExit(finish_lint_eval())
+LintSignalsTests = build_lint_testcase("LintSignalsTests")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

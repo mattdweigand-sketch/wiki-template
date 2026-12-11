@@ -19,34 +19,43 @@ from _wiki_parse import (
     evidentiary_view,
     parse_log_entry_type,
 )
-from review_due import REVIEW_BY_RE
+from review_due import parse_review_by
 from wiki_lint_adjudications import Adjudications, glossary_entry_lines, normalize_quote
 from wiki_lint_contract import (
     DATE_RE,
     LOG_ROTATION_WARN_BYTES,
     LOG_ROTATION_WARN_LINES,
+    STATUS_RE,
     VOLATILE_STATUS_RE,
     WIKI_ROOT,
 )
 from wiki_lint_frontmatter import nonblocking_frontmatter_block, source_items, source_repo_references, tokens
-from wiki_lint_current_state import (
-    CurrentStateOwnerRegistry,
-    frontmatter_updated_date,
-    latest_status_date_parsed,
-    load_current_state_owner_registry,
-    signal_authority_missing,
-    signal_authority_owner_mismatch,
-    signal_owner_registry_empty,
-    signal_owner_self_drift,
-    signal_owner_status_missing,
-    signal_status_drift,
-)
-from wiki_lint_home_records import (
-    HomeRecordIsolationPolicy,
-    load_home_record_isolation_policy,
-    signal_home_record_isolation,
-)
 from wiki_lint_repository_checks import parse_sourcing_queue_count_markers
+
+
+def _latest_status_date_parsed(parsed: ParsedPage) -> date | None:
+    view = parsed.authored_link_view if not parsed.fm_error else ""
+    if parsed.fm_error:
+        try:
+            view = authored_link_view(parsed.text)
+        except FrontmatterError:
+            return None
+    values: list[date] = []
+    for value in STATUS_RE.findall(view):
+        try:
+            values.append(date.fromisoformat(value))
+        except ValueError:
+            continue
+    return max(values) if values else None
+
+
+def _frontmatter_updated_date(frontmatter: dict[str, str] | None) -> date | None:
+    if not frontmatter or not frontmatter.get("updated"):
+        return None
+    try:
+        return date.fromisoformat(frontmatter["updated"])
+    except ValueError:
+        return None
 
 # A quoted span followed by an inline source citation, e.g.
 #   "exact words from the source" (source: [[some-page]])
@@ -213,8 +222,6 @@ class Tier2Context:
         "adj_used",
         "parsed_pages",
         "meta_texts",
-        "owner_registry",
-        "home_policy",
     )
 
     pages: list[Path]
@@ -225,27 +232,21 @@ class Tier2Context:
     adj_used: Adjudications
     parsed_pages: dict[Path, ParsedPage]
     meta_texts: dict[str, str] | None
-    owner_registry: CurrentStateOwnerRegistry
-    home_policy: tuple[HomeRecordIsolationPolicy | None, str | None]
 
     def __init__(
         self,
         pages: list[Path],
-        valid_slugs: Collection[str],
         adjudicated: Adjudications,
         *,
         parsed_pages: dict[Path, ParsedPage] | None = None,
         meta_texts: dict[str, str] | None = None,
     ) -> None:
-        _ = valid_slugs
         self.pages = pages
         self.data = {}
         self.inbound = {p: 0 for p in pages}
         self.outbound = {}
         self.parsed_pages = dict(parsed_pages) if parsed_pages is not None else {}
         self.meta_texts = meta_texts
-        self.owner_registry = load_current_state_owner_registry()
-        self.home_policy = load_home_record_isolation_policy()
         for p in pages:
             parsed = self.parsed_pages.get(p)
             if parsed is None:
@@ -269,8 +270,8 @@ class Tier2Context:
             else:
                 ab = parsed.evidentiary_view
                 link_view = parsed.authored_link_view
-            status_date = latest_status_date_parsed(parsed)
-            dates = [d for d in (frontmatter_updated_date(fm), status_date)
+            status_date = _latest_status_date_parsed(parsed)
+            dates = [d for d in (_frontmatter_updated_date(fm), status_date)
                      if d is not None]
             self.data[p] = {
                 "fm": fm or {},
@@ -497,7 +498,7 @@ def signal_recompile_candidates(ctx: Tier2Context) -> Tier2SignalResult:
             source = matches[0]
             if source.parent.name != "sources":
                 continue
-            source_updated = frontmatter_updated_date(ctx.data[source]["fm"])
+            source_updated = _frontmatter_updated_date(ctx.data[source]["fm"])
             if source_updated is None or source_updated <= page_freshness:
                 continue
             source_rel = str(source.relative_to(WIKI_ROOT))
@@ -611,24 +612,9 @@ def signal_review_due(ctx: Tier2Context) -> Tier2SignalResult:
     today = date.today()
     due: list[tuple[int, str, str]] = []
     for p in ctx.pages:
-        parsed = ctx.parsed_pages.get(p)
-        fm_block = parsed.fm_block if parsed is not None else ""
-        if not fm_block:
-            continue
-        m = REVIEW_BY_RE.search(fm_block)
-        if not m:
-            continue
-        val = m.group(1).strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-            val = val[1:-1].strip()
-        if not val or not DATE_RE.match(val):
-            continue
-        try:
-            review_by = date.fromisoformat(val)
-        except ValueError:
-            continue
-        if review_by <= today:
-            due.append(((today - review_by).days, str(p.relative_to(WIKI_ROOT)), val))
+        review_by, _invalid = parse_review_by(ctx.data[p]["fm"])
+        if review_by is not None and review_by <= today:
+            due.append(((today - review_by).days, str(p.relative_to(WIKI_ROOT)), review_by.isoformat()))
     due.sort(reverse=True)
     return ([f"{rel} (review_by {val}, {overdue} day(s) overdue)"
              for overdue, rel, val in due], 0)
@@ -655,10 +641,10 @@ def signal_adjudication_dead(ctx: Tier2Context) -> Tier2SignalResult:
     registry position, because it reads which entries those signals actually
     consumed via ctx.adj_used.
 
-    hub_pages and reviewed_status_drift are excluded on purpose: they suppress
-    event-driven candidates that can legitimately go quiet between events and
-    re-fire later, so "suppressed nothing this run" says nothing about whether
-    the entry is inert. The lint workflow documents the exclusion."""
+    hub_pages is excluded on purpose: it suppresses event-driven candidates that
+    can legitimately go quiet between events and re-fire later, so "suppressed
+    nothing this run" says nothing about whether the entry is inert. The lint
+    workflow documents the exclusion."""
     out = []
     names = {
         "orphans": "accepted_orphans",
@@ -666,8 +652,6 @@ def signal_adjudication_dead(ctx: Tier2Context) -> Tier2SignalResult:
         "duplicates": "reviewed_near_duplicates", "quotes": "reviewed_quotes",
         "recompile": "reviewed_recompile_candidates",
         "recompile_inactive": "reviewed_recompile_candidates (missing or outdated authored digests)",
-        "home_records": "reviewed_home_record_isolation",
-        "authority_missing": "reviewed_authority_missing",
         "glossary_volatile": "reviewed_glossary_volatile",
         "unconsumed_sources": "reviewed_unconsumed_sources",
     }
@@ -693,18 +677,11 @@ TIER2_SIGNALS: tuple[tuple[str, str, Tier2Signal], ...] = (
     ("thin", "thin pages (<80 words)", signal_thin),
     ("confidence_upgrade", "confidence:low with >=2 inbound (upgrade?)", signal_confidence_upgrade),
     ("missing_related", "missing cross-refs (link profiles >=50% overlapping, not linked)", signal_missing_related),
-    ("home_record_isolation", "home-record sources not consumed by operations pages", signal_home_record_isolation),
     ("unconsumed_sources", "source pages not consumed by any non-source entity page (wire an authored link or adjudicate)", signal_unconsumed_sources),
     ("log_rotation_due", "log rotation due", signal_log_rotation_due),
     ("sourcing_queue_count_drift", "sourcing queue entity count drift", signal_sourcing_queue_count_drift),
-    ("status_drift", "current-state drift (page older than a newer Status note on an owner page it references)", signal_status_drift),
     ("recompile_candidates", "compiled pages with newer source inputs (review for no-change, small update, or recompile)", signal_recompile_candidates),
     ("glossary_volatile_status", "glossary entries restating volatile status (rewrite to a dated fact or delegate to the owner page)", signal_glossary_volatile_status),
-    ("authority_missing", "pages likely needing authority metadata but lacking authority_kind", signal_authority_missing),
-    ("authority_owner_mismatch", "authority owner-page refs not registered in current-state owners", signal_authority_owner_mismatch),
-    ("owner_status_missing", "current-state owners with no parseable **Status (date)** note (add one or retire from the registry)", signal_owner_status_missing),
-    ("owner_self_drift", "current-state owners whose **Status (date)** note is newer than their own updated: date (bump updated:)", signal_owner_self_drift),
-    ("owner_registry_empty", "current-state owner registry empty while the corpus has pages (drift detection disabled)", signal_owner_registry_empty),
     ("review_due", "outcome reviews due (review_by has passed; run the review workflow)", signal_review_due),
     ("synthesis_due", "ingest burst with no synthesis pass following (consider a synthesize run)", signal_synthesis_due),
     # adjudication_dead's row sets its report position; run_tier2_lint() computes it
@@ -716,7 +693,6 @@ TIER2_SIGNALS: tuple[tuple[str, str, Tier2Signal], ...] = (
 
 def run_tier2_lint(
     entity_pages: Sequence[Path],
-    valid_slugs: Collection[str],
     adjudicated: Adjudications,
     *,
     parsed_pages: dict[Path, ParsedPage] | None = None,
@@ -725,7 +701,6 @@ def run_tier2_lint(
     """Compute every ranked signal from one shared corpus context."""
     ctx = Tier2Context(
         list(entity_pages),
-        valid_slugs,
         adjudicated,
         parsed_pages=parsed_pages,
         meta_texts=meta_texts,

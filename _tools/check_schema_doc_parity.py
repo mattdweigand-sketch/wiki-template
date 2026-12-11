@@ -78,16 +78,6 @@ def _markdown_files(repo_root: Path) -> list[str]:
     return sorted(line for line in proc.stdout.splitlines() if line)
 
 
-def _standalone_parity_enum_comment(line: str) -> str | None:
-    stripped = line.strip()
-    if not COMMENT_RE.fullmatch(stripped):
-        return None
-    lowered = stripped.lower()
-    if "parity" in lowered and "enum" in lowered:
-        return stripped
-    return None
-
-
 def _clean_token(token: str) -> str:
     token = token.strip()
     token = token.replace("\\`", "`").replace("**", "")

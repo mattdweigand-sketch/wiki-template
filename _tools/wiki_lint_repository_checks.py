@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -32,6 +33,7 @@ from wiki_lint_contract import (
     LEGACY_RESTORED_ROOT_DIRS,
     LEGACY_RESTORED_ROOT_FILES,
     LEGACY_RESTORED_WIKI_FILES,
+    LEGACY_RESTORED_WIKI_STATE_FILES,
     LintFailures,
     RAW_ALLOWED_FILES,
     ROOT_ALLOWED_DIRS,
@@ -142,10 +144,19 @@ def check_folder_structure(*, restored_tree: bool = False) -> LintFailures:
         if restored_tree
         else WIKI_ALLOWED_FILES
     )
+    allowed_wiki_state_files = (
+        WIKI_STATE_ALLOWED_FILES | LEGACY_RESTORED_WIKI_STATE_FILES
+        if restored_tree
+        else WIKI_STATE_ALLOWED_FILES
+    )
 
-    for p in sorted(Path(".").rglob(".DS_Store")):
-        if ".git" in p.parts:
-            continue
+    ds_store_paths: list[Path] = []
+    skip_dirs = {".git", "raw", "tmp", "deliverables", ".venv", "__pycache__"}
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        if ".DS_Store" in filenames:
+            ds_store_paths.append(Path(dirpath) / ".DS_Store")
+    for p in sorted(ds_store_paths):
         fails.append(("os-metadata", str(p), "remove Finder metadata file"))
 
     for p in sorted(Path(".").iterdir()):
@@ -174,7 +185,7 @@ def check_folder_structure(*, restored_tree: bool = False) -> LintFailures:
                             entry_rel = str(entry)
                             if entry.is_symlink() or not entry.is_file():
                                 fails.append(("wiki-structure", entry_rel, "unexpected wiki/_state/ entry"))
-                            elif entry.name not in WIKI_STATE_ALLOWED_FILES:
+                            elif entry.name not in allowed_wiki_state_files:
                                 fails.append(("wiki-structure", entry_rel, "unexpected wiki/_state/ file"))
                     elif name == "_archive":
                         for entry in sorted(p.rglob("*")):
@@ -354,7 +365,7 @@ def check_stray_tool_tags(
             except (UnicodeDecodeError, OSError):
                 continue
         rel = str(p.relative_to(WIKI_ROOT))
-        for i, line in enumerate(text.splitlines(), 1):
+        for i, line in enumerate(authored_body_view(text).splitlines(), 1):
             stripped = line.strip()
             if stripped in STRAY_TAG_EXACT or stripped.startswith("<parameter"):
                 fails.append(("stray-tag", rel,
@@ -755,11 +766,18 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
     known_keys = {
         "accepted_orphans", "hub_pages", "skipped_crossref_pairs",
         "reviewed_confidence_low", "reviewed_near_duplicates",
-        "reviewed_status_drift", "reviewed_quotes",
-        "reviewed_home_record_isolation", "reviewed_recompile_candidates",
-        "reviewed_authority_missing", "reviewed_glossary_volatile",
-        "reviewed_unconsumed_sources",
+        "reviewed_quotes", "reviewed_recompile_candidates",
+        "reviewed_glossary_volatile", "reviewed_unconsumed_sources",
     }
+    retired_restored_page_keys = (
+        "reviewed_home_record_isolation",
+        "reviewed_authority_missing",
+    )
+    retired_restored_pair_keys = (
+        "reviewed_status_drift",
+    )
+    if restored_tree:
+        known_keys |= set(retired_restored_page_keys) | set(retired_restored_pair_keys)
     unknown = sorted(k for k in set(raw) - known_keys if not k.startswith("_"))
     if unknown:
         return {}, ("unknown top-level category key(s): " + ", ".join(unknown)
@@ -785,15 +803,21 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
                     f"every '{key}' entry needs a real calendar 'date' "
                     f"(got {date_value!r})"
                 )
-    for key in ("accepted_orphans", "hub_pages", "reviewed_confidence_low",
-                "reviewed_home_record_isolation",
-                "reviewed_authority_missing", "reviewed_unconsumed_sources"):
+    page_keys = (
+        "accepted_orphans", "hub_pages", "reviewed_confidence_low",
+        "reviewed_unconsumed_sources",
+        *(retired_restored_page_keys if restored_tree else ()),
+    )
+    for key in page_keys:
         for e in raw.get(key, []):
             if not isinstance(e, dict) or not isinstance(e.get("page"), str):
                 return {}, f"every '{key}' entry needs a string 'page' field"
-    for key in ("skipped_crossref_pairs", "reviewed_near_duplicates",
-                "reviewed_status_drift",
-                "reviewed_recompile_candidates"):
+    pair_keys = (
+        "skipped_crossref_pairs", "reviewed_near_duplicates",
+        "reviewed_recompile_candidates",
+        *(retired_restored_pair_keys if restored_tree else ()),
+    )
+    for key in pair_keys:
         for e in raw.get(key, []):
             pair = e.get("pair") if isinstance(e, dict) else None
             if not (isinstance(pair, list) and len(pair) == 2

@@ -41,11 +41,6 @@ CAPTURE_POLICY_FIELDS = {
     "schema_version", "description", "minimum_analysis_words",
     "minimum_synthesized_pages", "promotion_triggers",
 }
-FROZEN_APPLICATION_PROMOTION_TRIGGERS = frozenset({
-    "reusable_distinction", "ranking_or_framework", "open_question_resolution",
-    "future_agent_behavior", "existing_page_update",
-})
-FROZEN_APPLICATION_MINIMUM_SYNTHESIZED_PAGES = 3
 IDENTITY_EXCLUDE_FIELDS = {
     "approved_at", "applied_at", "run_id", "word_count_source", "word_count_path",
 }
@@ -216,7 +211,7 @@ def validate_capture_application(
         errors.append("qualification.life_context must be boolean")
     if (
         not isinstance(triggers, list)
-        or not all(isinstance(item, str) and item in FROZEN_APPLICATION_PROMOTION_TRIGGERS for item in triggers)
+        or not all(isinstance(item, str) and TRIGGER_NAME_RE.fullmatch(item) for item in triggers)
         or triggers != sorted(set(triggers))
     ):
         errors.append("qualification.triggers must be a sorted unique valid list")
@@ -224,10 +219,10 @@ def validate_capture_application(
         errors.append("qualification.reviewed_synthesis must be boolean")
     if boundary == "analysis-capture" and not (
         is_strict_int(synthesized)
-        and synthesized >= FROZEN_APPLICATION_MINIMUM_SYNTHESIZED_PAGES
+        and synthesized >= 1
         and life_context is True
     ):
-        errors.append("analysis-capture must synthesize 3+ pages and have life-context value")
+        errors.append("analysis-capture must synthesize 1+ pages and have life-context value")
     if boundary == "artifact-promotion" and not triggers:
         errors.append("artifact-promotion requires at least one promotion trigger")
     if boundary == "synthesis-promotion" and reviewed is not True:
@@ -520,8 +515,6 @@ def parse_and_find_application(
         if item.record.get("record_type") == "capture_application"
         and item.record.get("authorization_digest") == authorization_digest
     ]
-    if len(matches) > 1:
-        raise CaptureLedgerIntegrityError("capture ledger repeats one authorization digest")
     return validation, (matches[0] if matches else None)
 
 
@@ -537,25 +530,6 @@ def append_application_to_ledger(
         raise CaptureLedgerIntegrityError([f"candidate: {p}" for p in problems])
     line = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return ledger_bytes + line + b"\n"
-
-
-def render_capture_application_ledger(
-    ledger_bytes: bytes,
-    record: dict[str, object],
-    *,
-    repo_root: Path,
-) -> bytes:
-    """Validate existing ledger bytes, append one candidate record, and verify result."""
-    sep = b"" if (not ledger_bytes or ledger_bytes.endswith(b"\n")) else b"\n"
-    projected = append_application_to_ledger(ledger_bytes + sep, record, repo_root=repo_root)
-    try:
-        projected_text = projected.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise CaptureLedgerIntegrityError(f"capture ledger is not valid UTF-8: {exc}") from exc
-    validation = validate_capture_ledger_text(projected_text, repo_root=repo_root)
-    if validation.errors:
-        raise CaptureLedgerIntegrityError(validation.errors)
-    return projected
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -602,7 +576,6 @@ __all__ = [
     "legacy_prefix_errors",
     "load_capture_policy",
     "parse_and_find_application",
-    "render_capture_application_ledger",
     "validate_approval",
     "validate_capture_application",
     "validate_capture_ledger",

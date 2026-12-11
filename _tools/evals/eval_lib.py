@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 """Shared boilerplate for the wiki_eval_*.py regression suites.
 
-Every suite records named PASS/FAIL checks, prints a uniform
-``Summary: N passed, M failed`` line, and exits 1 when anything failed. They also
-repeatedly hand-roll the same wiki-page fixture frontmatter. This module owns
-exactly that boilerplate so the suites cannot drift on result accounting or on
-the minimal valid-page shape, while each suite keeps its own assertions local.
-
-Intentionally NOT centralized here: per-suite ``run_case`` helpers (they differ
-in how they invoke a script and which markers they assert) and the page bodies a
-specific check needs. Suites that do not migrate cleanly keep their own helpers.
+Provides stdlib ``unittest.TestCase`` subTest-backed check recording and shared
+fixture helpers so every eval suite uses uniform assertions without custom
+result counters.
 """
 
 from __future__ import annotations
 
 import sys
+import unittest
 from pathlib import Path
 
 _TOOLS_DIR = str(Path(__file__).resolve().parents[1])
@@ -29,42 +24,36 @@ NON_MARKDOWN_LINE_SEPARATORS = (
 )
 
 
-class Results:
-    """Collects (name, ok) check results and renders the standard summary.
+_ACTIVE_CASE: EvalTestCase | None = None
 
-    Usage:
-        r = Results()
-        r.record("some-check", condition, "detail shown only on failure")
-        ...
-        sys.exit(r.finish())
 
-    ``record`` prints ``PASS <name>`` or ``FAIL <name>`` (plus the detail line on
-    failure) immediately, matching the prior per-file behavior. ``finish`` prints
-    the blank line + ``Summary: N passed, M failed`` and returns the exit code
-    (1 if any check failed, else 0).
-    """
+class EvalTestCase(unittest.TestCase):
+    """Stdlib unittest.TestCase base with subTest-backed check recording."""
 
-    def __init__(self) -> None:
-        self._results: list[tuple[str, bool]] = []
+    def setUp(self) -> None:
+        global _ACTIVE_CASE
+        self._prev_case = _ACTIVE_CASE
+        _ACTIVE_CASE = self
+
+    def tearDown(self) -> None:
+        global _ACTIVE_CASE
+        _ACTIVE_CASE = self._prev_case
 
     def record(self, name: str, ok: bool, detail: str = "") -> None:
-        self._results.append((name, bool(ok)))
-        if ok:
-            print(f"PASS {name}")
-        else:
-            print(f"FAIL {name}")
-            if detail:
-                print(f"  {detail}")
+        with self.subTest(check=name):
+            self.assertTrue(ok, detail)
 
-    @property
-    def failed(self) -> list[str]:
-        return [name for name, ok in self._results if not ok]
 
-    def finish(self) -> int:
-        failed = self.failed
-        print()
-        print(f"Summary: {len(self._results) - len(failed)} passed, {len(failed)} failed")
-        return 1 if failed else 0
+class _ActiveResultsProxy:
+    """Routes module-level helper calls (`results.record(...)`) into the active EvalTestCase."""
+
+    def record(self, name: str, ok: bool, detail: str = "") -> None:
+        if _ACTIVE_CASE is None:
+            raise RuntimeError("results.record() called outside an EvalTestCase")
+        _ACTIVE_CASE.record(name, ok, detail)
+
+
+active_results = _ActiveResultsProxy()
 
 
 def frontmatter(
