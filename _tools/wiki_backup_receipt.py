@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,18 +15,19 @@ from typing import Literal
 
 from _durable_files import (
     DurableFileError,
+    SHA256_RE,
     atomic_replace_bytes,
     read_regular_bytes,
     require_safe_parent,
     require_single_link_regular,
     sha256_bytes,
+    sha256_file,
     stable_lock,
 )
 from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
 
 DEFAULT_BACKUP_RECEIPT_PATH = Path("tmp/backup-receipt.json")
 UTC_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 
 class BackupReceiptError(ValueError):
@@ -52,11 +54,7 @@ class BackupFreshness:
 
 
 def _stream_backup_file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path)
 
 
 def _redacted_destination_id(destination: str) -> str:
@@ -83,8 +81,6 @@ def load_backup_receipt(path: Path) -> VerifiedBackupReceipt:
         )
     except DuplicateJsonKeyError as exc:
         raise BackupReceiptError(f"duplicate JSON key {exc.key!r}") from exc
-    except BackupReceiptError:
-        raise
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BackupReceiptError(f"unreadable JSON: {exc}") from exc
     if not isinstance(raw, dict):
@@ -253,6 +249,4 @@ __all__ = [
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main())

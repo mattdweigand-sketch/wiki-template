@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """Seeded evals for lint page and baseline hard rules."""
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 from eval_lint_fixture import *
 
 # ---- Tier 1: clean fixture is the control ----
@@ -540,26 +535,10 @@ run_case(
     sync_provenance=True,
 )
 run_case(
-    "valid-owner-page-authority-normalized-passes",
-    lambda r: add_authority(r, "wiki/concepts/alpha.md",
-                            "authority_kind: owner-page",
-                            "authority_ref: wiki/concepts/beta.md",
-                            "verify_before_action: true"),
-    args=(), expect=("authority owner-page refs not registered in current-state owners: 0",),
-    absent=("authority_ref wiki/concepts/beta.md is not registered",),
-)
-run_case(
     "adjudication-stale-fires",
     lambda r: write_adjudications(r, accepted_orphans=[
         {"page": "sources/renamed-away.md", "reason": "x", "date": "2026-06-11"}]),
     expect_code=1, expect=("adjudication-stale", "renamed-away"),
-)
-run_case(
-    "adjudication-stale-fires-reviewed-authority-missing",
-    lambda r: write_adjudications(r, reviewed_authority_missing=[
-        {"page": "concepts/renamed-authority.md", "reason": "x",
-         "date": "2026-07-04"}]),
-    expect_code=1, expect=("adjudication-stale", "renamed-authority"),
 )
 run_case(
     # reviewed_quotes carries a 'page' field like the other entity-page keys, so a
@@ -570,13 +549,6 @@ run_case(
         {"page": "concepts/renamed-quote-page.md", "quote": "x", "reason": "y",
          "date": "2026-06-11"}]),
     expect_code=1, expect=("adjudication-stale", "renamed-quote-page"),
-)
-run_case(
-    "adjudication-stale-fires-reviewed-home-record",
-    lambda r: write_adjudications(r, reviewed_home_record_isolation=[
-        {"page": "sources/renamed-home-record.md", "reason": "x",
-         "date": "2026-06-24"}]),
-    expect_code=1, expect=("adjudication-stale", "renamed-home-record"),
 )
 run_case(
     "recompile-adjudication-stale-fires",
@@ -599,25 +571,6 @@ run_case(
          "reason": "fixture", "date": "2026-06-26"}]),
     expect_code=1, expect=("adjudication-stale",
                            "compiled page must not be under sources/"),
-)
-run_case(
-    "status-drift-meta-adjudication-valid",
-    lambda r: (
-        (r / "wiki" / "overview.md").write_text("Overview fixture.\n"),
-        write_adjudications(r, reviewed_status_drift=[
-            {"pair": ["overview.md", "concepts/beta.md"],
-             "reason": "fixture", "date": "2026-06-17"}]),
-    ),
-)
-run_case(
-    "current-state-owner-missing-fires",
-    lambda r: write_current_state_owners(r, ["concepts/missing-owner.md"]),
-    expect_code=1, expect=("current-state-owners", "missing-owner"),
-)
-run_case(
-    "malformed-current-state-owner-registry-fires",
-    lambda r: (r / "wiki" / "_state" / "current-state-owners.json").write_text('{"owners": []}'),
-    expect_code=1, expect=("current-state-owners", "JSON list"),
 )
 run_case(
     "non-utf8-page-fails-cleanly",
@@ -701,7 +654,7 @@ run_case(
     "adjudication-multi-error-deterministic",
     lambda r: (r / "wiki/_state/lint-adjudications.json").write_text(
         '{"accepted_orphans": 1, "hub_pages": 2, "reviewed_quotes": 3, '
-        '"reviewed_status_drift": 4, "skipped_crossref_pairs": 5}'),
+        '"reviewed_unconsumed_sources": 4, "skipped_crossref_pairs": 5}'),
     expect_code=1,
     expect=("adjudication-file", "'accepted_orphans' must be a JSON list"),
 )
@@ -943,4 +896,7 @@ run_case(
 )
 
 
-raise SystemExit(finish_lint_eval())
+LintPagesTests = build_lint_testcase("LintPagesTests")
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

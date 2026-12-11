@@ -261,8 +261,22 @@ def restore_backup_archive(archive: Path, destination: Path) -> None:
         fsync_directory(parent)
     except Exception:
         if staged.exists():
-            shutil.rmtree(staged)
+            _rmtree_writable(staged)
         raise
+
+
+def _rmtree_writable(root: Path) -> None:
+    """Restore owner rwx permissions top-down before removing a staged tree."""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        if current.is_symlink():
+            continue
+        os.chmod(current, 0o700)
+        for entry in current.iterdir():
+            if not entry.is_symlink() and entry.is_dir():
+                stack.append(entry)
+    shutil.rmtree(root)
 
 
 def main(argv: list[str] | None = None) -> int:

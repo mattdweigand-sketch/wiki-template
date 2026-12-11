@@ -5,18 +5,15 @@ Synthetic fixtures live outside the wiki. No private corpus is needed in CI.
 """
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import random
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
-from eval_lib import NON_MARKDOWN_LINE_SEPARATORS, Results
+from eval_lib import EvalTestCase, NON_MARKDOWN_LINE_SEPARATORS, active_results
+
 from wiki_lookup import lookup_wiki_content, lookup_wiki_index
 
 
@@ -36,7 +33,7 @@ def source_window(output: str) -> tuple[str, str]:
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     with tempfile.TemporaryDirectory(prefix="wiki-lookup-eval-") as directory:
         root = Path(directory)
         wiki = root / "wiki"
@@ -253,8 +250,13 @@ def main() -> int:
             results.record("catalog-symlink-rejected", True)
         else:
             results.record("catalog-symlink-rejected", False)
-    return results.finish()
+    return 0
+
+
+class LookupTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unittest.main(verbosity=2)

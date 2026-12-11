@@ -3,19 +3,16 @@
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
-from eval_lib import Results
+from eval_lib import EvalTestCase, active_results
+
 from rebuild_index import build_index_markdown
 from wiki_lookup import lookup_wiki_glossary
 
@@ -25,7 +22,7 @@ LOOKUP = REPO_ROOT / "_tools" / "wiki_lookup.py"
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     check = results.record
 
     with tempfile.TemporaryDirectory(prefix="wiki-rebuild-index-eval-") as td:
@@ -154,8 +151,13 @@ def main() -> int:
             g_cli.stdout + g_cli.stderr,
         )
 
-    return results.finish()
+    return 0
+
+
+class RebuildIndexTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unittest.main(verbosity=2)

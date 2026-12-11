@@ -52,10 +52,12 @@ WIKI_ALLOWED_DIRS = set(FOLDER_TYPE)
 WIKI_INTERNAL_DIRS = {"_archive", "_state"}
 WIKI_STATE_ALLOWED_FILES = {
     "capture-runs.jsonl",
-    "current-state-owners.json",
-    "home-records.json",
     "lint-adjudications.json",
     "raw-artifacts.json",
+}
+LEGACY_RESTORED_WIKI_STATE_FILES = {
+    "current-state-owners.json",
+    "home-records.json",
 }
 RAW_ALLOWED_FILES = {".gitkeep", "README.md"}
 VALID_CONFIDENCE = set(SCHEMA_VOCABULARIES.confidence)
@@ -69,7 +71,6 @@ AUTHORITY_ANCHOR_FIELDS = (
 AUTHORITY_METADATA_FIELDS = ("authority_kind",) + AUTHORITY_ANCHOR_FIELDS
 BASE_KEYS = {"title", "type", "created", "updated", "sources", "tags", "confidence"}
 RELATED_LABELS = set(SCHEMA_VOCABULARIES.related_label_names)
-STATUS_DRIFT_RELATED_LABELS = RELATED_LABELS - {"Related"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STATUS_RE = re.compile(r"\*\*Status(?: note)?\s*\((\d{4}-\d{2}-\d{2})\)")
@@ -170,6 +171,7 @@ __all__ = [
     "LEGACY_RESTORED_ROOT_DIRS",
     "LEGACY_RESTORED_ROOT_FILES",
     "LEGACY_RESTORED_WIKI_FILES",
+    "LEGACY_RESTORED_WIKI_STATE_FILES",
     "LintFailure",
     "LintFailures",
     "LOG_ROTATION_WARN_BYTES",
@@ -186,7 +188,6 @@ __all__ = [
     "SOURCING_QUEUE_COUNT_MARKER_RE",
     "STALE_SWEEP_PROOF_REQUIRED_FROM",
     "STATUS_RE",
-    "STATUS_DRIFT_RELATED_LABELS",
     "STOPWORDS",
     "Tier1Check",
     "VALID_AUTHORITY_FRESHNESS",

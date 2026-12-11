@@ -9,7 +9,7 @@ from pathlib import Path
 
 from _evidence_fidelity import EvidenceError, extract_evidence_source_slugs
 from _repo_paths import EXISTING_FILE, RepoPathError, is_http_url, resolve_repo_path
-from _wiki_parse import LINK_RE
+from _wiki_parse import LINK_RE, authored_body_view
 from wiki_lint_contract import (
     AUTHORITY_ANCHOR_FIELDS,
     AUTHORITY_METADATA_FIELDS,
@@ -412,7 +412,7 @@ def check_related_labels(ctx: PageContext) -> LintFailures:
     fails = []
     related = ctx.parsed.section_body("Related pages")
     if related is not None:
-        for line in related.splitlines():
+        for line in authored_body_view(related).splitlines():
             lm = re.match(r"^-\s+([A-Za-z][A-Za-z ]*?):\s", line)
             if lm and "[[" in line and lm.group(1) not in RELATED_LABELS:
                 fails.append(("related-label", ctx.rel,
@@ -427,7 +427,7 @@ def check_open_questions(ctx: PageContext) -> LintFailures:
     so it gates like the other structural mandates."""
     if ctx.folder == "sources":
         return []
-    if not re.search(r"^##+ Open [Qq]uestions", ctx.text, re.M):
+    if not re.search(r"^##+ Open [Qq]uestions", ctx.parsed.evidentiary_view, re.M):
         return [("open-questions", ctx.rel, "missing Open questions / gaps section")]
     return []
 

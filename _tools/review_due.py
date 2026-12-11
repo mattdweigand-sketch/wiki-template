@@ -21,14 +21,30 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from _wiki_parse import FrontmatterError, frontmatter_block, get_entity_pages
+from _wiki_parse import FrontmatterError, get_entity_pages, split_frontmatter
 
 
-# Capture the whole rest of the line: a value with trailing tokens (e.g.
-# "2026-05-01 approx") must land in the invalid report, not silently drop the
-# page out of the review loop the way a \S+-anchored match would.
-REVIEW_BY_RE = re.compile(r"^review_by:(.*)$", re.M)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_review_by(fm: dict[str, str] | None) -> tuple[date | None, str | None]:
+    """Parse review_by from parsed frontmatter.
+
+    Returns (parsed_date, invalid_raw_value). Both are None if not enrolled.
+    """
+    if not fm or "review_by" not in fm:
+        return None, None
+    val = fm["review_by"].strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        val = val[1:-1].strip()
+    if not val:
+        return None, None  # bare 'review_by:' means not enrolled; lint skips it too
+    if not DATE_RE.match(val):
+        return None, val
+    try:
+        return date.fromisoformat(val), None
+    except ValueError:  # shape-valid but impossible date, e.g. 2026-13-99
+        return None, val
 
 
 def iso_date_arg(value: str) -> date:
@@ -49,28 +65,16 @@ def collect_due_reviews(
     bad: list[tuple[str, str]] = []
     for p in get_entity_pages(root):
         try:
-            fm = frontmatter_block(p.read_text(encoding="utf-8"))
+            fm, _ = split_frontmatter(p.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, FrontmatterError):
             continue
-        m = REVIEW_BY_RE.search(fm)
-        if not m:
-            continue
+        review_by, invalid_val = parse_review_by(fm)
         rel = str(p.relative_to(root))
-        val = m.group(1).strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-            val = val[1:-1].strip()
-        if not val:
-            continue  # bare 'review_by:' means not enrolled; lint skips it too
-        if not DATE_RE.match(val):
-            bad.append((rel, val))
+        if invalid_val is not None:
+            bad.append((rel, invalid_val))
             continue
-        try:
-            review_by = date.fromisoformat(val)
-        except ValueError:  # shape-valid but impossible date, e.g. 2026-13-99
-            bad.append((rel, val))
-            continue
-        if review_by <= today:
-            due.append(((today - review_by).days, rel, val))
+        if review_by is not None and review_by <= today:
+            due.append(((today - review_by).days, rel, review_by.isoformat()))
     due.sort(reverse=True)
     return due, bad
 
@@ -94,7 +98,7 @@ def main() -> int:
     return 0  # informational: a review backlog is not a failure
 
 
-__all__ = ["collect_due_reviews"]
+__all__ = ["DATE_RE", "collect_due_reviews", "parse_review_by"]
 
 
 if __name__ == "__main__":

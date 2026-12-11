@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from _repo_paths import HTTP_URL_RE, EXISTING_FILE, RepoPathError, is_http_url, resolve_repo_path
-from _wiki_parse import FrontmatterError, LINK_RE, frontmatter_block, split_frontmatter, split_quoted_csv, strip_body_sections
+from _wiki_parse import FrontmatterError, LINK_RE, frontmatter_block, split_frontmatter, split_quoted_csv
 from wiki_lint_contract import RAW_REPO_TOKEN_RE, STOPWORDS, WIKI_REPO_TOKEN_RE
 
 
@@ -35,11 +35,6 @@ def block_list_has_items(fm_text: str, key: str) -> bool:
                 break
         return False
     return False
-
-
-def authored_body(body: str) -> str:
-    """Body with generated and curated link sections removed."""
-    return strip_body_sections(body, "Referenced by", "Related pages")
 
 
 def nonblocking_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
@@ -217,7 +212,6 @@ def fm_scalar(value: str | None) -> str:
 
 
 __all__ = [
-    "authored_body",
     "block_list_has_items",
     "fm_scalar",
     "is_nonrepository_source_reference",

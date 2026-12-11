@@ -19,20 +19,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = Path("_meta/wiki-wrapper-contract.json")
 LEGACY_CONTRACT_PATH = Path("scripts/wiki-wrapper-contract.json")
 CODEX_SKILLS_ROOT = Path(".agents/skills")
-EXPECTED_NAMES = frozenset(
-    {
-        "wiki-ask",
-        "wiki-capture",
-        "wiki-eval",
-        "wiki-export",
-        "wiki-ingest",
-        "wiki-lint",
-        "wiki-promote",
-        "wiki-research",
-        "wiki-setup",
-        "wiki-synthesize",
-    }
-)
 # Rendered wrappers have always been written private, new or replaced.
 WRAPPER_FILE_MODE = 0o600
 AUTHORIZATIONS = frozenset({"none", "lint-evidence-check"})
@@ -95,7 +81,12 @@ def _field_shape(obj: dict[str, Any], expected: frozenset[str], label: str) -> l
     return problems
 
 
-def load_contract(repo_root: Path = REPO_ROOT, contract_path: Path = CONTRACT_PATH) -> WrapperContract:
+def load_contract(
+    repo_root: Path = REPO_ROOT,
+    contract_path: Path = CONTRACT_PATH,
+    *,
+    allow_legacy_schema: bool = False,
+) -> WrapperContract:
     path = repo_root / contract_path
     try:
         raw = path.read_text(encoding="utf-8")
@@ -106,22 +97,21 @@ def load_contract(repo_root: Path = REPO_ROOT, contract_path: Path = CONTRACT_PA
         raise ContractError("contract must be a JSON object")
     problems = _field_shape(data, TOP_FIELDS, "contract")
     schema_version = data.get("schema_version")
-    if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version not in {1, 2}:
-        problems.append("contract: schema_version must be integer 1 or 2")
+    allowed_versions = {1, 2, 3} if allow_legacy_schema else {3}
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version not in allowed_versions
+    ):
+        expected_label = "1, 2, or 3" if allow_legacy_schema else "3"
+        problems.append(f"contract: schema_version must be integer {expected_label}")
     description = data.get("description")
     if not isinstance(description, str) or not description.strip() or "workflows/" not in description:
         problems.append("contract: description must be nonempty and name workflows/")
     records = data.get("shortcuts")
-    if not isinstance(records, dict):
-        problems.append("contract: shortcuts must be an object keyed by shortcut name")
+    if not isinstance(records, dict) or not records:
+        problems.append("contract: shortcuts must be a nonempty object keyed by shortcut name")
         records = {}
-    if set(records) != EXPECTED_NAMES:
-        missing = EXPECTED_NAMES - set(records)
-        extra = set(records) - EXPECTED_NAMES
-        if missing:
-            problems.append(f"contract: missing shortcut keys: {', '.join(sorted(missing))}")
-        if extra:
-            problems.append(f"contract: unknown shortcut keys: {', '.join(sorted(extra))}")
 
     shortcuts: list[Shortcut] = []
     for key in sorted(records):
@@ -257,13 +247,22 @@ def atomic_write(path: Path, content: bytes) -> None:
     atomic_replace_bytes(path, content, mode=WRAPPER_FILE_MODE)
 
 
-def render_all(repo_root: Path, *, check: bool) -> list[str]:
+def render_all(
+    repo_root: Path, *, check: bool, allow_legacy: bool = False
+) -> list[str]:
     contract_path = CONTRACT_PATH
     legacy = False
-    if check and not (repo_root / contract_path).is_file() and (repo_root / LEGACY_CONTRACT_PATH).is_file():
+    if (
+        check
+        and allow_legacy
+        and not (repo_root / contract_path).is_file()
+        and (repo_root / LEGACY_CONTRACT_PATH).is_file()
+    ):
         contract_path = LEGACY_CONTRACT_PATH
         legacy = True
-    contract = load_contract(repo_root, contract_path)
+    contract = load_contract(
+        repo_root, contract_path, allow_legacy_schema=allow_legacy
+    )
     expected = expected_wrappers(contract, contract_rel=contract_path.as_posix(), legacy=legacy)
     problems: list[str] = []
     for relative, content in sorted(expected.items(), key=lambda pair: pair[0].as_posix()):
@@ -383,10 +382,12 @@ def main() -> int:
     repo_root = args.repo_root.resolve()
     if args.check and not args.restored_tree:
         problems = wrapper_parity_problems(repo_root)
-        success = "Codex wrappers are exact deterministic renders and name sets match."
+        success = "Skill wrappers are exact deterministic renders and name sets match."
     else:
         try:
-            problems = render_all(repo_root, check=args.check)
+            problems = render_all(
+                repo_root, check=args.check, allow_legacy=args.restored_tree
+            )
         except ContractError as exc:
             print(f"wrapper contract invalid: {exc}", file=sys.stderr)
             return 1

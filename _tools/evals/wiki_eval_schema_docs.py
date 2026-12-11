@@ -3,21 +3,19 @@
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import shutil
 import tempfile
 from pathlib import Path
+import unittest
+
+from eval_lib import EvalTestCase, active_results
 
 from check_schema_doc_parity import _live_constants, schema_doc_parity_problems
-from eval_lib import Results
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-results = Results()
+
+results = active_results
 
 
 def copy_fixture(root: Path) -> None:
@@ -44,48 +42,52 @@ def run_case(name: str, mutate, expected: str | None) -> None:
         results.record(name, ok, "; ".join(problems))
 
 
-run_case("clean-fixture-passes", None, None)
-run_case(
-    "missing-entity-folder-value-fires",
-    lambda root: (root / "AGENTS.md").write_text(
-        (root / "AGENTS.md").read_text(encoding="utf-8").replace(
-            ", properties", "", 1
-        ),
-        encoding="utf-8",
-    ),
-    "entity-folders: enum drift",
-)
-run_case(
-    "catalog-purpose-drift-fires",
-    lambda root: (root / "_meta/schema.md").write_text(
-        (root / "_meta/schema.md").read_text(encoding="utf-8").replace(
-            "A synthesized answer, comparison, brief, or other durable output.",
-            "Drifted purpose.",
-            1,
-        ),
-        encoding="utf-8",
-    ),
-    "purpose drift",
-)
-run_case(
-    "unknown-parity-marker-fires",
-    lambda root: (root / "_meta/schema.md").write_text(
-        (root / "_meta/schema.md").read_text(encoding="utf-8")
-        + "\n<!-- parity:enum key=confidence -->\n",
-        encoding="utf-8",
-    ),
-    "unknown parity marker key",
-)
+class SchemaDocsTests(EvalTestCase):
+    def test_suite(self) -> None:
+        run_case("clean-fixture-passes", None, None)
+        run_case(
+            "missing-entity-folder-value-fires",
+            lambda root: (root / "AGENTS.md").write_text(
+                (root / "AGENTS.md").read_text(encoding="utf-8").replace(
+                    ", properties", "", 1
+                ),
+                encoding="utf-8",
+            ),
+            "entity-folders: enum drift",
+        )
+        run_case(
+            "catalog-purpose-drift-fires",
+            lambda root: (root / "_meta/schema.md").write_text(
+                (root / "_meta/schema.md").read_text(encoding="utf-8").replace(
+                    "A synthesized answer, comparison, brief, or other durable output.",
+                    "Drifted purpose.",
+                    1,
+                ),
+                encoding="utf-8",
+            ),
+            "purpose drift",
+        )
+        run_case(
+            "unknown-parity-marker-fires",
+            lambda root: (root / "_meta/schema.md").write_text(
+                (root / "_meta/schema.md").read_text(encoding="utf-8")
+                + "\n<!-- parity:enum key=confidence -->\n",
+                encoding="utf-8",
+            ),
+            "unknown parity marker key",
+        )
 
-live_problems = schema_doc_parity_problems()
-results.record("live-repo-passes", not live_problems, "; ".join(live_problems))
+        live_problems = schema_doc_parity_problems()
+        results.record("live-repo-passes", not live_problems, "; ".join(live_problems))
 
-run_case(
-    "known-marker-in-wrong-owner-fails",
-    lambda root: (root / "_meta/schema.md").write_text(
-        (root / "_meta/schema.md").read_text() + "\n<!-- parity:enum key=entity-folders -->\n**Entity types:** sources\n",
-    ),
-    "registered owner is AGENTS.md",
-)
+        run_case(
+            "known-marker-in-wrong-owner-fails",
+            lambda root: (root / "_meta/schema.md").write_text(
+                (root / "_meta/schema.md").read_text() + "\n<!-- parity:enum key=entity-folders -->\n**Entity types:** sources\n",
+            ),
+            "registered owner is AGENTS.md",
+        )
 
-raise SystemExit(results.finish())
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

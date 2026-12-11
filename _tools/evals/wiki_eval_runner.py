@@ -3,22 +3,18 @@
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
-import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
+from eval_lib import EvalTestCase, active_results
+
 import wiki_eval
-from eval_lib import Results
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     check = results.record
 
     registered_helper = getattr(wiki_eval, "registered_eval_scripts", None)
@@ -109,32 +105,47 @@ def main() -> int:
                 f"orphans={orphans}",
             )
 
-    result_failure = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "from eval_lib import Results; "
-                "r = Results(); r.record('forced-failure', False); "
-                "raise SystemExit(r.finish())"
-            ),
-        ],
-        cwd=Path(__file__).resolve().parent,
-        capture_output=True,
-        text=True,
-    )
+    with tempfile.TemporaryDirectory(prefix="wiki-eval-layout-") as td:
+        root_tools = Path(td) / "_tools"
+        evals_dir = root_tools / "evals"
+        evals_dir.mkdir(parents=True)
+        registered_suite = evals_dir / "wiki_eval_real.py"
+        stray_duplicate = root_tools / "wiki_eval_real.py"
+        stray_novel = root_tools / "wiki_eval_stray.py"
+        for file_path in (registered_suite, stray_duplicate, stray_novel):
+            file_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        layout_suites = {
+            "real": [sys.executable, "_tools/evals/wiki_eval_real.py"],
+        }
+        layout_orphans = wiki_eval.unregistered_suites(
+            scripts_dir=root_tools,
+            suites=layout_suites,
+        )
+        check(
+            "stray-root-duplicate-and-novel-suites-are-flagged",
+            layout_orphans == ["wiki_eval_real.py", "wiki_eval_stray.py"],
+            f"layout_orphans={layout_orphans}",
+        )
+
+    class _ForcedFailure(EvalTestCase):
+        def test_fail(self) -> None:
+            self.record("forced-failure", False, "intentional")
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(_ForcedFailure)
+    run_result = unittest.TestResult()
+    suite.run(run_result)
     check(
-        "results-false-record-exits-one",
-        result_failure.returncode == 1,
-        f"exit={result_failure.returncode}; stderr={result_failure.stderr!r}",
+        "eval-testcase-false-record-fails-unittest",
+        not run_result.wasSuccessful() and len(run_result.failures) == 1,
+        f"failures={len(run_result.failures)}",
     )
-    check(
-        "results-false-record-reports-exact-summary",
-        "Summary: 0 passed, 1 failed" in result_failure.stdout,
-        result_failure.stdout.strip(),
-    )
-    return results.finish()
+    return 0
+
+
+class EvalRunnerTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)

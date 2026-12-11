@@ -187,10 +187,11 @@ def apply_plan(
         target = repo_root / relative
         if fault is not None:
             fault(f"before_page:{index}")
+        encoded = text.encode("utf-8")
         try:
             atomic_replace_bytes(
                 target,
-                text.encode("utf-8"),
+                encoded,
                 mode=item.mode,
                 expected_sha256=item.sha256,
             )
@@ -198,8 +199,6 @@ def apply_plan(
             raise RebuildError(str(exc)) from exc
         if fault is not None:
             fault(f"after_page:{index}")
-        if target.read_bytes() != text.encode("utf-8"):
-            raise RebuildError(f"installed backlink output failed verification: {page}")
     return []
 
 

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 
 class DuplicateJsonKeyError(ValueError):
     """A JSON object repeated a key that strict parsing must reject."""
@@ -24,4 +27,12 @@ def reject_duplicate_json_keys(
     return result
 
 
-__all__ = ["DuplicateJsonKeyError", "reject_duplicate_json_keys"]
+def load_strict_json(path: Path) -> object:
+    """Read UTF-8 JSON from path, rejecting duplicate keys at every depth."""
+    return json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=reject_duplicate_json_keys,
+    )
+
+
+__all__ = ["DuplicateJsonKeyError", "load_strict_json", "reject_duplicate_json_keys"]

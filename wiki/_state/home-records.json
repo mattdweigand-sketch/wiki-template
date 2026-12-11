@@ -1,4 +1,0 @@
-{
-  "enabled": false,
-  "description": "Optional record-isolation policy (lint.py home_record_isolation). Set enabled to true and populate records_slug, record_tag, record_raw_prefix, service_raw_prefixes, service_marker_tags, and consumer_slugs when maintaining a structured property or operations record set."
-}

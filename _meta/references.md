@@ -44,14 +44,54 @@ Full folder ownership lives in [`README.md`](../README.md#repo-structure) and co
 
 | Surface | Authority & Boundary |
 |---|---|
-| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas/policies (`entity-catalog.json`, `schema-vocabularies.json`, `capture-policy.json`, `raw-buckets.json`, `document-reachability.json`, `prompt-artifacts.json`, `wiki-wrapper-contract.json`). |
-| `wiki/_state/` | Tracked per-corpus ledgers: `raw-artifacts.json` (provenance), `capture-runs.jsonl` (append-only approval ledger replaced atomically under lock), `lint-adjudications.json` (settled Tier-2 suppressions), `current-state-owners.json`, and `home-records.json`. |
+| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas/policies (`entity-catalog.json`, `schema-vocabularies.json`, `capture-policy.json`, `raw-buckets.json`, `document-reachability.json`, `wiki-wrapper-contract.json`). |
+| `wiki/_state/` | Tracked per-corpus ledgers: `raw-artifacts.json` (provenance), `capture-runs.jsonl` (append-only approval ledger replaced atomically under lock), and `lint-adjudications.json` (settled Tier-2 suppressions). |
 | `wiki/_archive/` | Rotated historical slices of `wiki/log.md` (`_tools/rotate_log.py`); never a live workflow route. |
 | `tmp/` | Gitignored scratch and runtime locks (`tmp/.capture-runs.lock`, `tmp/.wiki-index.lock`, `tmp/backup-receipt.json`, `tmp/evidence-check/<run-id>/`, `tmp/wiki-export.zip`). |
 
 Use `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>" --folder <entity-folder>` to select catalog rows under [the research contract](../workflows/research/CONTEXT.md), `content --query "<keywords>" [--folder <entity-folder>]` to search cataloged entity bodies, and `glossary --query "<keywords>"` to inspect headed definitions in `wiki/glossary.md` without loading the entire file. All three return at most 12 results per call, support `--offset N`, and cap stdout at 12,000 characters. Content returns one matching line per page in catalog order, with title, section, original one-based line, and an exact source window of up to 500 characters (`MAX_RESULTS`, `MAX_OUTPUT_CHARS`, and `MAX_EXCERPT_CHARS` in `_tools/wiki_lookup.py`).
 
 Ellipses mark omitted edges. Truncation and omitted-query-term markers sit outside the source window. Narrow oversized output or open the indicated lines. Root pages, frontmatter, `Related pages`, `Referenced by`, code blocks, comments, and raw/log archives are excluded from body lookup. Named root pages remain direct navigation targets. Matches are navigation aids, not evidence verification: read the supporting page before answering.
+
+## Approval Gate Contract
+
+Canonical contract for the three gated boundaries (`analysis-capture`, `artifact-promotion`, `synthesis-promotion`). Thresholds and trigger names live in `_meta/capture-policy.json`.
+
+Stage every authored postimage (including `wiki/index.md` and `wiki/log.md`, noting post-apply checks as pending) under `tmp/<run>/`. Write a preparation input JSON:
+
+```json
+{
+  "schema_version": 1,
+  "capture_boundary": "artifact-promotion",
+  "purpose": "Short reason",
+  "qualification": {
+    "synthesized_pages": 0,
+    "life_context": false,
+    "triggers": ["reusable_distinction"],
+    "reviewed_synthesis": false
+  },
+  "primary_destination": "wiki/concepts/example.md",
+  "targets": [
+    {"destination": "wiki/concepts/example.md", "staged_path": "tmp/run/example.md"}
+  ]
+}
+```
+
+Run prepare, show the full preview, stop for the user's exact approval of the displayed Authorization ID (content, modes, scope, qualification, preimages), then apply and verify:
+
+```bash
+_tools/wiki-run python3 _tools/capture_gate.py --prepare tmp/run/proposal-input.json --output tmp/run/proposal.json
+_tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json --json
+# After the user approves the displayed Authorization ID:
+_tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json --approve-digest <authorization_digest> --json
+_tools/wiki-run python3 _tools/capture_ledger.py
+_tools/wiki-run python3 _tools/rebuild_referenced_by.py
+_tools/wiki-run python3 _tools/lint.py --tier1
+```
+
+New `wiki/analyses/` pages may only be created via `analysis-capture` (one new analysis per proposal, as `primary_destination`). Existing analyses may be updated via `artifact-promotion` or `synthesis-promotion`. Do not hand-edit files after apply.
+
+---
 
 ## Durable File & Capture Boundaries
 
@@ -83,9 +123,9 @@ The instruction and knowledge surfaces use five loading layers, defined by *when
 | Layer | When loaded | Files |
 |---|---|---|
 | **L0** | Always — orientation and routing | `AGENTS.md` and `wiki/domain.md` |
-| **L1** | Route entry — selected by `AGENTS.md` | `workflows/<workspace>/CONTEXT.md`, or `wiki/index.md` only for browsing |
-| **L2** | Task workflow — selected by the route entry | `workflows/maintenance/*.md` and any task-specific workflow file named by the L1 route |
-| **L3** | Per task — stable reference, loaded on demand | `_meta/references.md`, `_meta/schema.md`, `_meta/design-notes.md`, `wiki/index.md`, `wiki/glossary.md`, `wiki/primer.md`, `wiki/contradictions.md`, `wiki/sourcing-queue.md`, `wiki/overview.md`, `wiki/synthesis.md` |
+| **L1** | Route entry — selected by `AGENTS.md` | `workflows/<workspace>/CONTEXT.md` (or direct task workflow from `AGENTS.md`) |
+| **L2** | Task workflow — selected by the route entry | `workflows/maintenance/*.md`, `workflows/research/*.md`, `workflows/ingest/CONTEXT.md` |
+| **L3** | Per task — stable reference, loaded on demand | `_meta/references.md`, `workflows/ingest/transcript-evidence.md`, `_meta/schema.md`, `_meta/design-notes.md`, `wiki/index.md`, `wiki/glossary.md`, `wiki/primer.md`, `wiki/contradictions.md`, `wiki/sourcing-queue.md`, `wiki/overview.md`, `wiki/synthesis.md` |
 | **L4** | During work — content read or written | `wiki/log.md` (new entries), `wiki/<entity>/*.md` |
 
 Loading principle: the Canonical operation section in [`AGENTS.md`](../AGENTS.md#canonical-operation) owns the load sequence; the selected workflow's Load / Skip list controls every operational file outside this instruction-and-knowledge model.

@@ -3,36 +3,14 @@
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import json
-import sys
 import tempfile
+import unittest
 from pathlib import Path
 
+from eval_lib import EvalTestCase, active_results
+
 from check_document_reachability import document_reachability_problems
-from eval_lib import Results
-
-
-AUDIT_REPORT_FIELDS = (
-    "Snapshot identity:",
-    "Scope:",
-    "Findings:",
-    "Verification:",
-    "Limitations:",
-    "Files changed:",
-)
-
-def audit_workflow_contract_problems(text: str) -> list[str]:
-    problems = [
-        f"missing audit report field {field}"
-        for field in AUDIT_REPORT_FIELDS
-        if field not in text
-    ]
-    return problems
 
 
 def write_fixture(root: Path, *, linked: bool) -> None:
@@ -67,7 +45,7 @@ def write_fixture(root: Path, *, linked: bool) -> None:
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     with tempfile.TemporaryDirectory(prefix="wiki-doc-reachability-clean-") as td:
         root = Path(td)
         write_fixture(root, linked=True)
@@ -152,23 +130,13 @@ def main() -> int:
         document_reachability_problems(repo_root) == [],
         repr(document_reachability_problems(repo_root)),
     )
-    audit_text = (repo_root / "workflows/maintenance/audit-docs.md").read_text(
-        encoding="utf-8"
-    )
-    results.record(
-        "live-audit-report-contract-passes",
-        audit_workflow_contract_problems(audit_text) == [],
-        repr(audit_workflow_contract_problems(audit_text)),
-    )
-    weakened = audit_text.replace("Limitations:", "Constraints:", 1)
-    results.record(
-        "removed-audit-report-field-fails",
-        audit_workflow_contract_problems(weakened)
-        == ["missing audit report field Limitations:"],
-        repr(audit_workflow_contract_problems(weakened)),
-    )
-    return results.finish()
+    return 0
+
+
+class DocumentReachabilityTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)

@@ -37,7 +37,7 @@ Pages state confidence. Conflicting claims go in `wiki/contradictions.md` before
 
 ## Single-source current-state convention
 
-Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one registered owner page (`wiki/_state/current-state-owners.json`) with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, `wiki/primer.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
+Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one owner page with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, `wiki/primer.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
 
 ## Catalog and backlinks are synchronized deterministically
 

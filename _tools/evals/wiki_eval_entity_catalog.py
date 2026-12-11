@@ -3,16 +3,13 @@
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import json
 import tempfile
+import unittest
 from pathlib import Path
 
-from eval_lib import Results
+from eval_lib import EvalTestCase, active_results
+
 from wiki_entity_catalog import (
     CatalogError,
     load_entity_catalog,
@@ -61,7 +58,7 @@ def rejected(path: Path, marker: str) -> bool:
 
 
 def main() -> int:
-    results = Results()
+    results = active_results
     catalog = load_entity_catalog()
     results.record(
         "exact-governed-folder-type-contract",
@@ -176,8 +173,13 @@ def main() -> int:
         and not hasattr(catalog, "resolve_preset")
         and all(not hasattr(entry, "presets") for entry in catalog.entries),
     )
-    return results.finish()
+    return 0
+
+
+class EntityCatalogTests(EvalTestCase):
+    def test_suite(self) -> None:
+        main()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unittest.main(verbosity=2)

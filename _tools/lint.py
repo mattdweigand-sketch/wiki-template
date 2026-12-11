@@ -93,6 +93,7 @@ def main() -> int:
     valid_slugs = {p.stem for p in entity_pages} | META_PAGES | factory_slugs | restored_legacy_slugs
     meta_texts: dict[str, str] = {}
     parsed_pages: dict[Path, ParsedPage] = {}
+    raw_adjudications: dict[str, object] = {}
     index_targets, index_duplicates, index_read_fails = parse_index_targets(meta_texts)
 
     print(f"Wiki lint: {len(entity_pages)} entity pages\n")
@@ -110,6 +111,7 @@ def main() -> int:
         ),
         parsed_pages=parsed_pages,
         meta_texts=meta_texts,
+        adjudications_out=raw_adjudications,
     )
     print("TIER 1  (deterministic; must fix)")
     if not t1:
@@ -132,8 +134,7 @@ def main() -> int:
     if not args.tier1:
         t2 = run_tier2_lint(
             entity_pages,
-            valid_slugs,
-            load_adjudications(parsed_pages),
+            load_adjudications(parsed_pages, raw_adjudications=raw_adjudications),
             parsed_pages=parsed_pages,
             meta_texts=meta_texts,
         )

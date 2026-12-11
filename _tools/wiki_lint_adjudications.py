@@ -82,6 +82,8 @@ def _recompile_review_matches(
 
 def load_adjudications(
     parsed_pages: dict[Path, ParsedPage] | None = None,
+    *,
+    raw_adjudications: dict[str, object] | None = None,
 ) -> Adjudications:
     """Settled Tier-2 judgments, held as data so lint stops re-surfacing them.
 
@@ -91,12 +93,11 @@ def load_adjudications(
     empty: Adjudications = {
         "orphans": set(), "hubs": set(), "pairs": set(),
         "confidence": set(), "duplicates": set(), "quotes": set(),
-        "drift": set(), "recompile": set(), "recompile_inactive": set(), "home_records": set(),
-        "authority_missing": set(),
+        "recompile": set(), "recompile_inactive": set(),
         "glossary_volatile": set(),
         "unconsumed_sources": set(),
     }
-    raw, err = read_adjudications()
+    raw = raw_adjudications if raw_adjudications is not None else read_adjudications()[0]
     if not raw:
         # absent file or invalid file: suppress nothing; tier1 reports the error
         return empty
@@ -112,13 +113,8 @@ def load_adjudications(
         "duplicates": {frozenset(e["pair"]) for e in raw.get("reviewed_near_duplicates", [])},
         "quotes": {(e["page"], normalize_quote(e["quote"]))
                    for e in raw.get("reviewed_quotes", [])},
-        "drift": {(e["pair"][0], e["pair"][1])
-                  for e in raw.get("reviewed_status_drift", [])},
         "recompile": current_reviews,
         "recompile_inactive": {tuple(e["pair"]) for e in reviews} - current_reviews,
-        "home_records": {e["page"]
-                         for e in raw.get("reviewed_home_record_isolation", [])},
-        "authority_missing": {e["page"] for e in raw.get("reviewed_authority_missing", [])},
         "glossary_volatile": {(e["term"], e["phrase"].lower())
                               for e in raw.get("reviewed_glossary_volatile", [])},
         "unconsumed_sources": {e["page"]

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
-from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
+from _strict_json import DuplicateJsonKeyError, load_strict_json
 from _wiki_parse import FrontmatterError, markdown_structure_view
 
 MANIFEST_PATH = Path("_meta/document-reachability.json")
@@ -67,14 +67,9 @@ def load_reachability_manifest(
     else:
         manifest_path = path
     try:
-        raw = json.loads(
-            manifest_path.read_text(encoding="utf-8"),
-            object_pairs_hook=reject_duplicate_json_keys,
-        )
+        raw = load_strict_json(manifest_path)
     except DuplicateJsonKeyError as exc:
         raise ReachabilityError(f"duplicate JSON key {exc.key!r}") from exc
-    except ReachabilityError:
-        raise
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReachabilityError(f"cannot read document reachability manifest: {exc}") from exc
     if not isinstance(raw, dict) or set(raw) != MANIFEST_FIELDS:

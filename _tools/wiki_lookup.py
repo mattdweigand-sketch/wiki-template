@@ -46,10 +46,7 @@ def _lookup_folders(folder: str, limit: int, offset: int) -> dict[str, str]:
 def _catalog_text(repo_root: Path) -> str:
     relative = resolve_repo_path(
         "wiki/index.md", repo_root=repo_root, allowed_prefixes=("wiki",),
-        allowed_root_files=("wiki/index.md",),
     )
-    if (repo_root / "wiki").is_symlink():
-        raise ValueError("wiki root must not be a symlink")
     return (repo_root / relative).read_text(encoding="utf-8")
 
 
@@ -102,7 +99,6 @@ def lookup_wiki_index(
     """Return matching authored catalog rows, or headings when no filter is given."""
     folders = _lookup_folders(folder, limit, offset)
     catalog = _catalog_text(repo_root)
-    rows = _catalog_rows(repo_root, catalog, folders, folder, include_meta=True)
     words = query.casefold().split()
     if not words and not folder:
         matches = [
@@ -111,6 +107,7 @@ def lookup_wiki_index(
             if line.startswith("## ")
         ]
     else:
+        rows = _catalog_rows(repo_root, catalog, folders, folder, include_meta=True)
         matches = [
             f"wiki/index.md:{number}: {line}"
             for number, line, _ in rows
@@ -214,13 +211,10 @@ def lookup_wiki_glossary(
     """Search headed glossary definitions without loading all of wiki/glossary.md."""
     if not 1 <= limit <= MAX_RESULTS or offset < 0:
         raise ValueError(f"limit must be 1..{MAX_RESULTS} and offset must be nonnegative")
-    if (repo_root / "wiki").is_symlink():
-        raise ValueError("wiki root must not be a symlink")
     relative = resolve_repo_path(
         "wiki/glossary.md",
         repo_root=repo_root,
         allowed_prefixes=("wiki",),
-        allowed_root_files=("wiki/glossary.md",),
     )
     path = repo_root / relative
     text = path.read_text(encoding="utf-8")
@@ -284,11 +278,7 @@ def lookup_wiki_glossary(
         for lineno, sec, term, raw_body, masked_body in entries:
             searchable = f"{term}\n{masked_body}".casefold()
             if all(word in searchable for word in words):
-                excerpt = (
-                    raw_body[:MAX_EXCERPT_CHARS] + " … [excerpt truncated]"
-                    if len(raw_body) > MAX_EXCERPT_CHARS
-                    else raw_body
-                )
+                excerpt = _matching_excerpt(raw_body, words)
                 matches.append(
                     f"wiki/glossary.md:{lineno} | {sec} | {term}\n  {excerpt}"
                 )

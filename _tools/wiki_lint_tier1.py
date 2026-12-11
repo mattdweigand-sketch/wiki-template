@@ -7,7 +7,7 @@ import re
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
-from _wiki_parse import META_PAGES, ParsedPage, dangling_slugs
+from _wiki_parse import META_PAGES, ParsedPage, authored_body_view, dangling_slugs
 from capture_ledger import CAPTURE_POLICY_REL as CAPTURE_POLICY_PATH, CapturePolicyError, load_capture_policy
 from wiki_lint_adjudications import glossary_entry_lines
 from wiki_lint_contract import (
@@ -19,14 +19,6 @@ from wiki_lint_contract import (
     WIKI_ROOT,
 )
 from wiki_lint_page_checks import TIER1_PAGE_CHECKS, TIER1_PATH_CHECKS
-from wiki_lint_current_state import (
-    CURRENT_STATE_OWNERS_PATH,
-    load_current_state_owner_registry,
-)
-from wiki_lint_home_records import (
-    HOME_RECORDS_PATH,
-    load_home_record_isolation_policy,
-)
 from wiki_lint_repository_checks import (
     check_domain_configuration,
     check_folder_structure,
@@ -80,6 +72,7 @@ def run_tier1_lint(
     provenance_view: str = "none",
     parsed_pages: dict[Path, ParsedPage] | None = None,
     meta_texts: dict[str, str] | None = None,
+    adjudications_out: dict[str, object] | None = None,
 ) -> LintFailures:
     """Compose repository and page checks while preserving failure order."""
     fails = []  # (check, page_relpath, detail)
@@ -210,46 +203,6 @@ def run_tier1_lint(
             if "://" not in t and t not in existing_meta_files:
                 fails.append(("index-duplicate", t, "multiple index.md rows point to this page"))
 
-    all_wiki_relpaths = entity_relpaths | existing_meta_files
-
-    owners_path = CURRENT_STATE_OWNERS_PATH
-    if restored and not owners_path.exists() and Path("scripts/current-state-owners.json").exists():
-        owners_path = Path("scripts/current-state-owners.json")
-    owner_registry = load_current_state_owner_registry(owners_path)
-    if owner_registry.error:
-        fails.append((
-            "current-state-owners",
-            str(owners_path),
-            owner_registry.error,
-        ))
-    else:
-        for owner in sorted(owner_registry.owners):
-            if owner not in all_wiki_relpaths:
-                fails.append((
-                    "current-state-owners",
-                    str(owners_path),
-                    f"entry references missing page '{owner}'",
-                ))
-
-    home_path = HOME_RECORDS_PATH
-    if restored and not home_path.exists() and Path("scripts/home-records.json").exists():
-        home_path = Path("scripts/home-records.json")
-    home_policy, home_error = load_home_record_isolation_policy(home_path)
-    if home_error:
-        fails.append(("home-records", str(home_path), home_error))
-    elif home_policy is not None:
-        entity_stems = {path.stem for path in regular_entity_pages}
-        registered = set(home_policy.consumer_slugs)
-        if home_policy.records_slug:
-            registered.add(home_policy.records_slug)
-        for slug in sorted(registered):
-            if slug not in entity_stems:
-                fails.append((
-                    "home-records",
-                    str(home_path),
-                    f"entry references missing page '{slug}'",
-                ))
-
     # the adjudication file must parse and every entry must reference an
     # existing page; otherwise suppression silently turns off or a rename
     # silently detaches the settled judgment.
@@ -257,14 +210,14 @@ def run_tier1_lint(
     if restored and not adj_path.exists() and Path("scripts/lint-adjudications.json").exists():
         adj_path = Path("scripts/lint-adjudications.json")
     raw, adj_err = read_adjudications(restored_tree=restored)
+    if adjudications_out is not None and not adj_err:
+        adjudications_out.update(raw)
     if adj_err:
         fails.append(("adjudication-file", str(adj_path), adj_err))
     else:
         referenced = []
         for key in ("accepted_orphans", "hub_pages", "reviewed_confidence_low",
-                    "reviewed_home_record_isolation", "reviewed_quotes",
-                    "reviewed_authority_missing",
-                    "reviewed_unconsumed_sources"):
+                    "reviewed_quotes", "reviewed_unconsumed_sources"):
             referenced += [e["page"] for e in raw.get(key, [])]
         for key in ("skipped_crossref_pairs", "reviewed_near_duplicates"):
             for e in raw.get(key, []):
@@ -273,16 +226,6 @@ def run_tier1_lint(
             if page not in entity_relpaths:
                 fails.append(("adjudication-stale", str(adj_path),
                               f"entry references missing page '{page}'"))
-        drift_referenced = []
-        for entry in raw.get("reviewed_status_drift", []):
-            drift_referenced += entry["pair"]
-        for page in sorted(set(drift_referenced)):
-            if page not in all_wiki_relpaths:
-                fails.append((
-                    "adjudication-stale",
-                    str(adj_path),
-                    f"status_drift entry references missing page '{page}'",
-                ))
         for e in raw.get("reviewed_recompile_candidates", []):
             compiled, source = e["pair"]
             if compiled not in entity_relpaths:
@@ -336,7 +279,7 @@ def parse_index_targets(
                 meta_texts["index"] = text
         except UnicodeDecodeError as e:
             return set(), [], [("index", str(idx), f"not valid UTF-8: {e}")]
-    targets = re.findall(r"\]\(([^)]+?\.md)\)", text)
+    targets = re.findall(r"\]\(([^)]+?\.md)\)", authored_body_view(text))
     seen, dups = set(), set()
     for t in targets:
         if t in seen:

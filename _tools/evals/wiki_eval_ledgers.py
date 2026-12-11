@@ -9,11 +9,6 @@ start pass an explicitly pinned fixture prefix; nothing bypasses the freeze.
 
 from __future__ import annotations
 
-import sys as _sys
-from pathlib import Path as _Path
-if str(_Path(__file__).resolve().parents[1]) not in _sys.path:
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
-
 import hashlib
 import json
 import subprocess
@@ -21,8 +16,10 @@ import sys
 import tempfile
 from copy import deepcopy
 from pathlib import Path
+import unittest
 
-from eval_lib import Results
+from eval_lib import EvalTestCase, active_results
+
 from capture_ledger import (
     FROZEN_LEGACY_PREFIX,
     LegacyPrefix,
@@ -41,7 +38,7 @@ LIVE_LEDGER = REPO_ROOT / "wiki" / "_state" / "capture-runs.jsonl"
 FROZEN_PREFIX_BYTES = LIVE_LEDGER.read_bytes()[: FROZEN_LEGACY_PREFIX.size]
 FROZEN_LINES = FROZEN_PREFIX_BYTES.decode("utf-8").splitlines(keepends=True)
 
-results = Results()
+results = active_results
 
 
 def render(line: object | str) -> str:
@@ -127,199 +124,203 @@ def legacy_synthesis() -> dict[str, object]:
     }
 
 
-application = capture_application_record(
-    authorization_digest="a" * 64,
-    capture_boundary="artifact-promotion",
-    purpose="Historical application fixture",
-    qualification={"synthesized_pages": 0, "life_context": False,
-                   "triggers": ["reusable_distinction"], "reviewed_synthesis": False},
-    primary_destination="wiki/concepts/fixture.md",
-    editable_scope=["wiki/concepts/fixture.md"],
-    targets=[{"path": "wiki/concepts/fixture.md", "preimage_sha256": None,
-              "preimage_mode": None, "postimage_sha256": "b" * 64, "postimage_mode": 0o644}],
-)
-
-
-# ---- Frozen legacy prefix ----
-results.record(
-    "live-ledger-begins-with-the-frozen-prefix",
-    len(FROZEN_LINES) == FROZEN_LEGACY_PREFIX.lines
-    and not legacy_prefix_errors(LIVE_LEDGER.read_bytes(), FROZEN_LEGACY_PREFIX),
-    f"lines={len(FROZEN_LINES)}",
-)
-run_cli("live-ledger-validates", LIVE_LEDGER.read_bytes(), 0, ("validation passed",))
-run_validator("modern-append-after-prefix-passes", [application], 0, ("validation passed",))
-run_cli(
-    "prefix-truncation-fails",
-    FROZEN_PREFIX_BYTES[:64],
-    1,
-    ("frozen legacy prefix",),
-)
-run_cli(
-    "prefix-removed-entirely-fails",
-    b"",
-    1,
-    ("shorter than the frozen legacy prefix",),
-)
-changed = bytearray(FROZEN_PREFIX_BYTES)
-position = FROZEN_PREFIX_BYTES.index(b'"Append-only') + 1
-changed[position:position + 1] = b"a"
-run_cli("prefix-changed-byte-fails", bytes(changed), 1, ("frozen legacy prefix bytes changed",))
-multi_legacy = "".join(render(r) + "\n" for r in (approval_schema(), legacy_capture(), legacy_synthesis()))
-multi_reordered = "".join(render(r) + "\n" for r in (approval_schema(), legacy_synthesis(), legacy_capture()))
-check_text(
-    "prefix-reordered-legacy-lines-fail",
-    multi_reordered,
-    pin(multi_legacy.encode("utf-8")),
-    False,
-    ("frozen legacy prefix bytes changed",),
-)
-schema_only = (render(approval_schema()) + "\n").encode("utf-8")
-check_text(
-    "pinned-fixture-prefix-passes",
-    schema_only.decode("utf-8") + render(application) + "\n",
-    pin(schema_only),
-    True,
-)
-wrong_boundary = pin(schema_only)
-check_text(
-    "prefix-incorrect-line-boundary-fails",
-    schema_only.decode("utf-8"),
-    LegacyPrefix(wrong_boundary.lines + 1, wrong_boundary.size, wrong_boundary.sha256),
-    False,
-    ("boundary mismatch",),
-)
-short_pin = pin(schema_only[:-1])
-check_text(
-    "prefix-ending-mid-line-fails",
-    schema_only.decode("utf-8"),
-    LegacyPrefix(1, short_pin.size, short_pin.sha256),
-    False,
-    ("boundary mismatch",),
-)
-for name, record in (("capture", legacy_capture()), ("synthesis", legacy_synthesis())):
-    run_validator(
-        f"later-legacy-{name}-approval-fails",
-        [record],
-        1,
-        ("records are frozen; new legacy approvals are rejected",),
-    )
-    check_text(
-        f"later-legacy-{name}-approval-fails-after-pinned-fixture-prefix",
-        schema_only.decode("utf-8") + render(record) + "\n",
-        pin(schema_only),
-        False,
-        ("records are frozen",),
-    )
-check_text(
-    "legacy-records-inside-a-pinned-prefix-pass",
-    schema_only.decode("utf-8") + render(legacy_capture()) + "\n",
-    pin(schema_only + (render(legacy_capture()) + "\n").encode("utf-8")),
-    True,
-)
-
-# ---- Generic structure ----
-run_validator("malformed-json-fails", ["{not json"], 1, ("invalid JSON",))
-duplicate_key_line = render(application).replace(
-    '"purpose":"Historical application fixture"',
-    '"purpose":"evil","purpose":"Historical application fixture"',
-    1,
-)
-run_validator("duplicate-json-key-fails", [duplicate_key_line], 1, ("duplicate JSON key: purpose",))
-run_validator("unhashable-record-type-fails-cleanly", [{"record_type": []}], 1, ("unsupported record_type",))
-run_validator("blank-line-fails", ["", application], 1, ("blank lines are not allowed",))
-run_validator("duplicate-schema-fails", [approval_schema()], 1, ("expected exactly one schema record",))
-run_validator("schema-not-first-fails", [approval_schema()], 1, ("schema record must be the first line",))
-check_text(
-    "missing-schema-fails",
-    render(application) + "\n",
-    pin(b""),
-    False,
-    ("expected exactly one schema record, found 0",),
-)
-run_validator("duplicate-approval-record-fails", [application, application], 1, ("duplicate approval record",))
-same_digest = deepcopy(application)
-same_digest["purpose"] = "Different purpose, same authorization"
-run_validator(
-    "duplicate-authorization-digest-fails",
-    [application, same_digest],
-    1,
-    ("duplicate capture application authorization_digest",),
-)
-
-live_o = subprocess.run(
-    [sys.executable, "-O", str(APPROVAL_VALIDATOR)],
-    text=True, capture_output=True, check=False, cwd=REPO_ROOT,
-)
-results.record(
-    "live-ledger-validates-under-python-O",
-    live_o.returncode == 0 and "validation passed" in live_o.stdout,
-    f"exit {live_o.returncode}; output: {live_o.stdout.strip()}",
-)
-
-# ---- Modern application records ----
-for key, value in (
-    ("capture_boundary", []), ("schema_version", []), ("qualification", []),
-    ("editable_scope", [[]]), ("targets", [[]]), ("primary_destination", []),
-):
-    invalid = deepcopy(application)
-    invalid[key] = value
-    run_validator("application-malformed-" + key, [invalid], 1, ("validation failed",))
-
-for value in (None, [], 7, "bad"):
-    results.record("application-top-level-type-" + type(value).__name__,
-                   bool(validate_capture_application(value)))
-    results.record("approval-top-level-type-" + type(value).__name__,
-                   bool(validate_approval(value)))
-
-legacy_application = deepcopy(application)
-legacy_application["schema_version"] = 2
-for target in legacy_application["targets"]:
-    target.pop("preimage_mode")
-    target.pop("postimage_mode")
-run_validator("frozen-schema-2-application-remains-readable",
-              [legacy_application], 0, ("validation passed",))
-
-for historical_application in (legacy_application, application):
-    for destination in ("CLAUDE.md", ".claude/commands/wiki-ask.md"):
-        retired_target = deepcopy(historical_application)
-        retired_target["primary_destination"] = destination
-        retired_target["editable_scope"] = [destination]
-        retired_target["targets"][0]["path"] = destination
-        run_validator(
-            f"frozen-schema-{retired_target['schema_version']}-retired-path-{destination}",
-            [retired_target], 0, ("validation passed",),
+class LedgersTests(EvalTestCase):
+    def test_suite(self) -> None:
+        application = capture_application_record(
+            authorization_digest="a" * 64,
+            capture_boundary="artifact-promotion",
+            purpose="Historical application fixture",
+            qualification={"synthesized_pages": 0, "life_context": False,
+                           "triggers": ["reusable_distinction"], "reviewed_synthesis": False},
+            primary_destination="wiki/concepts/fixture.md",
+            editable_scope=["wiki/concepts/fixture.md"],
+            targets=[{"path": "wiki/concepts/fixture.md", "preimage_sha256": None,
+                      "preimage_mode": None, "postimage_sha256": "b" * 64, "postimage_mode": 0o644}],
         )
 
-surrogate_application = deepcopy(application)
-surrogate_path = "wiki/concepts/\ud800.md"
-surrogate_application["primary_destination"] = surrogate_path
-surrogate_application["editable_scope"] = [surrogate_path]
-surrogate_application["targets"][0]["path"] = surrogate_path
-run_validator("application-surrogate-path-has-printable-cli-error",
-              [surrogate_application], 1,
-              ("editable_scope path is outside the capture boundary: 'wiki/concepts/\\ud800.md'",))
 
-with tempfile.TemporaryDirectory(prefix="wiki-ledger-inferred-root-") as td:
-    root = Path(td).resolve()
-    poisoned = root / "poisoned"
-    outside = root / "outside"
-    (poisoned / "wiki" / "_state").mkdir(parents=True)
-    outside.mkdir()
-    (poisoned / "wiki" / "concepts").symlink_to(outside, target_is_directory=True)
-    escaped_record = deepcopy(application)
-    escaped_record["primary_destination"] = "wiki/concepts/escaped.md"
-    escaped_record["editable_scope"] = ["wiki/concepts/escaped.md"]
-    escaped_record["targets"][0]["path"] = "wiki/concepts/escaped.md"
-    ledger_path = poisoned / "wiki" / "_state" / "capture-runs.jsonl"
-    ledger_path.write_bytes(
-        FROZEN_PREFIX_BYTES + (json.dumps(escaped_record, sort_keys=True) + "\n").encode("utf-8")
-    )
-    inferred_errors, _ = validate_capture_ledger(ledger_path)
-    results.record(
-        "validate-capture-ledger-infers-repo-root-from-wiki-state-path",
-        any("outside the capture boundary" in err for err in inferred_errors),
-        repr(inferred_errors),
-    )
+        # ---- Frozen legacy prefix ----
+        results.record(
+            "live-ledger-begins-with-the-frozen-prefix",
+            len(FROZEN_LINES) == FROZEN_LEGACY_PREFIX.lines
+            and not legacy_prefix_errors(LIVE_LEDGER.read_bytes(), FROZEN_LEGACY_PREFIX),
+            f"lines={len(FROZEN_LINES)}",
+        )
+        run_cli("live-ledger-validates", LIVE_LEDGER.read_bytes(), 0, ("validation passed",))
+        run_validator("modern-append-after-prefix-passes", [application], 0, ("validation passed",))
+        run_cli(
+            "prefix-truncation-fails",
+            FROZEN_PREFIX_BYTES[:64],
+            1,
+            ("frozen legacy prefix",),
+        )
+        run_cli(
+            "prefix-removed-entirely-fails",
+            b"",
+            1,
+            ("shorter than the frozen legacy prefix",),
+        )
+        changed = bytearray(FROZEN_PREFIX_BYTES)
+        position = FROZEN_PREFIX_BYTES.index(b'"Append-only') + 1
+        changed[position:position + 1] = b"a"
+        run_cli("prefix-changed-byte-fails", bytes(changed), 1, ("frozen legacy prefix bytes changed",))
+        multi_legacy = "".join(render(r) + "\n" for r in (approval_schema(), legacy_capture(), legacy_synthesis()))
+        multi_reordered = "".join(render(r) + "\n" for r in (approval_schema(), legacy_synthesis(), legacy_capture()))
+        check_text(
+            "prefix-reordered-legacy-lines-fail",
+            multi_reordered,
+            pin(multi_legacy.encode("utf-8")),
+            False,
+            ("frozen legacy prefix bytes changed",),
+        )
+        schema_only = (render(approval_schema()) + "\n").encode("utf-8")
+        check_text(
+            "pinned-fixture-prefix-passes",
+            schema_only.decode("utf-8") + render(application) + "\n",
+            pin(schema_only),
+            True,
+        )
+        wrong_boundary = pin(schema_only)
+        check_text(
+            "prefix-incorrect-line-boundary-fails",
+            schema_only.decode("utf-8"),
+            LegacyPrefix(wrong_boundary.lines + 1, wrong_boundary.size, wrong_boundary.sha256),
+            False,
+            ("boundary mismatch",),
+        )
+        short_pin = pin(schema_only[:-1])
+        check_text(
+            "prefix-ending-mid-line-fails",
+            schema_only.decode("utf-8"),
+            LegacyPrefix(1, short_pin.size, short_pin.sha256),
+            False,
+            ("boundary mismatch",),
+        )
+        for name, record in (("capture", legacy_capture()), ("synthesis", legacy_synthesis())):
+            run_validator(
+                f"later-legacy-{name}-approval-fails",
+                [record],
+                1,
+                ("records are frozen; new legacy approvals are rejected",),
+            )
+            check_text(
+                f"later-legacy-{name}-approval-fails-after-pinned-fixture-prefix",
+                schema_only.decode("utf-8") + render(record) + "\n",
+                pin(schema_only),
+                False,
+                ("records are frozen",),
+            )
+        check_text(
+            "legacy-records-inside-a-pinned-prefix-pass",
+            schema_only.decode("utf-8") + render(legacy_capture()) + "\n",
+            pin(schema_only + (render(legacy_capture()) + "\n").encode("utf-8")),
+            True,
+        )
 
-sys.exit(results.finish())
+        # ---- Generic structure ----
+        run_validator("malformed-json-fails", ["{not json"], 1, ("invalid JSON",))
+        duplicate_key_line = render(application).replace(
+            '"purpose":"Historical application fixture"',
+            '"purpose":"evil","purpose":"Historical application fixture"',
+            1,
+        )
+        run_validator("duplicate-json-key-fails", [duplicate_key_line], 1, ("duplicate JSON key: purpose",))
+        run_validator("unhashable-record-type-fails-cleanly", [{"record_type": []}], 1, ("unsupported record_type",))
+        run_validator("blank-line-fails", ["", application], 1, ("blank lines are not allowed",))
+        run_validator("duplicate-schema-fails", [approval_schema()], 1, ("expected exactly one schema record",))
+        run_validator("schema-not-first-fails", [approval_schema()], 1, ("schema record must be the first line",))
+        check_text(
+            "missing-schema-fails",
+            render(application) + "\n",
+            pin(b""),
+            False,
+            ("expected exactly one schema record, found 0",),
+        )
+        run_validator("duplicate-approval-record-fails", [application, application], 1, ("duplicate approval record",))
+        same_digest = deepcopy(application)
+        same_digest["purpose"] = "Different purpose, same authorization"
+        run_validator(
+            "duplicate-authorization-digest-fails",
+            [application, same_digest],
+            1,
+            ("duplicate capture application authorization_digest",),
+        )
+
+        live_o = subprocess.run(
+            [sys.executable, "-O", str(APPROVAL_VALIDATOR)],
+            text=True, capture_output=True, check=False, cwd=REPO_ROOT,
+        )
+        results.record(
+            "live-ledger-validates-under-python-O",
+            live_o.returncode == 0 and "validation passed" in live_o.stdout,
+            f"exit {live_o.returncode}; output: {live_o.stdout.strip()}",
+        )
+
+        # ---- Modern application records ----
+        for key, value in (
+            ("capture_boundary", []), ("schema_version", []), ("qualification", []),
+            ("editable_scope", [[]]), ("targets", [[]]), ("primary_destination", []),
+        ):
+            invalid = deepcopy(application)
+            invalid[key] = value
+            run_validator("application-malformed-" + key, [invalid], 1, ("validation failed",))
+
+        for value in (None, [], 7, "bad"):
+            results.record("application-top-level-type-" + type(value).__name__,
+                           bool(validate_capture_application(value)))
+            results.record("approval-top-level-type-" + type(value).__name__,
+                           bool(validate_approval(value)))
+
+        legacy_application = deepcopy(application)
+        legacy_application["schema_version"] = 2
+        for target in legacy_application["targets"]:
+            target.pop("preimage_mode")
+            target.pop("postimage_mode")
+        run_validator("frozen-schema-2-application-remains-readable",
+                      [legacy_application], 0, ("validation passed",))
+
+        for historical_application in (legacy_application, application):
+            for destination in ("CLAUDE.md", ".claude/commands/wiki-ask.md"):
+                retired_target = deepcopy(historical_application)
+                retired_target["primary_destination"] = destination
+                retired_target["editable_scope"] = [destination]
+                retired_target["targets"][0]["path"] = destination
+                run_validator(
+                    f"frozen-schema-{retired_target['schema_version']}-retired-path-{destination}",
+                    [retired_target], 0, ("validation passed",),
+                )
+
+        surrogate_application = deepcopy(application)
+        surrogate_path = "wiki/concepts/\ud800.md"
+        surrogate_application["primary_destination"] = surrogate_path
+        surrogate_application["editable_scope"] = [surrogate_path]
+        surrogate_application["targets"][0]["path"] = surrogate_path
+        run_validator("application-surrogate-path-has-printable-cli-error",
+                      [surrogate_application], 1,
+                      ("editable_scope path is outside the capture boundary: 'wiki/concepts/\\ud800.md'",))
+
+        with tempfile.TemporaryDirectory(prefix="wiki-ledger-inferred-root-") as td:
+            root = Path(td).resolve()
+            poisoned = root / "poisoned"
+            outside = root / "outside"
+            (poisoned / "wiki" / "_state").mkdir(parents=True)
+            outside.mkdir()
+            (poisoned / "wiki" / "concepts").symlink_to(outside, target_is_directory=True)
+            escaped_record = deepcopy(application)
+            escaped_record["primary_destination"] = "wiki/concepts/escaped.md"
+            escaped_record["editable_scope"] = ["wiki/concepts/escaped.md"]
+            escaped_record["targets"][0]["path"] = "wiki/concepts/escaped.md"
+            ledger_path = poisoned / "wiki" / "_state" / "capture-runs.jsonl"
+            ledger_path.write_bytes(
+                FROZEN_PREFIX_BYTES + (json.dumps(escaped_record, sort_keys=True) + "\n").encode("utf-8")
+            )
+            inferred_errors, _ = validate_capture_ledger(ledger_path)
+            results.record(
+                "validate-capture-ledger-infers-repo-root-from-wiki-state-path",
+                any("outside the capture boundary" in err for err in inferred_errors),
+                repr(inferred_errors),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
