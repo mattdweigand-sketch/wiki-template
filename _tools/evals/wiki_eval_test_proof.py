@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -193,6 +194,32 @@ class TestProofTests(EvalTestCase):
             )
             results.record("pre-push-cli-exits-nonzero-without-proof",
                            cli.returncode == 1 and "no full-check proof" in cli.stderr, cli.stderr)
+
+            expected_tty_msg = (
+                "pre-push expects git hook ref lines on stdin; run "
+                "'_tools/wiki-run python3 _tools/test_proof.py check HEAD' interactively"
+            )
+            master_fd, slave_fd = pty.openpty()
+            try:
+                try:
+                    tty_cli = subprocess.run(
+                        [sys.executable, str(REPO_ROOT / "_tools" / "test_proof.py"), "pre-push"],
+                        cwd=repo,
+                        stdin=slave_fd,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    tty_ok = tty_cli.returncode == 1 and expected_tty_msg in tty_cli.stderr
+                    tty_detail = f"rc={tty_cli.returncode} stderr={tty_cli.stderr.strip()!r}"
+                except subprocess.TimeoutExpired:
+                    tty_ok = False
+                    tty_detail = "timed out waiting on PTY stdin"
+            finally:
+                os.close(slave_fd)
+                os.close(master_fd)
+            results.record("pre-push-cli-fails-fast-on-tty-stdin", tty_ok, tty_detail)
 
             # Intermediate commit that tracked a raw/ artifact (then deleted it) is caught by pre-push!
             (repo / "raw/notes").mkdir(parents=True, exist_ok=True)

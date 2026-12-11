@@ -241,6 +241,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "check":
             found = [item for commit in args.commits for item in problems(repo, commit, required_suites=suites)]
         else:
+            if sys.stdin.isatty():
+                raise ProofError(
+                    "pre-push expects git hook ref lines on stdin; run "
+                    "'_tools/wiki-run python3 _tools/test_proof.py check HEAD' interactively"
+                )
             found = pre_push_problems(repo, sys.stdin.read().splitlines(), required_suites=suites)
     except ProofError as exc:
         print(f"test proof: {exc}", file=sys.stderr)
