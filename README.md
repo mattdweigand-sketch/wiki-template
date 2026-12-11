@@ -1,6 +1,6 @@
 # Wiki
 
-A clonable, agent-readable wiki template for organization, project, or personal context, built on the [Karpathy LLM-wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f).
+A clonable, agent-readable wiki template for organization, project, or personal context, built on the [Karpathy LLM-wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) and structured as an Interpretable Context Methodology (ICM) Knowledge Bundle.
 
 Source documents go into `raw/`. An agent reads them and builds a structured, interlinked wiki in `wiki/`. Downstream agents read that wiki to ground their reasoning.
 
@@ -16,12 +16,12 @@ This wiki compiles stable, source-backed meaning so future work starts from an o
 
 ## Getting Started
 
-The deterministic tooling targets Python 3.13 (enforced via `scripts/wiki-run`) and `ripgrep` (`rg`). Backup verification works anywhere those requirements are met. Atomic restore requires macOS or Linux because it uses the operating system's no-replace directory rename.
+The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup verification works anywhere those requirements are met. Atomic restore requires macOS or Linux because it uses the operating system's no-replace directory rename.
 
-1. Clone the repo and enable repository hooks once per clone with `git config core.hooksPath scripts/hooks`.
-2. Point a supported agent at the repo. Start at `AGENTS.md`, read `wiki/domain.md`, then `CONTEXT.md`. For Claude Code, use v2.1.281 or later with its built-in `agents-md` plugin enabled and no `CLAUDE.md` or `CLAUDE.local.md` in the repo or its parent folders.
+1. Clone the repo and enable repository hooks once per clone with `git config core.hooksPath _tools/hooks`.
+2. Point a supported agent at the repo. Start at `AGENTS.md`, read `wiki/domain.md`, and follow the routed workflow in `workflows/`. For Claude Code, use v2.1.281 or later with its built-in `agents-md` plugin enabled so `AGENTS.md` loads directly.
 3. Say `setup` or invoke `wiki-setup`. The workflow opens [`wiki/domain.md`](wiki/domain.md), asks for the context name, scope, and example questions, then offers optional help connecting GitHub and a private backup.
-4. Drop a source under a bucket registered in [`scripts/raw-buckets.json`](scripts/raw-buckets.json) and say "ingest", or ask questions in plain language.
+4. Drop a source under a bucket registered in [`_meta/raw-buckets.json`](_meta/raw-buckets.json) and say "ingest", or ask questions in plain language.
 
 ## Agent Clone Prompt
 
@@ -30,14 +30,14 @@ Copy this into your coding agent to download a local wiki from this template:
 ```text
 Download https://github.com/mattdweigand-sketch/wiki-template locally as a new wiki folder.
 
-Ask me where to put it and what to name the folder. Then clone the repo, enter it, run `git config core.hooksPath scripts/hooks`, and read AGENTS.md.
+Ask me where to put it and what to name the folder. Then clone the repo, enter it, run `git config core.hooksPath _tools/hooks`, and read AGENTS.md.
 
-Confirm that `scripts/wiki-run python3 --version` resolves Python 3.13 and that `rg` is available.
+Confirm that `_tools/wiki-run python3 --version` resolves Python 3.13 and that `rg` is available.
 
 Run setup. Ask me for the context name, scope, and example questions, then update only those placeholders in wiki/domain.md. Offer optional help connecting my own GitHub repository and a private off-device backup. Keep connection details and credentials out of tracked files. Report the changed files and validation results; do not create the commit.
 ```
 
-Repo-local skills under `.agents/skills/` expose ten workflow shortcuts. Agents without skill discovery reach the same workflows through `CONTEXT.md`.
+Repo-local skills under `.agents/skills/` expose ten workflow shortcuts. Agents without skill discovery reach the same workflows directly from `AGENTS.md`.
 
 | Command | Use it to |
 |---|---|
@@ -65,7 +65,7 @@ The wiki runs one loop: preserve the evidence, turn it into pages, build durable
 1. **Preserve the evidence.** Original files, notes, transcripts, and exported source files live in `raw/`. Once added, they are read-only. Raw bytes stay local and Git ignores them; Git tracks their exact paths, sizes, hashes, and matching source pages.
 2. **Turn sources into wiki pages.** Each important source gets a page in `wiki/sources/`. Other pages cite those source pages instead of relying on loose files, memory, or uncaptured links.
 3. **Build durable knowledge.** Wiki pages capture the domain using a governed 24-type catalog. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Unused entity folders stay empty.
-4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `scripts/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `scripts/rebuild_index.py` synchronizes `wiki/index.md`.
+4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `_tools/rebuild_index.py` synchronizes `wiki/index.md`.
 5. **Check and protect the corpus.** A layer of automated checks, commit proofs, and approval gates guards the result. The next section lists them.
 
 ---
@@ -77,20 +77,20 @@ The main checks and guardrails that protect the corpus:
 | Mechanism | Purpose |
 |---|---|
 | Ready clone and CI | Every supported entity folder and neutral raw bucket ships with the clone. GitHub Actions runs portable checks on Python 3.13. |
-| Route-first workflows | Point agents from `AGENTS.md` through `wiki/domain.md` and `CONTEXT.md` to the right workflow, with bounded lookup via `scripts/wiki_lookup.py` (`index`, `content`, `glossary`). |
+| Route-first workflows | Point agents from `AGENTS.md` through `wiki/domain.md` directly to the right workflow, with bounded lookup via `_tools/wiki_lookup.py` (`index`, `content`, `glossary`). |
 | Sourcing queue & contradictions | `wiki/sourcing-queue.md` tracks evidence gaps; `wiki/contradictions.md` records conflicts instead of overwriting contested claims. |
-| Three-tier lint | `scripts/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (current-state drift, missing cross-links, unconsumed sources, optional record isolation, volatile glossary terms, and compiled-page recompile candidates). |
-| Freshness and authority rails | Authority metadata and `scripts/current-state-owners.json` identify where live status lives. Ingests that change established facts record structured `scripts/stale_text_sweep.py` proof. |
-| Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run sampled or exact-page citation checks through `scripts/wiki_evidence.py` with a hidden plant and independent verifiers. |
-| Raw provenance | `scripts/raw-artifacts.json` binds each local raw file to one source page, size, hash, and capture date across live, staged, CI history, and restored views. |
-| Approval gate and ledger | `scripts/capture_gate.py` previews exact staged postimages before filing analyses, applying artifact promotions, or promoting synthesis, and installs targets plus `scripts/capture-runs.jsonl` in one lock-guarded atomic batch. |
-| Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and approved applications use `O_NOFOLLOW` temp-file replacements and rollback-capable batches in `scripts/_durable_files.py`. |
-| Verified backup and restore | `tmp/wiki-export.zip` binds every file, hash, and file/directory mode in a v3 manifest. `scripts/restore_wiki.py` verifies before extraction, checks the staged tree, and installs only into an absent destination. |
-| Generated wrapper parity | `scripts/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically and enforces shortcut parity across `AGENTS.md` and `README.md`. |
-| Live evals and push proof | `scripts/wiki_eval.py` runs parallelized suites and records commit-bound proof via `scripts/test_proof.py`, enforced before push by `scripts/hooks/pre-push`. |
-| Prompt review clock | `scripts/prompt-artifacts.json` tracks owners, review intervals, and removal tests for every active prompt surface. |
+| Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (current-state drift, missing cross-links, unconsumed sources, optional record isolation, volatile glossary terms, and compiled-page recompile candidates). |
+| Freshness and authority rails | Authority metadata and `wiki/_state/current-state-owners.json` identify where live status lives. Ingests that change established facts record structured `_tools/stale_text_sweep.py` proof. |
+| Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run sampled or exact-page citation checks through `_tools/wiki_evidence.py` with a hidden plant and independent verifiers. |
+| Raw provenance | `wiki/_state/raw-artifacts.json` binds each local raw file to one source page, size, hash, and capture date across live, staged, CI history, and restored views. |
+| Approval gate and ledger | `_tools/capture_gate.py` previews exact staged postimages before filing analyses, applying artifact promotions, or promoting synthesis, and installs targets plus `wiki/_state/capture-runs.jsonl` in one lock-guarded atomic batch. |
+| Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and approved applications use `O_NOFOLLOW` temp-file replacements and rollback-capable batches in `_tools/_durable_files.py`. |
+| Verified backup and restore | `tmp/wiki-export.zip` binds every file, hash, and file/directory mode in a v3 manifest. `_tools/restore_wiki.py` verifies before extraction, checks the staged tree, and installs only into an absent destination. |
+| Generated wrapper parity | `_meta/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically and enforces shortcut parity across `AGENTS.md` and `README.md`. |
+| Live evals and push proof | `_tools/wiki_eval.py` runs parallelized suites under `_tools/evals/` and records commit-bound proof via `_tools/test_proof.py`, enforced before push by `_tools/hooks/pre-push`. |
+| Prompt review clock | `_meta/prompt-artifacts.json` tracks owners, review intervals, and removal tests for every active prompt surface. |
 
-The authoritative eval-suite enumeration is the `SUITES` registry in `scripts/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
+The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
 
 ---
 
@@ -98,37 +98,47 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `scripts/wi
 
 ```text
 <wiki-root>/
-|-- AGENTS.md                  # Canonical operating map for agents
-|-- CONTEXT.md                 # Task router
-|-- REFERENCES.md              # Maintainer reference: cross-referencing, layer model, boundaries
+|-- AGENTS.md                  # Layer-0 agent entry catalog and sole root task router
+|-- README.md                  # Human onboarding and architecture guide
 |
 |-- .agents/skills/            # Repo-local generated shortcut skill wrappers
+|-- .github/workflows/         # Optional Python 3.13 portable CI
 |
-|-- workflows/                 # Vendor-neutral workflow instructions
+|-- _meta/                     # Factory references, schemas, and static governance contracts
+|   |-- schema.md              # Entity types and page templates
+|   |-- references.md          # Cross-referencing rules, loading model, boundaries
+|   |-- design-notes.md        # Rationale for structural choices
+|   `-- *.json                 # Static factory schemas, policies, and manifests
+|
+|-- _tools/                    # Pure deterministic executables (zero corpus state)
+|   |-- wiki-run               # Checked Python 3.13 launcher
+|   |-- *.py                   # Gates, lint, export/restore, index/link helpers
+|   |-- hooks/                 # Git pre-commit and pre-push hooks
+|   `-- evals/                 # Parallel evaluation suites and fixtures
+|
+|-- workflows/                 # Vendor-neutral workflow contracts
 |   |-- ingest/                # raw source -> wiki pages
 |   |-- research/              # question -> answer
 |   `-- maintenance/           # setup, connect, lint, eval, capture, promote, synthesize, review, rotate, export
-|-- scripts/                   # Deterministic launcher, gates, lint, evals, export, link helpers
-|-- .github/workflows/         # Optional Python 3.13 portable CI
 |
-|-- archive/                   # Tracked rotated wiki logs; never a live workflow route
 |-- raw/                       # Local-only immutable source artifacts
 |-- deliverables/              # Gitignored one-off outputs built from wiki content
-|-- tmp/                       # Gitignored scratch space
-`-- wiki/                      # Maintained knowledge layer
+`-- wiki/                      # Product: maintained knowledge bundle
     |-- domain.md              # Context-owner configuration
-    |-- SCHEMA.md              # Entity types and page templates
     |-- index.md               # Master catalog
     |-- overview.md            # Big-picture synthesis
-    |-- primer.md              # Agent entry points by question type
+    |-- primer.md              # Question-shape entry map
     |-- glossary.md            # Canonical terminology
-    |-- design-notes.md        # Rationale for structural choices
     |-- log.md                 # Chronological activity log (oldest-first append)
     |-- sourcing-queue.md      # Knowledge gaps
     |-- contradictions.md      # Open and resolved contradictions
     |-- synthesis.md           # Synthesis ledger and run history
-    `-- <entity folders>/      # 24 governed folders (sources, projects, people, decisions, analyses, etc.)
+    |-- _state/                # Tracked corpus ledgers (raw-artifacts, capture-runs, adjudications, owners)
+    |-- _archive/              # Tracked rotated wiki logs; never a live workflow route
+    `-- <entity folders>/      # 24 governed shelves (sources, projects, people, decisions, analyses, etc.)
 ```
+
+*(Runtime scratch, staging files, locks, and local backup receipts use gitignored `tmp/`, created on demand.)*
 
 ---
 
@@ -136,7 +146,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `scripts/wi
 
 A fresh clone is ready to use. Run `wiki-setup`, or edit [`wiki/domain.md`](wiki/domain.md) directly, to name the context, describe its scope, and list the questions it should answer. Setup can then hand off to optional GitHub and private-backup connection without storing connection details in the wiki. All 24 governed entity folders stay available; unused folders may remain empty.
 
-If the raw taxonomy does not fit, update [`scripts/raw-buckets.json`](scripts/raw-buckets.json) and the tracked bucket placeholders together.
+If the raw taxonomy does not fit, update [`_meta/raw-buckets.json`](_meta/raw-buckets.json) and the tracked bucket placeholders together.
 
 ---
 

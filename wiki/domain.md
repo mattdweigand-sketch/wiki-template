@@ -2,7 +2,7 @@
 title: Domain Config
 type: domain
 created: 2026-05-17
-updated: 2026-08-24
+updated: 2026-12-10
 status: configured
 org: <Organization name>
 domain: <One-line domain summary, e.g. "developer tools for payments">
@@ -16,7 +16,7 @@ example_queries:
 
 Single source of truth for who this wiki is about and what it should help answer.
 
-The clone is ready to use. Say `setup` or invoke `wiki-setup` to answer the initial questions. You can also replace the placeholder values through ordinary edits, then continue through [`CONTEXT.md`](../CONTEXT.md). All governed entity folders remain available; unused folders may stay empty. [`scripts/raw-buckets.json`](../scripts/raw-buckets.json) governs raw source buckets.
+The clone ships with `status: configured` so deterministic layout checks run immediately. Say `setup` or invoke `wiki-setup` to replace the placeholder values below, or edit them directly and continue through [`AGENTS.md`](../AGENTS.md). All governed entity folders remain available; unused folders may stay empty. [`_meta/raw-buckets.json`](../_meta/raw-buckets.json) governs raw source buckets.
 
 | Field | Meaning |
 |---|---|

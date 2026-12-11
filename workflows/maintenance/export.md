@@ -15,27 +15,27 @@ Only three root-relative runtime names are skipped. They are `tmp/wiki-export.zi
 
 The exporter refuses symlinks and special entries, and rejects receipt paths that alias reserved runtime names before runtime writes. Dry runs write nothing.
 
-Source reads stream into a private candidate ZIP under `tmp/.wiki-export.zip.lock`. The same bytes supply each member's byte count and SHA-256. `BACKUP-MANIFEST.json` binds the sorted file set, file modes, every directory mode, UTC creation time, and the `scripts/raw-artifacts.json` hash. The candidate is finalized, synchronized, verified against source identities, and atomically installed with mode `0600`.
+Source reads stream into a private candidate ZIP under `tmp/.wiki-export.zip.lock`. The same bytes supply each member's byte count and SHA-256. `BACKUP-MANIFEST.json` binds the sorted file set, file modes, every directory mode, UTC creation time, and the `wiki/_state/raw-artifacts.json` hash. The candidate is finalized, synchronized, verified against source identities, and atomically installed with mode `0600`.
 
 ## Build and Optional Private Upload
 
 Run a dry check without writing:
 
 ```bash
-scripts/wiki-run python3 scripts/export_wiki.py --dry-run
+_tools/wiki-run python3 _tools/export_wiki.py --dry-run
 ```
 
 Build and verify locally without uploading (the default when `--upload-target` is omitted):
 
 ```bash
-scripts/wiki-run python3 scripts/export_wiki.py
-scripts/wiki-run python3 scripts/restore_wiki.py verify tmp/wiki-export.zip
+_tools/wiki-run python3 _tools/export_wiki.py
+_tools/wiki-run python3 _tools/restore_wiki.py verify tmp/wiki-export.zip
 ```
 
 For an explicitly approved private off-device upload via `rclone`, pass `--upload-target <remote:path>` after confirming the destination is private (see [`connect.md`](connect.md)):
 
 ```bash
-scripts/wiki-run python3 scripts/export_wiki.py \
+_tools/wiki-run python3 _tools/export_wiki.py \
   --upload-target <remote>:<private-path>/wiki-export.zip
 ```
 
@@ -56,7 +56,7 @@ Before replacement, a build failure leaves the prior archive unchanged. Upload o
 Restore only into an absent destination whose parent already exists:
 
 ```bash
-scripts/wiki-run python3 scripts/restore_wiki.py restore tmp/wiki-export.zip /absent/destination
+_tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip /absent/destination
 ```
 
 The restore verifies the full archive before extraction, stages into a temporary directory, preserves file and directory modes, runs Tier 1 in restored-tree mode, validates the entity catalog, approval ledger, wrapper parity, schema vocabulary, document reachability, and raw provenance, then installs the complete tree with an atomic no-overwrite rename. Any failure leaves no partial destination.
@@ -78,18 +78,18 @@ Use this order to rebuild a configured wiki on a clean machine from a private re
 4. From `~/wiki-bootstrap`, verify the archive, then restore it into an absent destination. The archive includes `.git/`, so the restored tree is the full repository:
 
    ```bash
-   scripts/wiki-run python3 scripts/restore_wiki.py verify tmp/wiki-export.zip
-   scripts/wiki-run python3 scripts/restore_wiki.py restore tmp/wiki-export.zip ~/Repo/<your-wiki>
+   _tools/wiki-run python3 _tools/restore_wiki.py verify tmp/wiki-export.zip
+   _tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip ~/Repo/<your-wiki>
    ```
 
-5. In `~/Repo/<your-wiki>`, confirm the hooks with `git config core.hooksPath`; set `git config core.hooksPath scripts/hooks` if needed. Run `git fetch origin`. If `origin/main` is ahead of the restored `main`, fast-forward with `git merge --ff-only origin/main`. Raw bytes added after the backup exist only on the old machine; `scripts/wiki-run python3 scripts/wiki_provenance.py live` names any that are missing.
-6. Run `scripts/wiki-run python3 scripts/wiki_eval.py`. A pass records push proof for the current commit (see [`eval.md`](eval.md)). Then delete `~/wiki-bootstrap`.
+5. In `~/Repo/<your-wiki>`, confirm the hooks with `git config core.hooksPath`; set `git config core.hooksPath _tools/hooks` if needed. Run `git fetch origin`. If `origin/main` is ahead of the restored `main`, fast-forward with `git merge --ff-only origin/main`. Raw bytes added after the backup exist only on the old machine; `_tools/wiki-run python3 _tools/wiki_provenance.py live` names any that are missing.
+6. Run `_tools/wiki-run python3 _tools/wiki_eval.py`. A pass records push proof for the current commit (see [`eval.md`](eval.md)). Then delete `~/wiki-bootstrap`.
 
 ## Receipt and Freshness
 
-`scripts/backup-receipt.json` is local and gitignored. It is created only after an approved remote copy has matching size and content identity. It stores only the verification time, archive SHA-256, byte count, and an opaque destination hash. It stores no provider, account, path, URL, or credential.
+`tmp/backup-receipt.json` is local and gitignored. It is created only after an approved remote copy has matching size and content identity. It stores only the verification time, archive SHA-256, byte count, and an opaque destination hash. It stores no provider, account, path, URL, or credential.
 
-Missing, stale, invalid, or future receipt state is advisory. `scripts/wiki-run python3 scripts/wiki_backup_receipt.py` reports it but does not block work.
+Missing, stale, invalid, or future receipt state is advisory. `_tools/wiki-run python3 _tools/wiki_backup_receipt.py` reports it but does not block work.
 
 ## Privacy
 

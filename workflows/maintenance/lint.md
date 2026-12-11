@@ -16,10 +16,10 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 1. Run the deterministic linter from the repo root:
 
    ```bash
-   scripts/wiki-run python3 scripts/lint.py
+   _tools/wiki-run python3 _tools/lint.py
    ```
 
-   **Tier 1** exits non-zero on any failure. `TIER1_PATH_CHECKS` and `TIER1_PAGE_CHECKS` in `scripts/wiki_lint_page_checks.py` and the runner in `scripts/wiki_lint_tier1.py` enumerate it. Fix Tier-1 failures; they are not judgment calls. **Tier 2** is a ranked worklist; `TIER2_SIGNALS` in `scripts/wiki_lint_signals.py` enumerates it and the report labels each signal. Signals without a subsection below are self-explanatory from their label; only categories governed by `read_adjudications` in `scripts/wiki_lint_repository_checks.py` accept adjudication suppressions, whereas self-clearing signals (such as `sourcing_queue_count_drift`, `log_rotation_due`, `owner_status_missing`, `owner_self_drift`, `authority_owner_mismatch`, `uncited`, `thin`, `review_due`, `synthesis_due`, and `adjudication_dead`) clear when the underlying page or maintenance task is addressed.
+   **Tier 1** exits non-zero on any failure. `TIER1_PATH_CHECKS` and `TIER1_PAGE_CHECKS` in `_tools/wiki_lint_page_checks.py` and the runner in `_tools/wiki_lint_tier1.py` enumerate it. Fix Tier-1 failures; they are not judgment calls. **Tier 2** is a ranked worklist; `TIER2_SIGNALS` in `_tools/wiki_lint_signals.py` enumerates it and the report labels each signal. Signals without a subsection below are self-explanatory from their label; only categories governed by `read_adjudications` in `_tools/wiki_lint_repository_checks.py` accept adjudication suppressions, whereas self-clearing signals (such as `sourcing_queue_count_drift`, `log_rotation_due`, `owner_status_missing`, `owner_self_drift`, `authority_owner_mismatch`, `uncited`, `thin`, `review_due`, `synthesis_due`, and `adjudication_dead`) clear when the underlying page or maintenance task is addressed.
 
    Add links only when the relationship is editorially meaningful, whatever the score. Leave weak candidates unresolved and log them as reviewed/no-change.
 
@@ -27,17 +27,17 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 
    ### Adjudications
 
-   `scripts/lint-adjudications.json` silently suppresses findings, so add an entry only after the user has reviewed the candidate and called it a durable no-change. Record the reason and date; remove an entry to re-open it. One-off or uncertain verdicts stay in the log only. `adjudication_dead` lists entries that suppressed nothing this run: prune them, or keep them deliberately when the candidate is expected to return. Dormant-by-design categories (`hub_pages`, `reviewed_status_drift`) are excluded from that report.
+   `wiki/_state/lint-adjudications.json` silently suppresses findings, so add an entry only after the user has reviewed the candidate and called it a durable no-change. Record the reason and date; remove an entry to re-open it. One-off or uncertain verdicts stay in the log only. `adjudication_dead` lists entries that suppressed nothing this run: prune them, or keep them deliberately when the candidate is expected to return. Dormant-by-design categories (`hub_pages`, `reviewed_status_drift`) are excluded from that report.
 
-   `reviewed_recompile_candidates` entries are revision-specific: record `compiled_sha256` and `source_sha256`, each the SHA-256 of `canonical_authored_text(page_text).encode("utf-8")` from `scripts/_wiki_parse.py`. Either digest changing ends suppression. Legacy entries with neither digest suppress nothing; do not fill their digests without a new review.
+   `reviewed_recompile_candidates` entries are revision-specific: record `compiled_sha256` and `source_sha256`, each the SHA-256 of `canonical_authored_text(page_text).encode("utf-8")` from `_tools/_wiki_parse.py`. Either digest changing ends suppression. Legacy entries with neither digest suppress nothing; do not fill their digests without a new review.
 
    ### Record-isolation and unconsumed-source candidates
 
-   `home_record_isolation` (when enabled in `scripts/home-records.json` for a structured property or operations record set) and `unconsumed_sources` (sources no non-source, non-meta entity page cites with an authored link) both mean a source was filed but never integrated. Treat each hit as a prompt to wire one editorially meaningful `[[link]]` from the right owner page, not to force a weak link. Durable standalones go under `reviewed_home_record_isolation` or `reviewed_unconsumed_sources`; `accepted_orphans` entries are suppressed automatically.
+   `home_record_isolation` (when enabled in `wiki/_state/home-records.json` for a structured property or operations record set) and `unconsumed_sources` (sources no non-source, non-meta entity page cites with an authored link) both mean a source was filed but never integrated. Treat each hit as a prompt to wire one editorially meaningful `[[link]]` from the right owner page, not to force a weak link. Durable standalones go under `reviewed_home_record_isolation` or `reviewed_unconsumed_sources`; `accepted_orphans` entries are suppressed automatically.
 
    ### Current-state drift candidates
 
-   `status_drift` flags pages older than a newer dated `**Status (...)**` or `**Status note (...)**` on a registered owner in `scripts/current-state-owners.json`. Source pages are never the stale side. Register an owner only when it single-sources an evolving fact through a dated Status note it keeps current. Do not register settled records or bump fake dates; retire an owner when it stops evolving.
+   `status_drift` flags pages older than a newer dated `**Status (...)**` or `**Status note (...)**` on a registered owner in `wiki/_state/current-state-owners.json`. Source pages are never the stale side. Register an owner only when it single-sources an evolving fact through a dated Status note it keeps current. Do not register settled records or bump fake dates; retire an owner when it stops evolving.
 
    Classify each pair as:
    - **Historical:** leave as-is; optionally adjudicate under `reviewed_status_drift`.
@@ -57,7 +57,7 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 
    ### Glossary volatile-status candidates
 
-   `glossary_volatile_status` flags glossary entries with volatile status language (`VOLATILE_STATUS_RE` in `scripts/wiki_lint_contract.py`), which `status_drift` cannot see. Rewrite as a **dated fact** ("issued 2026-06-30") or **delegate** to the owner page. Adjudicate under `reviewed_glossary_volatile` only for definitional usage ("ARR not yet recognized" defines CARR). Never adjudicate a status claim that is merely true today.
+   `glossary_volatile_status` flags glossary entries with volatile status language (`VOLATILE_STATUS_RE` in `_tools/wiki_lint_contract.py`), which `status_drift` cannot see. Rewrite as a **dated fact** ("issued 2026-06-30") or **delegate** to the owner page. Adjudicate under `reviewed_glossary_volatile` only for definitional usage ("ARR not yet recognized" defines CARR). Never adjudicate a status claim that is merely true today.
 
    ### Outcome reviews
 
@@ -73,7 +73,7 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
    1. Choose a fresh run ID, then build a sample. The script sorts the current population, generates an OS-random seed, samples up to 25 without replacement, and records working-tree file and line hashes. Production has no seed override.
 
       ```bash
-      scripts/wiki-run python3 scripts/wiki_evidence.py sample --run-id YYYYMMDD-HHMMSS
+      _tools/wiki-run python3 _tools/wiki_evidence.py sample --run-id YYYYMMDD-HHMMSS
       ```
 
    2. Inspect `tmp/evidence-check/<run-id>/sample.json`, then pass that exact run directory to [Claim Evidence Review](evidence-review.md). Keep adjudicated claims in the sample's accounting. If the corpus has zero citation-bearing lines yet, record `sampled 0` and skip verifier dispatch.
@@ -83,12 +83,12 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 6. Rebuild the catalog and auto-generated inbound-link sections from the repo root:
 
    ```bash
-   scripts/wiki-run python3 scripts/rebuild_index.py
-   scripts/wiki-run python3 scripts/rebuild_referenced_by.py
+   _tools/wiki-run python3 _tools/rebuild_index.py
+   _tools/wiki-run python3 _tools/rebuild_referenced_by.py
    ```
 
    This regenerates every page's `## Referenced by` block from one immutable authored-page snapshot, then applies changed pages with guarded per-page atomic writes. Run it after link fixes so orphan and asymmetric-link findings are reflected. Rerun after interruption until it reports no changes.
-7. Re-run `scripts/wiki-run python3 scripts/lint.py` and confirm Tier 1 is clean before finishing.
+7. Re-run `_tools/wiki-run python3 _tools/lint.py` and confirm Tier 1 is clean before finishing.
 8. Leave other runs' scratch files alone. A workflow owns only the scratch paths it created. `deliverables/` accumulates by design under `AGENTS.md`; do not delete its contents for age or staleness. Tier 1 requires top-level deliverable files to live inside clearly labeled subfolders.
 9. Append to `wiki/log.md`:
 
@@ -101,7 +101,7 @@ Evidence check: run <id>; manifest <sha256>; sampled N; batches B; flagged M; fi
 Contradictions opened/closed: ...
 ```
 
-10. Run `scripts/wiki-run python3 scripts/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.
+10. Run `_tools/wiki-run python3 _tools/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.
 
 11. Optional cleanup may remove only this run's exact `tmp/evidence-check/<run-id>/` directory, after successful evidence validation, logging, and final lint. Keep pending proposals, other runs, and retained export ZIPs untouched.
 

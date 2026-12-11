@@ -1,0 +1,52 @@
+---
+title: Design Notes
+type: maintenance
+created: 2026-05-17
+updated: 2026-12-10
+---
+
+# Design Notes
+
+Durable reasons for the live wiki design.
+
+## Factory apart from product (ICM layout)
+
+`AGENTS.md` is the sole Layer-0 entry catalog and task router (retiring the duplicate root `CONTEXT.md`). Factory references and static JSON schemas live in `_meta/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and task contracts live in `workflows/`. Mutable corpus ledgers live inside the product under `wiki/_state/`, rotated log slices live under `wiki/_archive/`, and runtime locks/scratch stay in gitignored `tmp/`.
+
+## Ready-to-use clone
+
+A fresh clone is operational immediately with `status: configured` in [`wiki/domain.md`](../wiki/domain.md) so deterministic layout checks work out of the box. The user customizes the placeholder fields in `wiki/domain.md` through `wiki-setup` or ordinary edits instead of running a structural migration.
+
+## Governed entity catalog
+
+`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/wiki_entity_catalog.py` validates and exposes it, and `_tools/check_schema_doc_parity.py` keeps documentation enumerations aligned.
+
+Every governed entity folder ships with the template (an intentional exception to ICM's no-empty-folders default). Unused folders stay empty, so changing the domain does not change workflow capabilities or require structural migration.
+
+## Raw artifacts stay immutable
+
+Raw source bytes stay local and read-only after placement. Git tracks exact path, size, and SHA-256 identities in `wiki/_state/raw-artifacts.json` and source summaries in `wiki/sources/`, never private source bytes.
+
+## Source pages are the citation surface
+
+Entity pages cite `wiki/sources/` pages where possible. Source pages give agents a dense evidence view before they open raw files.
+
+## Confidence and contradictions are first class
+
+Pages state confidence. Conflicting claims go in `wiki/contradictions.md` before an owner page changes.
+
+## Single-source current-state convention
+
+Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one registered owner page (`wiki/_state/current-state-owners.json`) with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, `wiki/primer.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
+
+## Catalog and backlinks are synchronized deterministically
+
+Agents write `## Related pages`. `_tools/rebuild_referenced_by.py` owns `## Referenced by`, and `_tools/rebuild_index.py` synchronizes `wiki/index.md` while preserving curated row order and summaries.
+
+## Durable writes without a separate transaction directory
+
+`_tools/_durable_files.py` provides `O_NOFOLLOW` single-link regular-file reads, stable advisory locks, synced temp-file replacements, and rollback-capable `atomic_write_batch` installations. `_tools/capture_gate.py` prepares, previews, and atomically installs approved capture targets alongside `wiki/_state/capture-runs.jsonl`.
+
+## Bounded navigation and commit-bound test proof
+
+`_tools/wiki_lookup.py` (`index`, `content`, `glossary`) bounds catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/test_proof.py` records commit-bound full-profile evaluation proof in `.git/` enforced by `_tools/hooks/pre-push`.

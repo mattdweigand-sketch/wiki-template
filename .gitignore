@@ -4,31 +4,20 @@
 *.swp
 *.swo
 
-# Local agent worktrees and settings
-.claude/settings.local.json
-.claude/worktrees/
-
 # Python evaluation caches are local runtime artifacts.
 __pycache__/
 *.py[cod]
 
-# Export bundles and scratch artifacts are not wiki content.
-# deliverables/ and archive/ ship with tracked .gitkeep placeholders so fresh
+# Export bundles, runtime locks, backup receipts, and scratch artifacts are not wiki content.
+# deliverables/ and wiki/_archive/ ship with tracked .gitkeep placeholders so fresh
 # clones satisfy export prefix checks out of the box.
 *.zip
 deliverables/*
 !deliverables/.gitkeep
 /tmp/
 
-# Stable approval-ledger lock. The inode persists while the ledger is replaced.
-scripts/.capture-runs.lock
-
-# Local receipt for an optional verified private remote backup. Never commit it.
-scripts/backup-receipt.json
-scripts/.backup-receipt.json.lock
-
 # Raw source bytes stay local. Git tracks the folder guide and bucket placeholders;
-# scripts/raw-artifacts.json binds each local file by path, size, and SHA-256.
+# wiki/_state/raw-artifacts.json binds each local file by path, size, and SHA-256.
 raw/*
 !raw/.gitkeep
 !raw/README.md

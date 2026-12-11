@@ -1,0 +1,17 @@
+#!/bin/sh
+# Block publishing any commit that lacks current proof of the full local checks,
+# or whose live raw bytes no longer match the provenance manifest.
+# Install (once per clone): git config core.hooksPath _tools/hooks
+
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
+cd "$REPO_ROOT" || exit 1
+
+if ! _tools/wiki-run python3 _tools/test_proof.py pre-push; then
+  echo "pre-push: refusing to publish without current full-check proof." >&2
+  exit 1
+fi
+if ! _tools/wiki-run python3 _tools/wiki_provenance.py live --verify-bytes; then
+  echo "pre-push: local raw bytes no longer match the tracked provenance manifest." >&2
+  exit 1
+fi
+exit 0
