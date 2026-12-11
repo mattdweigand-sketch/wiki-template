@@ -37,10 +37,6 @@ from wiki_lint_contract import (
     ENTITY_CATALOG,
     FOLDER_TYPE,
     KEBAB_RE,
-    LEGACY_RESTORED_ROOT_DIRS,
-    LEGACY_RESTORED_ROOT_FILES,
-    LEGACY_RESTORED_WIKI_FILES,
-    LEGACY_RESTORED_WIKI_STATE_FILES,
     LintFailures,
     RAW_ALLOWED_FILES,
     ROOT_ALLOWED_DIRS,
@@ -65,15 +61,13 @@ LogEntry = dict[str, object]
 AdjudicationDocument = dict[str, object]
 
 
-def read_raw_buckets_registry(*, restored_tree: bool = False) -> RawBucketRegistry:
+def read_raw_buckets_registry() -> RawBucketRegistry:
     """Load the governed raw-folder taxonomy, even when raw/ is absent.
 
     A malformed or empty registry must not disable membership checks by making
     the raw tree temporarily empty. Returns ``(bucket_names, error)``.
     """
     path = Path("_meta/raw-buckets.json")
-    if restored_tree and not path.exists() and Path("scripts/raw-buckets.json").exists():
-        path = Path("scripts/raw-buckets.json")
     if not path.exists():
         return None, "raw bucket taxonomy file is missing"
     try:
@@ -123,20 +117,13 @@ def check_meta_utf8(meta_texts: dict[str, str] | None = None) -> LintFailures:
 
 def resolve_active_entity_catalog(
     *,
-    restored_tree: bool = False,
+    require_present: bool = False,
 ) -> tuple[EntityCatalog, LintFailures]:
     """Load the target repo's entity catalog from cwd, falling back to host catalog when absent."""
     repo_root = Path.cwd().resolve()
-    candidates = [Path("_meta/entity-catalog.json")]
-    if restored_tree:
-        candidates.append(Path("scripts/entity-catalog.json"))
-    target: Path | None = None
-    for candidate in candidates:
-        if candidate.exists() or candidate.is_symlink():
-            target = candidate
-            break
-    if target is None:
-        if restored_tree:
+    target = Path("_meta/entity-catalog.json")
+    if not target.exists() and not target.is_symlink():
+        if require_present:
             return ENTITY_CATALOG, [
                 ("entity-configuration", "_meta/entity-catalog.json", "entity catalog file is missing")
             ]
@@ -164,32 +151,15 @@ def check_domain_configuration(catalog: EntityCatalog = ENTITY_CATALOG) -> LintF
 
 def check_folder_structure(
     *,
-    restored_tree: bool = False,
     allowed_wiki_dirs: Collection[str] | None = None,
 ) -> LintFailures:
     """Repo-level structure rules that should never require judgment."""
     fails = []
     wiki_allowed_dirs = WIKI_ALLOWED_DIRS if allowed_wiki_dirs is None else set(allowed_wiki_dirs)
-    allowed_root_dirs = (
-        ROOT_ALLOWED_DIRS | LEGACY_RESTORED_ROOT_DIRS
-        if restored_tree
-        else ROOT_ALLOWED_DIRS
-    )
-    allowed_root_files = (
-        ROOT_ALLOWED_FILES | LEGACY_RESTORED_ROOT_FILES
-        if restored_tree
-        else ROOT_ALLOWED_FILES
-    )
-    allowed_wiki_files = (
-        WIKI_ALLOWED_FILES | LEGACY_RESTORED_WIKI_FILES
-        if restored_tree
-        else WIKI_ALLOWED_FILES
-    )
-    allowed_wiki_state_files = (
-        WIKI_STATE_ALLOWED_FILES | LEGACY_RESTORED_WIKI_STATE_FILES
-        if restored_tree
-        else WIKI_STATE_ALLOWED_FILES
-    )
+    allowed_root_dirs = ROOT_ALLOWED_DIRS
+    allowed_root_files = ROOT_ALLOWED_FILES
+    allowed_wiki_files = WIKI_ALLOWED_FILES
+    allowed_wiki_state_files = WIKI_STATE_ALLOWED_FILES
 
     ds_store_paths: list[Path] = []
     skip_dirs = {".git", "raw", "tmp", "deliverables", ".venv", "__pycache__"}
@@ -263,9 +233,7 @@ def check_folder_structure(
                 fails.append(("wiki-structure", rel, "unexpected wiki/ entry type"))
 
     raw_buckets_path = Path("_meta/raw-buckets.json")
-    if restored_tree and not raw_buckets_path.exists() and Path("scripts/raw-buckets.json").exists():
-        raw_buckets_path = Path("scripts/raw-buckets.json")
-    raw_allowed_dirs, raw_registry_error = read_raw_buckets_registry(restored_tree=restored_tree)
+    raw_allowed_dirs, raw_registry_error = read_raw_buckets_registry()
     if raw_registry_error:
         fails.append(("raw-buckets", str(raw_buckets_path), raw_registry_error))
 
@@ -786,7 +754,7 @@ def check_stale_sweep_proof_entries(
     return fails
 
 
-def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocument, str | None]:
+def read_adjudications() -> tuple[AdjudicationDocument, str | None]:
     """Parse and shape-validate the adjudication file.
 
     Returns (raw_dict, error). raw is {} when the file is absent or invalid;
@@ -794,8 +762,6 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
     so Tier-1 can fail loudly instead of suppression silently turning off.
     """
     target_path = ADJUDICATIONS_PATH
-    if restored_tree and not target_path.exists() and Path("scripts/lint-adjudications.json").exists():
-        target_path = Path("scripts/lint-adjudications.json")
     if not target_path.exists():
         return {}, None
     try:
@@ -817,15 +783,6 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
         "reviewed_quotes", "reviewed_recompile_candidates",
         "reviewed_glossary_volatile", "reviewed_unconsumed_sources",
     }
-    retired_restored_page_keys = (
-        "reviewed_home_record_isolation",
-        "reviewed_authority_missing",
-    )
-    retired_restored_pair_keys = (
-        "reviewed_status_drift",
-    )
-    if restored_tree:
-        known_keys |= set(retired_restored_page_keys) | set(retired_restored_pair_keys)
     unknown = sorted(k for k in set(raw) - known_keys if not k.startswith("_"))
     if unknown:
         return {}, ("unknown top-level category key(s): " + ", ".join(unknown)
@@ -854,7 +811,6 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
     page_keys = (
         "accepted_orphans", "hub_pages", "reviewed_confidence_low",
         "reviewed_unconsumed_sources",
-        *(retired_restored_page_keys if restored_tree else ()),
     )
     for key in page_keys:
         for e in raw.get(key, []):
@@ -863,7 +819,6 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
     pair_keys = (
         "skipped_crossref_pairs", "reviewed_near_duplicates",
         "reviewed_recompile_candidates",
-        *(retired_restored_pair_keys if restored_tree else ()),
     )
     for key in pair_keys:
         for e in raw.get(key, []):

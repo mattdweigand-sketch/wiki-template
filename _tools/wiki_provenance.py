@@ -269,9 +269,7 @@ def _stream_raw_digest(path: Path, expected_meta: os.stat_result) -> tuple[int, 
         os.close(fd)
 
 
-def _live_view(
-    repo_root: Path, *, verify_bytes: bool = False, allow_legacy: bool = False
-) -> _RepositoryView:
+def _live_view(repo_root: Path, *, verify_bytes: bool = False) -> _RepositoryView:
     """Inspect live repo files, streaming raw/ SHA-256 digests without buffering 500MB in RAM."""
     files: dict[str, bytes] = {}
     modes: dict[str, str] = {}
@@ -363,7 +361,7 @@ def _live_view(
     if cache_path is not None and (cache_dirty or set(new_cache) != set(old_cache)):
         _save_stat_cache(cache_path, new_cache)
 
-    return _RepositoryView(files, modes, tuple(issues), None, raw_digests, allow_legacy=allow_legacy)
+    return _RepositoryView(files, modes, tuple(issues), None, raw_digests)
 
 
 def _select_view_registry(
@@ -735,10 +733,9 @@ def validate_restored_provenance(repo_root: Path) -> tuple[str, ...]:
     """Validate one restored tree's complete raw/source closure without Git history."""
     try:
         _artifacts, issues = _validate_view(
-            _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy=True),
+            _live_view(repo_root.resolve(), verify_bytes=True),
             allow_missing_manifest=False,
             require_raw_bytes=True,
-            allow_legacy_paths=True,
         )
         return issues
     except (OSError, ValueError) as exc:
@@ -912,11 +909,9 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
 
 
 def _source_provenance_snapshot(
-    view: _RepositoryView, baseline_revision: str | None, *, allow_legacy_paths: bool = False
+    view: _RepositoryView, baseline_revision: str | None
 ) -> SourceProvenanceSnapshot:
-    artifacts, manifest_issues = _parse_manifest(
-        view, allow_missing=False, allow_legacy_paths=allow_legacy_paths
-    )
+    artifacts, manifest_issues = _parse_manifest(view, allow_missing=False)
     if manifest_issues:
         raise ValueError("; ".join(manifest_issues))
     closures: dict[str, RawSourceClosure] = {}
@@ -933,7 +928,7 @@ def _source_provenance_snapshot(
             ),
         )
     _label, manifest_bytes, _dup = _select_view_registry(
-        view, MANIFEST_PATH, LEGACY_MANIFEST_PATH, allow_legacy_paths=allow_legacy_paths
+        view, MANIFEST_PATH, LEGACY_MANIFEST_PATH
     )
     assert manifest_bytes is not None
     return SourceProvenanceSnapshot(
@@ -968,16 +963,15 @@ def resolve_live_source_closure(repo_root: Path, source_slug: str) -> RawSourceC
 
 def resolve_restored_source_closure(repo_root: Path, source_slug: str) -> RawSourceClosure:
     """Validate offline provenance without Git and resolve one source page's raw closure."""
-    live = _live_view(repo_root.resolve(), verify_bytes=True, allow_legacy=True)
+    live = _live_view(repo_root.resolve(), verify_bytes=True)
     _artifacts, issues = _validate_view(
         live,
         allow_missing_manifest=False,
         require_raw_bytes=True,
-        allow_legacy_paths=True,
     )
     if issues:
         raise ValueError("; ".join(issues))
-    return _source_provenance_snapshot(live, None, allow_legacy_paths=True).resolve_source_closure(source_slug)
+    return _source_provenance_snapshot(live, None).resolve_source_closure(source_slug)
 
 
 def build_backfill_manifest(repo_root: Path) -> tuple[dict[str, object] | None, tuple[str, ...]]:

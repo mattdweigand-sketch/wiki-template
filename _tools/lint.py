@@ -34,7 +34,6 @@ from _wiki_parse import FACTORY_RULE_PAGES, META_PAGES, ParsedPage, get_entity_p
 from wiki_lint_adjudications import load_adjudications
 from wiki_lint_contract import (
     ADJUDICATIONS_PATH,
-    LEGACY_RESTORED_WIKI_FILES,
     WIKI_ROOT,
 )
 from wiki_lint_signals import TIER2_SIGNALS, run_tier2_lint
@@ -70,27 +69,12 @@ def main() -> int:
 
     entity_pages = [
         path for path in get_entity_pages(WIKI_ROOT)
-        if not path.is_symlink()
-        and path.is_file()
-        and not (
-            args.restored_tree
-            and path.parent == WIKI_ROOT
-            and path.name in LEGACY_RESTORED_WIKI_FILES
-        )
+        if not path.is_symlink() and path.is_file()
     ]
     factory_slugs = {
         slug for slug, rel in FACTORY_RULE_PAGES.items() if Path(rel).is_file()
     }
-    restored_legacy_slugs = (
-        {
-            name
-            for name in ("SCHEMA", "design-notes")
-            if (WIKI_ROOT / f"{name}.md").is_file()
-        }
-        if args.restored_tree
-        else set()
-    )
-    valid_slugs = {p.stem for p in entity_pages} | META_PAGES | factory_slugs | restored_legacy_slugs
+    valid_slugs = {p.stem for p in entity_pages} | META_PAGES | factory_slugs
     meta_texts: dict[str, str] = {}
     parsed_pages: dict[Path, ParsedPage] = {}
     raw_adjudications: dict[str, object] = {}

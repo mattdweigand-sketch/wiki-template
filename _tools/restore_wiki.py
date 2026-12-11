@@ -68,6 +68,8 @@ def parser() -> argparse.ArgumentParser:
 def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[str]:
     """Recheck restored bytes and modes, then run trusted repository checks."""
     errors: list[str] = []
+    if manifest.get("schema_version") != 3 or isinstance(manifest.get("schema_version"), bool):
+        return ["exact restore requires backup manifest schema version 3"]
     members = manifest.get("members")
     if not isinstance(members, list):
         return ["backup manifest members are unavailable"]
@@ -90,10 +92,9 @@ def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[s
                 sha256.update(chunk)
         if size != member.get("size") or sha256.hexdigest() != member.get("sha256"):
             errors.append(f"restored member does not match manifest: {relative}")
-        if manifest.get("schema_version") in {2, 3}:
-            actual_mode = stat.S_IMODE(path.stat().st_mode)
-            if actual_mode != member.get("mode"):
-                errors.append(f"restored member mode does not match manifest: {relative}")
+        actual_mode = stat.S_IMODE(path.stat().st_mode)
+        if actual_mode != member.get("mode"):
+            errors.append(f"restored member mode does not match manifest: {relative}")
     actual_paths = sorted(
         path.relative_to(root).as_posix()
         for path in root.rglob("*")
@@ -101,53 +102,42 @@ def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[s
     )
     if actual_paths != expected_paths:
         errors.append("restored member set does not match manifest")
-    if manifest.get("schema_version") == 3:
-        directories = manifest.get("directories")
-        if not isinstance(directories, list):
-            errors.append("backup manifest directories are unavailable")
-        else:
-            expected_directories: list[str] = []
-            for directory in directories:
-                if not isinstance(directory, dict) or not isinstance(directory.get("path"), str):
-                    errors.append("backup manifest contains an invalid restored directory")
-                    continue
-                relative = directory["path"]
-                expected_directories.append(relative)
-                path = root if relative == "." else root.joinpath(*relative.split("/"))
-                if not path.is_dir() or path.is_symlink():
-                    errors.append(f"restored directory is missing or unsafe: {relative}")
-                    continue
-                if stat.S_IMODE(path.stat().st_mode) != directory.get("mode"):
-                    errors.append(f"restored directory mode does not match manifest: {relative}")
-            actual_directories = [
-                ".",
-                *sorted(
-                    path.relative_to(root).as_posix()
-                    for path in root.rglob("*")
-                    if path.is_dir() and not path.is_symlink()
-                ),
-            ]
-            if actual_directories != expected_directories:
-                errors.append("restored directory set does not match manifest")
+    directories = manifest.get("directories")
+    if not isinstance(directories, list):
+        errors.append("backup manifest directories are unavailable")
+    else:
+        expected_directories: list[str] = []
+        for directory in directories:
+            if not isinstance(directory, dict) or not isinstance(directory.get("path"), str):
+                errors.append("backup manifest contains an invalid restored directory")
+                continue
+            relative = directory["path"]
+            expected_directories.append(relative)
+            path = root if relative == "." else root.joinpath(*relative.split("/"))
+            if not path.is_dir() or path.is_symlink():
+                errors.append(f"restored directory is missing or unsafe: {relative}")
+                continue
+            if stat.S_IMODE(path.stat().st_mode) != directory.get("mode"):
+                errors.append(f"restored directory mode does not match manifest: {relative}")
+        actual_directories = [
+            ".",
+            *sorted(
+                path.relative_to(root).as_posix()
+                for path in root.rglob("*")
+                if path.is_dir() and not path.is_symlink()
+            ),
+        ]
+        if actual_directories != expected_directories:
+            errors.append("restored directory set does not match manifest")
     if errors:
         return errors
 
-    catalog_rel = "_meta/entity-catalog.json"
-    if not (root / catalog_rel).exists() and (root / "scripts/entity-catalog.json").exists():
-        catalog_rel = "scripts/entity-catalog.json"
-    vocab_rel = "_meta/schema-vocabularies.json"
-    if not (root / vocab_rel).exists() and (root / "scripts/schema-vocabularies.json").exists():
-        vocab_rel = "scripts/schema-vocabularies.json"
-    ledger_rel = "wiki/_state/capture-runs.jsonl"
-    if not (root / ledger_rel).exists() and (root / "scripts/capture-runs.jsonl").exists():
-        ledger_rel = "scripts/capture-runs.jsonl"
-
     try:
-        load_entity_catalog(root / catalog_rel)
+        load_entity_catalog(root / "_meta/entity-catalog.json")
     except EntityCatalogError as exc:
         errors.append(f"restored entity catalog check failed: {exc}")
     try:
-        load_wiki_schema_vocabularies(root / vocab_rel)
+        load_wiki_schema_vocabularies(root / "_meta/schema-vocabularies.json")
     except SchemaVocabularyError as exc:
         errors.append(f"restored schema vocabulary check failed: {exc}")
     if errors:
@@ -163,7 +153,7 @@ def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[s
             [
                 sys.executable,
                 str(TRUSTED_SCRIPTS / "capture_ledger.py"),
-                str(root / ledger_rel),
+                str(root / "wiki/_state/capture-runs.jsonl"),
                 "--repo-root",
                 str(root),
             ],
@@ -174,7 +164,6 @@ def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[s
                 sys.executable,
                 str(TRUSTED_SCRIPTS / "render_wiki_wrappers.py"),
                 "--check",
-                "--restored-tree",
                 "--repo-root",
                 str(root),
             ],

@@ -459,8 +459,6 @@ def validate_capture_ledger(
         resolved = path.resolve()
         if len(resolved.parts) >= 3 and resolved.parts[-3:-1] == ("wiki", "_state"):
             inferred_root = resolved.parents[2]
-        elif resolved.parent.name == "scripts":
-            inferred_root = resolved.parent.parent
     result = validate_capture_ledger_text(text, repo_root=inferred_root)
     return list(result.errors), result.approval_count
 

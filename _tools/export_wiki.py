@@ -53,14 +53,11 @@ REQUIRED_PREFIXES = (
 )
 BACKUP_MANIFEST_NAME = "BACKUP-MANIFEST.json"
 BACKUP_MANIFEST_FIELDS = {
-    "schema_version", "created_at", "members", "raw_artifact_manifest_sha256",
+    "schema_version", "created_at", "members", "directories", "raw_artifact_manifest_sha256",
 }
-BACKUP_MANIFEST_FIELDS_V3 = BACKUP_MANIFEST_FIELDS | {"directories"}
 BACKUP_MANIFEST_SCHEMA_VERSION = 3
-SUPPORTED_BACKUP_MANIFEST_SCHEMA_VERSIONS = frozenset({1, 2, 3})
-BACKUP_MEMBER_FIELDS_V1 = {"path", "size", "sha256"}
-BACKUP_MEMBER_FIELDS_V2 = {"path", "size", "sha256", "mode"}
-BACKUP_DIRECTORY_FIELDS_V3 = {"path", "mode"}
+BACKUP_MEMBER_FIELDS = {"path", "size", "sha256", "mode"}
+BACKUP_DIRECTORY_FIELDS = {"path", "mode"}
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 EXPORT_ZIP_NAME = "wiki-export.zip"
 EXPORT_ZIP_REPO_PATH = "tmp/wiki-export.zip"
@@ -240,7 +237,7 @@ def _manifest(
             (
                 m["sha256"]
                 for m in members
-                if m["path"] in {"wiki/_state/raw-artifacts.json", "scripts/raw-artifacts.json"}
+                if m["path"] == "wiki/_state/raw-artifacts.json"
             ),
             None,
         ),
@@ -426,19 +423,15 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
             if (
                 not isinstance(schema_version, int)
                 or isinstance(schema_version, bool)
-                or schema_version not in SUPPORTED_BACKUP_MANIFEST_SCHEMA_VERSIONS
+                or schema_version != BACKUP_MANIFEST_SCHEMA_VERSION
             ):
-                errors.append("backup manifest schema_version must be a supported integer")
+                errors.append(
+                    f"backup manifest schema_version must be integer {BACKUP_MANIFEST_SCHEMA_VERSION}"
+                )
                 return None, errors
-            expected_manifest_fields = (
-                BACKUP_MANIFEST_FIELDS_V3 if schema_version == 3 else BACKUP_MANIFEST_FIELDS
-            )
-            if set(manifest) != expected_manifest_fields:
+            if set(manifest) != BACKUP_MANIFEST_FIELDS:
                 errors.append("backup manifest has missing or unknown fields")
                 return None, errors
-            member_fields = (
-                BACKUP_MEMBER_FIELDS_V2 if schema_version in {2, 3} else BACKUP_MEMBER_FIELDS_V1
-            )
             created_at = manifest.get("created_at")
             if not isinstance(created_at, str):
                 errors.append("backup manifest created_at must be a string")
@@ -453,7 +446,7 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
                 return None, errors
             member_paths: list[str] = []
             for index, member in enumerate(members):
-                if not isinstance(member, dict) or set(member) != member_fields:
+                if not isinstance(member, dict) or set(member) != BACKUP_MEMBER_FIELDS:
                     errors.append(f"backup manifest members[{index}] has invalid fields")
                     continue
                 path = member.get("path")
@@ -468,19 +461,18 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
                     errors.append(f"backup manifest members[{index}].size is invalid")
                 if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                     errors.append(f"backup manifest members[{index}].sha256 is invalid")
-                if schema_version in {2, 3}:
-                    if (
-                        not isinstance(permission_mode, int)
-                        or isinstance(permission_mode, bool)
-                        or not 0 <= permission_mode <= 0o7777
-                    ):
-                        errors.append(f"backup manifest members[{index}].mode is invalid")
-                    elif path in infos_by_name:
-                        archived_mode = stat.S_IMODE(
-                            (infos_by_name[path].external_attr >> 16) & 0xFFFF
-                        )
-                        if permission_mode != archived_mode:
-                            errors.append(f"archive member mode does not match manifest: {path}")
+                if (
+                    not isinstance(permission_mode, int)
+                    or isinstance(permission_mode, bool)
+                    or not 0 <= permission_mode <= 0o7777
+                ):
+                    errors.append(f"backup manifest members[{index}].mode is invalid")
+                elif path in infos_by_name:
+                    archived_mode = stat.S_IMODE(
+                        (infos_by_name[path].external_attr >> 16) & 0xFFFF
+                    )
+                    if permission_mode != archived_mode:
+                        errors.append(f"archive member mode does not match manifest: {path}")
                 if path in infos_by_name:
                     count = 0
                     member_digest = hashlib.sha256()
@@ -495,36 +487,35 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
             archive_members = sorted(name for name in names if name != BACKUP_MANIFEST_NAME)
             if archive_members != member_paths:
                 errors.append("archive member set does not match backup manifest")
-            if schema_version == 3:
-                directories = manifest.get("directories")
-                if not isinstance(directories, list):
-                    errors.append("backup manifest directories must be a list")
-                    return None, errors
-                directory_paths: list[str] = []
-                for index, directory in enumerate(directories):
-                    if not isinstance(directory, dict) or set(directory) != BACKUP_DIRECTORY_FIELDS_V3:
-                        errors.append(f"backup manifest directories[{index}] has invalid fields")
-                        continue
-                    path = directory.get("path")
-                    permission_mode = directory.get("mode")
-                    if path != "." and not _safe_backup_member_name(path):
-                        errors.append(f"backup manifest directories[{index}].path is unsafe")
-                        continue
-                    directory_paths.append(path)
-                    if (
-                        not isinstance(permission_mode, int)
-                        or isinstance(permission_mode, bool)
-                        or not 0 <= permission_mode <= 0o7777
-                    ):
-                        errors.append(f"backup manifest directories[{index}].mode is invalid")
-                if directory_paths != sorted(set(directory_paths)):
-                    errors.append("backup manifest directory paths must be sorted and unique")
+            directories = manifest.get("directories")
+            if not isinstance(directories, list):
+                errors.append("backup manifest directories must be a list")
+                return None, errors
+            directory_paths: list[str] = []
+            for index, directory in enumerate(directories):
+                if not isinstance(directory, dict) or set(directory) != BACKUP_DIRECTORY_FIELDS:
+                    errors.append(f"backup manifest directories[{index}] has invalid fields")
+                    continue
+                path = directory.get("path")
+                permission_mode = directory.get("mode")
+                if path != "." and not _safe_backup_member_name(path):
+                    errors.append(f"backup manifest directories[{index}].path is unsafe")
+                    continue
+                directory_paths.append(path)
+                if (
+                    not isinstance(permission_mode, int)
+                    or isinstance(permission_mode, bool)
+                    or not 0 <= permission_mode <= 0o7777
+                ):
+                    errors.append(f"backup manifest directories[{index}].mode is invalid")
+            if directory_paths != sorted(set(directory_paths)):
+                errors.append("backup manifest directory paths must be sorted and unique")
             raw_sha = manifest.get("raw_artifact_manifest_sha256")
             if raw_sha is not None and (
                 not isinstance(raw_sha, str) or not SHA256_RE.fullmatch(raw_sha)
             ):
                 errors.append("raw_artifact_manifest_sha256 must be null or lowercase SHA-256")
-            canonical_raw = next(
+            raw_member = next(
                 (
                     m
                     for m in members
@@ -533,27 +524,6 @@ def verify_backup_archive(output: Path | BinaryIO) -> tuple[dict[str, object] | 
                 ),
                 None,
             )
-            legacy_raw = next(
-                (
-                    m
-                    for m in members
-                    if isinstance(m, dict)
-                    and m.get("path") == "scripts/raw-artifacts.json"
-                ),
-                None,
-            )
-            if canonical_raw is not None and legacy_raw is not None:
-                errors.append(
-                    "archive must not contain both wiki/_state/raw-artifacts.json and legacy scripts/raw-artifacts.json"
-                )
-            if (
-                "_meta/raw-buckets.json" in member_paths
-                and "scripts/raw-buckets.json" in member_paths
-            ):
-                errors.append(
-                    "archive must not contain both _meta/raw-buckets.json and legacy scripts/raw-buckets.json"
-                )
-            raw_member = canonical_raw if canonical_raw is not None else legacy_raw
             expected_raw_sha = raw_member.get("sha256") if raw_member is not None else None
             if raw_sha != expected_raw_sha:
                 errors.append("raw artifact manifest hash does not match its member")

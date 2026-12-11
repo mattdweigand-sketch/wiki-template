@@ -27,7 +27,7 @@ The backup ZIP is the only complete copy of gitignored `raw/` and `deliverables/
 
 ## Restore & New Machine
 
-Restore only into an absent destination whose parent exists (verifies full archive, modes, Tier-1 in restored-tree mode, registries, wrapper parity, reachability, and raw provenance before atomic install):
+Restore only into an absent destination whose parent exists (verifies full archive, modes, Tier-1 with offline provenance, registries, wrapper parity, and reachability before atomic install):
 
 ```bash
 _tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip /absent/destination

@@ -17,7 +17,6 @@ from _strict_json import reject_duplicate_json_keys
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = Path("_meta/wiki-wrapper-contract.json")
-LEGACY_CONTRACT_PATH = Path("scripts/wiki-wrapper-contract.json")
 CODEX_SKILLS_ROOT = Path(".agents/skills")
 # Rendered wrappers have always been written private, new or replaced.
 WRAPPER_FILE_MODE = 0o600
@@ -32,17 +31,14 @@ SHORTCUT_FIELDS = frozenset(
         "authorization",
     }
 )
-# Read retired schema-1 contracts during trusted backup restoration.
-LEGACY_SHORTCUT_FIELDS = SHORTCUT_FIELDS | {"claude_description", "claude_arguments"}
 NAME_RE = re.compile(r"wiki-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 WORKFLOW_RE = re.compile(r"workflows/[A-Za-z0-9_./-]+\.md\Z")
-# Current hints run through the launcher; older backups carry the bare or scripts/ form.
+# Current hints run through the launcher; bare python3 _tools/*.py remains valid.
 LAUNCHER_PATH = "_tools/wiki-run"
-LEGACY_LAUNCHER_PATH = "scripts/wiki-run"
 SCRIPT_HINT_RE = re.compile(
-    r"(?:(?:_tools|scripts)/wiki-run )?python3 (?:_tools|scripts)/[A-Za-z0-9_./-]+\.py(?: [^\n`]*)?\Z"
+    r"(?:_tools/wiki-run )?python3 _tools/[A-Za-z0-9_./-]+\.py(?: [^\n`]*)?\Z"
 )
-SCRIPT_REF_RE = re.compile(r"(?:_tools|scripts)/[A-Za-z0-9_./-]+\.py")
+SCRIPT_REF_RE = re.compile(r"_tools/[A-Za-z0-9_./-]+\.py")
 # Human-facing shortcut name lists checked by --check.
 README_COMMAND_RE = re.compile(r"^\| `/((?:wiki-[a-z0-9-]+))` \|", re.MULTILINE)
 AGENTS_LIST_RE = re.compile(
@@ -84,8 +80,6 @@ def _field_shape(obj: dict[str, Any], expected: frozenset[str], label: str) -> l
 def load_contract(
     repo_root: Path = REPO_ROOT,
     contract_path: Path = CONTRACT_PATH,
-    *,
-    allow_legacy_schema: bool = False,
 ) -> WrapperContract:
     path = repo_root / contract_path
     try:
@@ -97,14 +91,12 @@ def load_contract(
         raise ContractError("contract must be a JSON object")
     problems = _field_shape(data, TOP_FIELDS, "contract")
     schema_version = data.get("schema_version")
-    allowed_versions = {1, 2, 3} if allow_legacy_schema else {3}
     if (
         not isinstance(schema_version, int)
         or isinstance(schema_version, bool)
-        or schema_version not in allowed_versions
+        or schema_version != 3
     ):
-        expected_label = "1, 2, or 3" if allow_legacy_schema else "3"
-        problems.append(f"contract: schema_version must be integer {expected_label}")
+        problems.append("contract: schema_version must be integer 3")
     description = data.get("description")
     if not isinstance(description, str) or not description.strip() or "workflows/" not in description:
         problems.append("contract: description must be nonempty and name workflows/")
@@ -120,8 +112,7 @@ def load_contract(
         if not isinstance(record, dict):
             problems.append(f"{label}: record must be an object")
             continue
-        fields = LEGACY_SHORTCUT_FIELDS if schema_version == 1 else SHORTCUT_FIELDS
-        problems.extend(_field_shape(record, fields, label))
+        problems.extend(_field_shape(record, SHORTCUT_FIELDS, label))
         name = record.get("name")
         if name != key:
             problems.append(f"{label}: name {name!r} must match its key")
@@ -147,23 +138,15 @@ def load_contract(
                 problems.append(f"{label}: script_hint must contain exactly one _tools/*.py reference")
             elif not (repo_root / refs_in_hint[0]).is_file():
                 problems.append(f"{label}: script target does not exist: {refs_in_hint[0]}")
-            for launcher in (LAUNCHER_PATH, LEGACY_LAUNCHER_PATH):
-                if hint.startswith(launcher + " ") and not (repo_root / launcher).is_file():
-                    problems.append(f"{label}: launcher target does not exist: {launcher}")
+            if hint.startswith(LAUNCHER_PATH + " ") and not (repo_root / LAUNCHER_PATH).is_file():
+                problems.append(f"{label}: launcher target does not exist: {LAUNCHER_PATH}")
         codex_description = record.get("codex_description")
         if not isinstance(codex_description, str) or not codex_description.strip() or "\n" in codex_description:
             problems.append(f"{label}: codex_description must be one nonempty line")
-        descriptions = [("codex_description", codex_description)]
-        if schema_version == 1:
-            legacy_description = record.get("claude_description")
-            if not isinstance(legacy_description, str) or not legacy_description.strip() or "\n" in legacy_description:
-                problems.append(f"{label}: claude_description must be one nonempty line")
-            if not isinstance(record.get("claude_arguments"), bool):
-                problems.append(f"{label}: claude_arguments must be boolean")
-            descriptions.append(("claude_description", legacy_description))
-        for field, value in descriptions:
-            if isinstance(value, str) and any(0xD800 <= ord(character) <= 0xDFFF for character in value):
-                problems.append(f"{label}: {field} must contain valid Unicode scalar values")
+        if isinstance(codex_description, str) and any(
+            0xD800 <= ord(character) <= 0xDFFF for character in codex_description
+        ):
+            problems.append(f"{label}: codex_description must contain valid Unicode scalar values")
         authorization = record.get("authorization")
         if authorization not in AUTHORIZATIONS:
             problems.append(f"{label}: unknown authorization {authorization!r}")
@@ -186,10 +169,8 @@ def _title(name: str) -> str:
     return " ".join(part.title() for part in name.split("-"))
 
 
-def _route_sentence(refs: tuple[str, ...], *, legacy: bool = False) -> str:
+def _route_sentence(refs: tuple[str, ...]) -> str:
     rendered = ", then ".join(f"`{ref}`" for ref in refs)
-    if legacy:
-        return f"Read `AGENTS.md`, then `CONTEXT.md`, then {rendered}, and follow the routed Load / Skip list exactly."
     return f"Read `AGENTS.md`, then `wiki/domain.md`, then {rendered}, and follow the routed Load / Skip list exactly."
 
 
@@ -209,7 +190,7 @@ def _yaml_description(value: str) -> str:
     ) + '"'
 
 
-def render_codex(shortcut: Shortcut, *, contract_rel: str = "_meta/wiki-wrapper-contract.json", legacy: bool = False) -> bytes:
+def render_codex(shortcut: Shortcut) -> bytes:
     pieces = [
         "---\n",
         f"name: {shortcut.name}\n",
@@ -217,27 +198,20 @@ def render_codex(shortcut: Shortcut, *, contract_rel: str = "_meta/wiki-wrapper-
         "---\n\n",
         f"# {_title(shortcut.name)}\n\n",
         f"Run `{shortcut.name}` through the canonical wiki workflow for this repo. ",
-        _route_sentence(shortcut.workflow_refs, legacy=legacy),
+        _route_sentence(shortcut.workflow_refs),
         "\n",
     ]
     if shortcut.script_hint:
         pieces.append(f"Command hint: `{shortcut.script_hint}`.\n")
     pieces.append(_authorization_line(shortcut.authorization))
-    pieces.append(f"This wrapper is generated from `{contract_rel}`; canonical behavior lives in `workflows/`.\n")
+    pieces.append(f"This wrapper is generated from `{CONTRACT_PATH.as_posix()}`; canonical behavior lives in `workflows/`.\n")
     return "".join(pieces).encode("utf-8")
 
 
-def expected_wrappers(
-    contract: WrapperContract,
-    *,
-    contract_rel: str = "_meta/wiki-wrapper-contract.json",
-    legacy: bool = False,
-) -> dict[Path, bytes]:
+def expected_wrappers(contract: WrapperContract) -> dict[Path, bytes]:
     rendered: dict[Path, bytes] = {}
     for shortcut in contract.shortcuts:
-        rendered[CODEX_SKILLS_ROOT / shortcut.name / "SKILL.md"] = render_codex(
-            shortcut, contract_rel=contract_rel, legacy=legacy
-        )
+        rendered[CODEX_SKILLS_ROOT / shortcut.name / "SKILL.md"] = render_codex(shortcut)
     return rendered
 
 
@@ -247,23 +221,9 @@ def atomic_write(path: Path, content: bytes) -> None:
     atomic_replace_bytes(path, content, mode=WRAPPER_FILE_MODE)
 
 
-def render_all(
-    repo_root: Path, *, check: bool, allow_legacy: bool = False
-) -> list[str]:
-    contract_path = CONTRACT_PATH
-    legacy = False
-    if (
-        check
-        and allow_legacy
-        and not (repo_root / contract_path).is_file()
-        and (repo_root / LEGACY_CONTRACT_PATH).is_file()
-    ):
-        contract_path = LEGACY_CONTRACT_PATH
-        legacy = True
-    contract = load_contract(
-        repo_root, contract_path, allow_legacy_schema=allow_legacy
-    )
-    expected = expected_wrappers(contract, contract_rel=contract_path.as_posix(), legacy=legacy)
+def render_all(repo_root: Path, *, check: bool) -> list[str]:
+    contract = load_contract(repo_root, CONTRACT_PATH)
+    expected = expected_wrappers(contract)
     problems: list[str] = []
     for relative, content in sorted(expected.items(), key=lambda pair: pair[0].as_posix()):
         path = repo_root / relative
@@ -365,11 +325,6 @@ def parser() -> argparse.ArgumentParser:
         "or legacy wrappers, and matching README/AGENTS shortcut name sets.",
     )
     mode.add_argument("--render", action="store_true", help="Render all Codex wiki shortcuts.")
-    p.add_argument(
-        "--restored-tree",
-        action="store_true",
-        help="With --check, verify only exact renders, for trees restored from older backups.",
-    )
     p.add_argument("--repo-root", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
     return p
 
@@ -377,21 +332,17 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     ap = parser()
     args = ap.parse_args()
-    if args.restored_tree and not args.check:
-        ap.error("--restored-tree requires --check")
     repo_root = args.repo_root.resolve()
-    if args.check and not args.restored_tree:
+    if args.check:
         problems = wrapper_parity_problems(repo_root)
         success = "Skill wrappers are exact deterministic renders and name sets match."
     else:
         try:
-            problems = render_all(
-                repo_root, check=args.check, allow_legacy=args.restored_tree
-            )
+            problems = render_all(repo_root, check=False)
         except ContractError as exc:
             print(f"wrapper contract invalid: {exc}", file=sys.stderr)
             return 1
-        success = "Wrapper renders are current." if args.check else "Rendered all wiki wrappers."
+        success = "Rendered all wiki wrappers."
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)

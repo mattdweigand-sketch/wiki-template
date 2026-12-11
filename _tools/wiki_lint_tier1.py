@@ -97,13 +97,12 @@ def run_tier1_lint(
         local_parsed[p] = ParsedPage(p, text_pre)
 
     restored = provenance_view == "restored"
-    active_catalog, catalog_fails = resolve_active_entity_catalog(restored_tree=restored)
+    active_catalog, catalog_fails = resolve_active_entity_catalog(require_present=restored)
     active_folder_types = active_catalog.folder_types
     fails.extend(catalog_fails)
     fails.extend(check_domain_configuration(catalog=active_catalog))
     fails.extend(
         check_folder_structure(
-            restored_tree=restored,
             allowed_wiki_dirs=set(active_folder_types),
         )
     )
@@ -118,13 +117,10 @@ def run_tier1_lint(
     fails.extend(check_log_entry_headers(meta_texts))
     fails.extend(check_stale_sweep_proof_entries(meta_texts))
     fails.extend(index_read_fails)
-    policy_path = CAPTURE_POLICY_PATH
-    if restored and not policy_path.exists() and Path("scripts/capture-policy.json").exists():
-        policy_path = Path("scripts/capture-policy.json")
     try:
-        load_capture_policy(policy_path)
+        load_capture_policy(CAPTURE_POLICY_PATH)
     except CapturePolicyError as exc:
-        fails.append(("capture-policy", str(policy_path), str(exc)))
+        fails.append(("capture-policy", str(CAPTURE_POLICY_PATH), str(exc)))
     if provenance_view == "restored":
         provenance_issues = validate_restored_provenance(Path.cwd())
     elif provenance_view == "git":
@@ -133,10 +129,7 @@ def run_tier1_lint(
         provenance_issues = validate_live_provenance(Path.cwd())
     else:
         provenance_issues = ()
-    manifest_label = MANIFEST_PATH
-    if restored and not Path(MANIFEST_PATH).exists() and Path("scripts/raw-artifacts.json").exists():
-        manifest_label = "scripts/raw-artifacts.json"
-    fails.extend(("raw-provenance", manifest_label, issue) for issue in provenance_issues)
+    fails.extend(("raw-provenance", MANIFEST_PATH, issue) for issue in provenance_issues)
 
     def rel(p):
         return str(p.relative_to(WIKI_ROOT))
@@ -178,7 +171,6 @@ def run_tier1_lint(
             valid_slugs,
             source_slugs,
             parsed=parsed,
-            restored_tree=restored,
             folder_types=active_folder_types,
         )
 
@@ -203,10 +195,6 @@ def run_tier1_lint(
     existing_meta_files = {
         name for name in WIKI_ALLOWED_FILES if (WIKI_ROOT / name).is_file()
     }
-    if restored:
-        existing_meta_files |= {
-            name for name in ("SCHEMA.md", "design-notes.md") if (WIKI_ROOT / name).is_file()
-        }
     if not index_read_fails:
         for r in sorted(entity_relpaths - index_targets):
             fails.append(("index-missing", r, "no row in index.md"))
@@ -221,9 +209,7 @@ def run_tier1_lint(
     # existing page; otherwise suppression silently turns off or a rename
     # silently detaches the settled judgment.
     adj_path = ADJUDICATIONS_PATH
-    if restored and not adj_path.exists() and Path("scripts/lint-adjudications.json").exists():
-        adj_path = Path("scripts/lint-adjudications.json")
-    raw, adj_err = read_adjudications(restored_tree=restored)
+    raw, adj_err = read_adjudications()
     if adjudications_out is not None and not adj_err:
         adjudications_out.update(raw)
     if adj_err:
