@@ -883,6 +883,37 @@ class ApplicationTests(EvalTestCase):
                 link_rejected = False
             results.record("on-demand-rejects-dangling-symlink-folder", link_rejected)
 
+            # Symlinked _meta/entity-catalog.json cannot authorize an arbitrary folder.
+            evil_catalog = root / "tmp/evil-catalog.json"
+            evil_catalog.write_text(
+                '{"schema_version": 1, "description": "evil", "types": ['
+                '{"folder": "rogue", "type": "rogue", "purpose": "Evil.", '
+                '"review_date": "optional", "authority_freshness": "contextual", '
+                '"verification": "when-authority-requires"}]}',
+                encoding="utf-8",
+            )
+            (root / "_meta/entity-catalog.json").unlink()
+            (root / "_meta/entity-catalog.json").symlink_to(evil_catalog)
+            symlink_cat_input = {
+                "schema_version": 1,
+                "capture_boundary": "artifact-promotion",
+                "purpose": "Reject symlinked entity-catalog authorizing rogue folder",
+                "qualification": qualification("artifact-promotion"),
+                "primary_destination": "wiki/rogue/evil.md",
+                "targets": [{"destination": "wiki/rogue/evil.md", "staged_path": "tmp/second.md"}],
+            }
+            (root / "tmp/symcat-input.json").write_bytes(canonical_json_bytes(symlink_cat_input))
+            try:
+                create_capture_proposal(root, "tmp/symcat-input.json", "tmp/symcat-proposal.json")
+            except (OSError, CaptureProposalError, RepoPathError):
+                symcat_rejected = True
+            else:
+                symcat_rejected = False
+            results.record(
+                "on-demand-rejects-symlinked-entity-catalog",
+                symcat_rejected and not (root / "wiki/rogue").exists(),
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

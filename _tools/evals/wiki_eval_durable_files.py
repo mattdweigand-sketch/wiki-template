@@ -355,6 +355,25 @@ class DurableFilesTests(EvalTestCase):
                 outside_rejected and not outside_parent.exists(),
             )
 
+        # Unresolved root beneath a symlinked OS prefix (e.g. /var -> /private/var on macOS)
+        # must still accept create_parents constructed from that unresolved root.
+        with tempfile.TemporaryDirectory(prefix="wiki-batch-symlink-prefix-") as td:
+            real_base = Path(td).resolve() / "real"
+            (real_base / "wiki").mkdir(parents=True)
+            alias_root = Path(td) / "alias"
+            alias_root.symlink_to(real_base, target_is_directory=True)
+            alias_parent = alias_root / "wiki/concepts"
+            durable.atomic_write_batch(
+                alias_root,
+                {"wiki/concepts/b.md": b"ok\n"},
+                expected_preimages={"wiki/concepts/b.md": None},
+                create_parents=[alias_parent],
+            )
+            results.record(
+                "batch-create-parents-accepts-unresolved-root-alias",
+                (real_base / "wiki/concepts/b.md").read_bytes() == b"ok\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -17,6 +17,7 @@ from _durable_files import (
     atomic_write_batch,
     read_regular_bytes,
     require_safe_parent,
+    require_single_link_regular,
     sha256_bytes,
     stable_lock,
 )
@@ -95,8 +96,9 @@ def _tmp_existing_path(root: Path, path: str) -> str:
 def _load_governed_folders(root: Path) -> frozenset[str]:
     catalog_path = root / "_meta/entity-catalog.json"
     try:
+        require_single_link_regular(catalog_path, root=root)
         return frozenset(load_entity_catalog(catalog_path).folder_types)
-    except EntityCatalogError as exc:
+    except (DurableFileError, EntityCatalogError) as exc:
         raise CaptureProposalError(f"cannot validate entity folder: {exc}") from exc
 
 

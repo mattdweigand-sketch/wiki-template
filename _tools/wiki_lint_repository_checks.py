@@ -8,10 +8,12 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Collection, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
+from _durable_files import DurableFileError, require_single_link_regular
 from _repo_paths import RepoPathError, validate_repo_path_syntax
 from _strict_json import reject_duplicate_json_keys
 from _wiki_parse import (
@@ -23,7 +25,12 @@ from _wiki_parse import (
     parse_log_entry_date,
     parse_log_entry_type,
 )
-from wiki_entity_catalog import validate_configured_layout
+from wiki_entity_catalog import (
+    CatalogError,
+    EntityCatalog,
+    load_entity_catalog,
+    validate_configured_layout,
+)
 from wiki_lint_contract import (
     ADJUDICATIONS_PATH,
     DATE_RE,
@@ -114,9 +121,38 @@ def check_meta_utf8(meta_texts: dict[str, str] | None = None) -> LintFailures:
     return fails
 
 
-def check_domain_configuration() -> LintFailures:
+def resolve_active_entity_catalog(
+    *,
+    restored_tree: bool = False,
+) -> tuple[EntityCatalog, LintFailures]:
+    """Load the target repo's entity catalog from cwd, falling back to host catalog when absent."""
+    repo_root = Path.cwd().resolve()
+    candidates = [Path("_meta/entity-catalog.json")]
+    if restored_tree:
+        candidates.append(Path("scripts/entity-catalog.json"))
+    target: Path | None = None
+    for candidate in candidates:
+        if candidate.exists() or candidate.is_symlink():
+            target = candidate
+            break
+    if target is None:
+        if restored_tree:
+            return ENTITY_CATALOG, [
+                ("entity-configuration", "_meta/entity-catalog.json", "entity catalog file is missing")
+            ]
+        return ENTITY_CATALOG, []
+    try:
+        require_single_link_regular(repo_root / target, root=repo_root)
+        return load_entity_catalog(repo_root / target), []
+    except (DurableFileError, CatalogError) as exc:
+        return ENTITY_CATALOG, [
+            ("entity-configuration", str(target), f"cannot load entity catalog: {exc}")
+        ]
+
+
+def check_domain_configuration(catalog: EntityCatalog = ENTITY_CATALOG) -> LintFailures:
     """Require wiki/domain.md status=configured and only governed wiki/ entity folders."""
-    validation = validate_configured_layout(Path.cwd().resolve(), ENTITY_CATALOG)
+    validation = validate_configured_layout(Path.cwd().resolve(), catalog)
     return [
         ("entity-configuration", "wiki/domain.md", problem)
         for problem in validation.errors
@@ -126,9 +162,14 @@ def check_domain_configuration() -> LintFailures:
 # --------------------------- Tier 1 ---------------------------
 
 
-def check_folder_structure(*, restored_tree: bool = False) -> LintFailures:
+def check_folder_structure(
+    *,
+    restored_tree: bool = False,
+    allowed_wiki_dirs: Collection[str] | None = None,
+) -> LintFailures:
     """Repo-level structure rules that should never require judgment."""
     fails = []
+    wiki_allowed_dirs = WIKI_ALLOWED_DIRS if allowed_wiki_dirs is None else set(allowed_wiki_dirs)
     allowed_root_dirs = (
         ROOT_ALLOWED_DIRS | LEGACY_RESTORED_ROOT_DIRS
         if restored_tree
@@ -191,7 +232,7 @@ def check_folder_structure(*, restored_tree: bool = False) -> LintFailures:
                         for entry in sorted(p.rglob("*")):
                             if entry.is_symlink():
                                 fails.append(("wiki-structure", str(entry), "unexpected wiki/_archive/ symlink"))
-                elif name not in WIKI_ALLOWED_DIRS:
+                elif name not in wiki_allowed_dirs:
                     fails.append(("wiki-structure", rel, "unexpected wiki/ folder"))
                 else:
                     # Entity pages are exactly one level deep. Report a direct
@@ -375,8 +416,11 @@ def check_stray_tool_tags(
 
 def parse_sourcing_queue_count_markers(
     meta_texts: dict[str, str] | None = None,
+    *,
+    folder_types: Mapping[str, str] | None = None,
 ) -> SourcingQueueMarkers:
     """Read explicit entity-count markers from wiki/sourcing-queue.md."""
+    known_folders = FOLDER_TYPE if folder_types is None else folder_types
     path = WIKI_ROOT / "sourcing-queue.md"
     if meta_texts is not None and "sourcing-queue" in meta_texts:
         text = meta_texts["sourcing-queue"]
@@ -440,7 +484,7 @@ def parse_sourcing_queue_count_markers(
             fails.append(("sourcing-queue-count-marker", str(path),
                           f"line {line}: missing folder"))
             valid = False
-        elif folder not in FOLDER_TYPE:
+        elif folder not in known_folders:
             fails.append(("sourcing-queue-count-marker", str(path),
                           f"line {line}: unknown folder '{folder}'"))
             valid = False
@@ -476,9 +520,13 @@ def parse_sourcing_queue_count_markers(
 
 def check_sourcing_queue_count_markers(
     meta_texts: dict[str, str] | None = None,
+    *,
+    folder_types: Mapping[str, str] | None = None,
 ) -> LintFailures:
     """Fail Tier-1 on malformed sourcing-queue entity-count markers."""
-    _markers, fails = parse_sourcing_queue_count_markers(meta_texts=meta_texts)
+    _markers, fails = parse_sourcing_queue_count_markers(
+        meta_texts=meta_texts, folder_types=folder_types
+    )
     return fails
 
 
@@ -864,5 +912,6 @@ __all__ = [
     "parse_sourcing_queue_count_markers",
     "read_adjudications",
     "read_raw_buckets_registry",
+    "resolve_active_entity_catalog",
     "validate_stale_sweep_proof",
 ]

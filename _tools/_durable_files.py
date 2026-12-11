@@ -286,20 +286,26 @@ def atomic_write_batch(
     """Stage and atomically install a multi-file batch with preimage checks and rollback."""
     if not outputs:
         return
+    raw_root = Path(os.path.abspath(root))
     repo_root = root.resolve()
     allowed_create_parents: set[Path] = set()
     if create_parents is not None:
         for raw_parent in create_parents:
             candidate = Path(os.path.abspath(raw_parent))
-            try:
-                rel_parts = candidate.relative_to(repo_root).parts
-            except ValueError as exc:
+            rel_path: Path | None = None
+            for base in (repo_root, raw_root):
+                try:
+                    rel_path = candidate.relative_to(base)
+                    break
+                except ValueError:
+                    continue
+            if rel_path is None:
                 raise DurableFileError(
                     f"create_parents path is outside root {repo_root}: {raw_parent}"
-                ) from exc
-            if not rel_parts:
+                )
+            if not rel_path.parts:
                 raise DurableFileError(f"create_parents cannot target root: {raw_parent}")
-            allowed_create_parents.add(candidate)
+            allowed_create_parents.add(repo_root / rel_path)
 
     ctx = stable_lock(lock_path) if lock_path is not None else contextlib.nullcontext()
     with ctx:

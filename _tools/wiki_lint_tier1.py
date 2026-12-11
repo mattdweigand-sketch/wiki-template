@@ -29,6 +29,7 @@ from wiki_lint_repository_checks import (
     check_stale_sweep_proof_entries,
     check_stray_tool_tags,
     read_adjudications,
+    resolve_active_entity_catalog,
 )
 from wiki_provenance import (
     MANIFEST_PATH,
@@ -96,12 +97,24 @@ def run_tier1_lint(
         local_parsed[p] = ParsedPage(p, text_pre)
 
     restored = provenance_view == "restored"
-    fails.extend(check_domain_configuration())
-    fails.extend(check_folder_structure(restored_tree=restored))
+    active_catalog, catalog_fails = resolve_active_entity_catalog(restored_tree=restored)
+    active_folder_types = active_catalog.folder_types
+    fails.extend(catalog_fails)
+    fails.extend(check_domain_configuration(catalog=active_catalog))
+    fails.extend(
+        check_folder_structure(
+            restored_tree=restored,
+            allowed_wiki_dirs=set(active_folder_types),
+        )
+    )
     fails.extend(check_no_tracked_raw())
     fails.extend(check_meta_utf8(meta_texts))
     fails.extend(check_stray_tool_tags(local_parsed, meta_texts))
-    fails.extend(check_sourcing_queue_count_markers(meta_texts))
+    fails.extend(
+        check_sourcing_queue_count_markers(
+            meta_texts, folder_types=active_folder_types
+        )
+    )
     fails.extend(check_log_entry_headers(meta_texts))
     fails.extend(check_stale_sweep_proof_entries(meta_texts))
     fails.extend(index_read_fails)
@@ -166,6 +179,7 @@ def run_tier1_lint(
             source_slugs,
             parsed=parsed,
             restored_tree=restored,
+            folder_types=active_folder_types,
         )
 
         # path-only checks run even without parseable frontmatter.
