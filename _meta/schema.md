@@ -6,34 +6,16 @@ Reference spec for entity types, page format, and source-type summary guidance. 
 
 ## Entity Types
 
+The starter catalog ships four universal core types; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them here and in `AGENTS.md`) as the wiki grows. Entity folders under `wiki/` are created on demand when their first page is written.
+
 <!-- parity:catalog key=entity-catalog -->
 <!-- parity:enum key=entity-table-folders -->
 | Type | Location | Purpose | Review date | Authority freshness | Verification |
 |---|---|---|---|---|---|
 | **Analysis** | `wiki/analyses/` | A synthesized answer, comparison, brief, or other durable output. | optional | contextual | when-authority-requires |
-| **Competitor** | `wiki/competitors/` | A competing vendor, alternative, or substitute and its positioning. | optional | stable-meaning | when-authority-requires |
 | **Concept** | `wiki/concepts/` | An idea, term, framework, or mental model used in the configured domain. | optional | stable-meaning | when-authority-requires |
-| **Customer** | `wiki/customers/` | A named customer or segment, its use cases, relationship, and risks. | optional | current-state | when-authority-requires |
 | **Decision** | `wiki/decisions/` | A decision, its reasoning, rejected alternatives, and outcome-review checkpoint. | optional | contextual | when-authority-requires |
-| **Feature** | `wiki/features/` | A specific capability and the jobs or workflows it supports. | optional | stable-meaning | when-authority-requires |
-| **Goal** | `wiki/goals/` | An active objective with success criteria, status, blockers, and a dated outcome review. | optional | current-state | before-consequential-action |
-| **Health** | `wiki/health/` | A health protocol, experiment, practice, or current context; not medical advice. | optional | current-state | before-consequential-action |
-| **Initiative** | `wiki/initiatives/` | A strategic program or bet that may coordinate several projects. | optional | contextual | when-authority-requires |
-| **Investment** | `wiki/investments/` | An investment thesis, position, current view, risks, and open questions; not financial advice. | optional | current-state | before-consequential-action |
-| **Learning** | `wiki/learnings/` | A durable lesson tied to evidence or lived experience. | optional | stable-meaning | when-authority-requires |
-| **Metric** | `wiki/metrics/` | A measurement definition, formula, owner, and observed values. | optional | current-state | when-authority-requires |
-| **Partner** | `wiki/partners/` | A vendor, integration partner, channel partner, or collaborator. | optional | current-state | when-authority-requires |
-| **Person** | `wiki/people/` | An individual, collaborator, stakeholder, or role in the configured domain. | optional | stable-meaning | when-authority-requires |
-| **Persona** | `wiki/personas/` | A user or buyer archetype with goals, pain points, and authority. | optional | stable-meaning | when-authority-requires |
-| **Policy** | `wiki/policies/` | A binding rule, its scope, authority, exceptions, and review expectations. | optional | current-state | when-authority-requires |
-| **Process** | `wiki/processes/` | An operational procedure with triggers, inputs, steps, outputs, owners, and exceptions. | optional | current-state | when-authority-requires |
-| **Product** | `wiki/products/` | An offering, its positioning, users, and core jobs. | optional | stable-meaning | when-authority-requires |
-| **Project** | `wiki/projects/` | Bounded work with a concrete output, completion condition, status, and lessons. | optional | contextual | when-authority-requires |
-| **Property** | `wiki/properties/` | A property owner manual covering systems, status, maintenance, vendors, and records. | optional | current-state | before-consequential-action |
-| **Skill** | `wiki/skills/` | A demonstrated capability, proficiency, and the evidence behind it. | optional | stable-meaning | when-authority-requires |
 | **Source** | `wiki/sources/` | A summary of one raw artifact and what that evidence supports. | optional | immutable-source | when-authority-requires |
-| **System** | `wiki/systems/` | A technical or operational dependency with ownership, interfaces, and failure modes. | optional | current-state | when-authority-requires |
-| **Team** | `wiki/teams/` | An organizational group with responsibilities and interfaces. | optional | current-state | when-authority-requires |
 
 ---
 
@@ -47,7 +29,7 @@ The parity-marker comments shown in this reference are doc-tooling markers, not 
 ---
 title: <page title>
 <!-- parity:enum key=entity-type -->
-type: analysis | competitor | concept | customer | decision | feature | goal | health | initiative | investment | learning | metric | partner | person | persona | policy | process | product | project | property | skill | source | system | team
+type: analysis | concept | decision | source
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
 sources: [provenance list — see the accepted forms below]
@@ -67,7 +49,7 @@ agent_use_cases:
 Optional fields:
 
 - `summary: <one-line catalog summary>` overrides the `wiki/index.md` summary row when `_tools/rebuild_index.py` runs (when omitted, existing curated summaries in `wiki/index.md` are preserved and new pages default to their first prose paragraph).
-- `review_by: YYYY-MM-DD` opts a page into outcome review. Ordinary decisions, goals, analyses, and other types enroll by judgment under `_meta/entity-catalog.json`. An explicitly predictive page must have a review date. `_tools/review_due.py` and lint's `review_due` signal list dates due today or earlier. The [review workflow](../workflows/maintenance/review.md) records outcomes and advances or clears the date. After a prediction resolves, choose an appropriate existing nonpredictive freshness value before removing its date. Preserve the authority kind and reference unless new evidence requires a change.
+- `review_by: YYYY-MM-DD` opts a page into outcome review. Ordinary decisions, analyses, and other types enroll by judgment under `_meta/entity-catalog.json`. An explicitly predictive page must have a review date. `_tools/review_due.py` and lint's `review_due` signal list dates due today or earlier. The [review workflow](../workflows/maintenance/review.md) records outcomes and advances or clears the date. After a prediction resolves, choose an appropriate existing nonpredictive freshness value before removing its date. Preserve the authority kind and reference unless new evidence requires a change.
 
 Optional authority metadata:
 
@@ -81,15 +63,15 @@ Optional authority metadata:
 
 `authority_ref` always uses full repo-relative paths or URLs, never the bare-slug shorthand accepted by `sources:`. Use `raw/...` for raw artifacts, `wiki/sources/name.md` for source pages, `wiki/<folder>/name.md` for owner pages, `http://` or `https://` for external authority, and `source:` prose only for mixed/local-resource cases where one deterministic path is not enough.
 
-Freshness defaults guide authoring; lint does not infer them. Note that `contextual` in the Entity Types catalog table above means no single default freshness is presumed for `analyses/`, `decisions/`, `initiatives/`, or `projects/` — `contextual` is a catalog-only marker in `_meta/entity-catalog.json`, not an allowed frontmatter value in `_meta/schema-vocabularies.json`. Write `authority_freshness` only when the page differs from its type default, is a registered current-state owner, or is explicitly predictive/deprecated.
+Freshness defaults guide authoring; lint does not infer them. Note that `contextual` in the Entity Types catalog table above means no single default freshness is presumed for `analyses/` or `decisions/` (or domain types marked `contextual`) — `contextual` is a catalog-only marker in `_meta/entity-catalog.json`, not an allowed frontmatter value in `_meta/schema-vocabularies.json`. Write `authority_freshness` only when the page differs from its type default, is a current-state owner, or is explicitly predictive/deprecated.
 
 | authority_freshness | Default for |
 |---|---|
 | `immutable-source` | `sources/` pages |
-| `stable-meaning` | `concepts/`, `competitors/`, `features/`, `learnings/`, `people/`, `personas/`, `products/`, `skills/`, settled `decisions/`, completed `projects/` |
-| `current-state` | registered current-state owners; live `customers/`, `goals/`, `health/`, `investments/`, `metrics/`, `partners/`, `policies/`, `processes/`, `properties/`, `systems/`, `teams/`, active `projects/` pages |
+| `stable-meaning` | `concepts/`, settled `decisions/`, and domain types whose catalog default is `stable-meaning` |
+| `current-state` | live owner pages and domain types whose catalog default is `current-state` |
 | `event-log` | ledger-style pages where newest dated entry matters |
-| `predictive` | opt-in forward-looking `analyses/`, `initiatives/`, or `decisions/`; requires `review_by` |
+| `predictive` | opt-in forward-looking `analyses/`, `decisions/`, or domain pages; requires `review_by` |
 | `deprecated` | no default; always explicit |
 
 Source page example (`raw-source` authority; `authority_freshness` stays omitted because `immutable-source` is the `sources/` type default):
@@ -111,10 +93,10 @@ authority_kind: source-page
 authority_ref: wiki/sources/architecture-walkthrough.md
 ```
 
-Current-state owner example:
+Current-state owner example (using a domain type registered in `_meta/entity-catalog.json`, or a live `decision` / `concept` owner):
 
 ```yaml
-type: system
+type: decision
 authority_kind: mixed
 authority_ref: "source: raw operational records, source pages, and owner-verified status notes"
 authority_freshness: current-state

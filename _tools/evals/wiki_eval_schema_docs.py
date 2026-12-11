@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for personal entity-catalog documentation parity."""
+"""Regression checks for entity-catalog documentation parity."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ class SchemaDocsTests(EvalTestCase):
             "missing-entity-folder-value-fires",
             lambda root: (root / "AGENTS.md").write_text(
                 (root / "AGENTS.md").read_text(encoding="utf-8").replace(
-                    ", properties", "", 1
+                    ", sources", "", 1
                 ),
                 encoding="utf-8",
             ),

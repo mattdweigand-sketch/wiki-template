@@ -12,7 +12,7 @@ import re
 import secrets
 import stat
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -281,17 +281,52 @@ def atomic_write_batch(
     output_modes: dict[str, int] | None = None,
     guard_preimages: dict[str, bytes] | None = None,
     lock_path: Path | None = None,
+    create_parents: Iterable[Path] | None = None,
 ) -> None:
     """Stage and atomically install a multi-file batch with preimage checks and rollback."""
     if not outputs:
         return
     repo_root = root.resolve()
+    allowed_create_parents: set[Path] = set()
+    if create_parents is not None:
+        for raw_parent in create_parents:
+            candidate = Path(os.path.abspath(raw_parent))
+            try:
+                rel_parts = candidate.relative_to(repo_root).parts
+            except ValueError as exc:
+                raise DurableFileError(
+                    f"create_parents path is outside root {repo_root}: {raw_parent}"
+                ) from exc
+            if not rel_parts:
+                raise DurableFileError(f"create_parents cannot target root: {raw_parent}")
+            allowed_create_parents.add(candidate)
+
     ctx = stable_lock(lock_path) if lock_path is not None else contextlib.nullcontext()
     with ctx:
         recorded_preimages: dict[str, tuple[bytes | None, int | None]] = {}
         for rel in sorted(outputs):
             target = repo_root / rel
-            current, info = read_regular_bytes(target, allow_missing=True, root=repo_root)
+            target_parent = Path(os.path.abspath(target)).parent
+            parent_absent = False
+            if target_parent in allowed_create_parents:
+                require_safe_parent(target_parent, root=repo_root)
+                try:
+                    parent_info = target_parent.lstat()
+                except FileNotFoundError:
+                    parent_absent = True
+                except OSError as exc:
+                    raise DurableFileError(
+                        f"parent directory unreadable: {target_parent}: {exc}"
+                    ) from exc
+                else:
+                    if stat.S_ISLNK(parent_info.st_mode) or not stat.S_ISDIR(parent_info.st_mode):
+                        raise DurableFileError(
+                            f"parent is a symlink or not a directory: {target_parent}"
+                        )
+            if parent_absent:
+                current, info = None, None
+            else:
+                current, info = read_regular_bytes(target, allow_missing=True, root=repo_root)
             current_mode = stat.S_IMODE(info.st_mode) if info is not None else None
             recorded_preimages[rel] = (current, current_mode)
             if expected_preimages is not None and rel in expected_preimages:
@@ -307,9 +342,27 @@ def atomic_write_batch(
                 if current != expected_bytes:
                     raise DurableFileError(f"guard file changed before commit: {rel}")
 
+        created_dirs: list[Path] = []
         staged: list[tuple[str, Path, Path, int]] = []
         installed: list[str] = []
         try:
+            parents_to_create = sorted(
+                {
+                    Path(os.path.abspath(repo_root / rel)).parent
+                    for rel in outputs
+                    if Path(os.path.abspath(repo_root / rel)).parent in allowed_create_parents
+                }
+            )
+            for parent in parents_to_create:
+                require_safe_parent(parent, root=repo_root)
+                try:
+                    os.mkdir(parent, 0o755)
+                except FileExistsError:
+                    require_safe_parent(parent / "_probe", root=repo_root)
+                else:
+                    created_dirs.append(parent)
+                    fsync_directory(parent.parent)
+
             for rel in sorted(outputs):
                 target = repo_root / rel
                 _, pre_mode = recorded_preimages[rel]
@@ -356,6 +409,12 @@ def atomic_write_batch(
                             os.unlink(rb_tmp)
                         except OSError:
                             pass
+            for created_dir in reversed(created_dirs):
+                try:
+                    os.rmdir(created_dir)
+                    fsync_directory(created_dir.parent)
+                except (OSError, DurableFileError) as rb_exc:
+                    rollback_errors.append(f"{created_dir}: {rb_exc}")
             if isinstance(exc, DurableFileError):
                 if rollback_errors:
                     raise DurableFileError(

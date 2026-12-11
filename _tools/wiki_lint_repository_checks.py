@@ -115,7 +115,7 @@ def check_meta_utf8(meta_texts: dict[str, str] | None = None) -> LintFailures:
 
 
 def check_domain_configuration() -> LintFailures:
-    """Require wiki/domain.md status=configured and every governed entity folder."""
+    """Require wiki/domain.md status=configured and only governed wiki/ entity folders."""
     validation = validate_configured_layout(Path.cwd().resolve(), ENTITY_CATALOG)
     return [
         ("entity-configuration", "wiki/domain.md", problem)
@@ -206,8 +206,8 @@ def check_folder_structure(*, restored_tree: bool = False) -> LintFailures:
                             fails.append(("wiki-structure", entry_rel,
                                           "direct directory in entity folder; pages must be direct .md files"))
                         elif entry.is_file() and entry.name == ".gitkeep":
-                            # Fresh template clones retain empty entity folders
-                            # with tracked placeholders until setup creates pages.
+                            # Preserve tolerance for tracked .gitkeep placeholders in
+                            # restored backups or user-initialized entity folders.
                             continue
                         elif entry.is_file() and entry.suffix != ".md":
                             fails.append(("wiki-structure", entry_rel,

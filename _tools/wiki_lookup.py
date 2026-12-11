@@ -34,10 +34,19 @@ def _bounded_lookup_text(lines: list[str]) -> str:
     return text[:MAX_OUTPUT_CHARS - len(note)] + note
 
 
-def _lookup_folders(folder: str, limit: int, offset: int) -> dict[str, str]:
+def _lookup_folders(repo_root: Path, folder: str, limit: int, offset: int) -> dict[str, str]:
     if not 1 <= limit <= MAX_RESULTS or offset < 0:
         raise ValueError(f"limit must be 1..{MAX_RESULTS} and offset must be nonnegative")
-    folders = load_entity_catalog().folder_types
+    catalog_candidate = repo_root / "_meta/entity-catalog.json"
+    if catalog_candidate.exists() or catalog_candidate.is_symlink():
+        resolved = resolve_repo_path(
+            "_meta/entity-catalog.json",
+            repo_root=repo_root,
+            allowed_prefixes=("_meta",),
+        )
+        folders = load_entity_catalog(repo_root / resolved).folder_types
+    else:
+        folders = load_entity_catalog().folder_types
     if folder and folder not in folders:
         raise ValueError(f"unknown entity folder: {folder}")
     return folders
@@ -97,7 +106,7 @@ def lookup_wiki_index(
     limit: int = MAX_RESULTS, offset: int = 0,
 ) -> str:
     """Return matching authored catalog rows, or headings when no filter is given."""
-    folders = _lookup_folders(folder, limit, offset)
+    folders = _lookup_folders(repo_root, folder, limit, offset)
     catalog = _catalog_text(repo_root)
     words = query.casefold().split()
     if not words and not folder:
@@ -161,7 +170,7 @@ def lookup_wiki_content(
     words = query.casefold().split()
     if not words:
         raise ValueError("content lookup requires a nonempty query")
-    folders = _lookup_folders(folder, limit, offset)
+    folders = _lookup_folders(repo_root, folder, limit, offset)
     rows = _catalog_rows(repo_root, _catalog_text(repo_root), folders, folder)
     matches: list[str] = []
     for _, _, relative in rows:

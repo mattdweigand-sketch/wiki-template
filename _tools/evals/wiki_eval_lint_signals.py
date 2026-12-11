@@ -119,32 +119,32 @@ def seed_reviewed_recompile(root, *, legacy=False):
     write_adjudications(root, reviewed_recompile_candidates=[review])
 
 
-PERSON_RECOMPILE_BODY = (
-    "Fixture Person records source-backed relationship context for the lint "
-    "eval. Person pages are compiled pages in this wiki because they summarize "
-    "roles, transactions, decisions, collaboration history, and evidence-backed "
-    "status context that can become stale when a newer source clarifies the "
-    "person's role. This dense fixture text keeps the page out of unrelated "
-    "thin-page noise while the recompile candidate signal proves that people "
-    "pages intentionally remain in scope for compiled-page freshness review."
+DECISION_RECOMPILE_BODY = (
+    "Fixture Decision records source-backed architectural context for the lint "
+    "eval. Decision pages are compiled pages in this wiki because they summarize "
+    "rationale, rejected alternatives, constraints, and evidence-backed status "
+    "context that can become stale when a newer source clarifies the underlying "
+    "facts. This dense fixture text keeps the page out of unrelated thin-page "
+    "noise while the recompile candidate signal proves that decision pages "
+    "intentionally remain in scope for compiled-page freshness review."
 )
 
 
-def seed_person_recompile_candidate(root):
+def seed_decision_recompile_candidate(root):
     edit(root, "wiki/sources/gamma.md", "updated: 2026-06-01", "updated: 2026-06-10")
-    (root / "wiki" / "people").mkdir(exist_ok=True)
-    (root / "wiki" / "people" / "fixture-person.md").write_text(
-        '---\ntitle: "Fixture Person"\ntype: person\ncreated: 2026-06-01\n'
+    (root / "wiki" / "decisions").mkdir(exist_ok=True)
+    (root / "wiki" / "decisions" / "fixture-decision.md").write_text(
+        '---\ntitle: "Fixture Decision"\ntype: decision\ncreated: 2026-06-01\n'
         'updated: 2026-06-01\nsources: ["experience: lint eval fixture"]\n'
         'tags: [fixture]\nconfidence: medium\nagent_use_cases:\n'
         '  - lint eval fixture\n---\n\n'
-        f'{PERSON_RECOMPILE_BODY}\n\n'
+        f'{DECISION_RECOMPILE_BODY}\n\n'
         '## Open questions / gaps\n\n- Fixture page; no real questions.\n\n'
         '## Related pages\n\n- Related: [[gamma]]\n'
     )
     append(root, "wiki/index.md",
-           "| [fixture-person.md](people/fixture-person.md) | Test person fixture |\n")
-    append(root, "wiki/concepts/alpha.md", "\n- Related: [[fixture-person]]\n")
+           "| [fixture-decision.md](decisions/fixture-decision.md) | Test decision fixture |\n")
+    append(root, "wiki/concepts/alpha.md", "\n- Related: [[fixture-decision]]\n")
 
 
 run_case(
@@ -159,9 +159,9 @@ run_case(
     absent=("compiled pages with newer source inputs", "newer sources: sources/gamma.md"),
 )
 run_case(
-    "recompile-candidate-person-page-fires",
-    seed_person_recompile_candidate,
-    args=(), expect=("people/fixture-person.md (page 2026-06-01): newer sources: sources/gamma.md 2026-06-10",),
+    "recompile-candidate-decision-page-fires",
+    seed_decision_recompile_candidate,
+    args=(), expect=("decisions/fixture-decision.md (page 2026-06-01): newer sources: sources/gamma.md 2026-06-10",),
 )
 run_case(
     "recompile-candidate-generated-backlink-ignored",

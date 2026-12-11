@@ -64,7 +64,7 @@ The wiki runs one loop: preserve the evidence, turn it into pages, build durable
 
 1. **Preserve the evidence.** Original files, notes, transcripts, and exported source files live in `raw/`. Once added, they are read-only. Raw bytes stay local and Git ignores them; Git tracks their exact paths, sizes, hashes, and matching source pages.
 2. **Turn sources into wiki pages.** Each important source gets a page in `wiki/sources/`. Other pages cite those source pages instead of relying on loose files, memory, or uncaptured links.
-3. **Build durable knowledge.** Wiki pages capture the domain using a governed 24-type catalog. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Unused entity folders stay empty.
+3. **Build durable knowledge.** Wiki pages capture the domain using a governed entity catalog (`_meta/entity-catalog.json`), starting with four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and growing with domain-specific types as the wiki builds. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Entity folders are created on demand when their first page is written.
 4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `_tools/rebuild_index.py` synchronizes `wiki/index.md`.
 5. **Check and protect the corpus.** A layer of automated checks, commit proofs, and approval gates guards the result. The next section lists them.
 
@@ -76,7 +76,7 @@ The main checks and guardrails that protect the corpus:
 
 | Mechanism | Purpose |
 |---|---|
-| Ready clone and CI | Every supported entity folder and neutral raw bucket ships with the clone. GitHub Actions runs portable checks on Python 3.13. |
+| Ready clone and CI | Clean-slate `wiki/` (zero empty entity folders), four universal core types, and neutral raw buckets ship with the clone. GitHub Actions runs portable checks on Python 3.13. |
 | Route-first workflows | Point agents from `AGENTS.md` through `wiki/domain.md` directly to the right workflow, with bounded lookup via `_tools/wiki_lookup.py` (`index`, `content`, `glossary`). |
 | Sourcing queue & contradictions | `wiki/sourcing-queue.md` tracks evidence gaps; `wiki/contradictions.md` records conflicts instead of overwriting contested claims. |
 | Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (missing cross-links, unconsumed sources, volatile glossary terms, outcome reviews due, and compiled-page recompile candidates). |
@@ -134,7 +134,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
     |-- synthesis.md           # Synthesis ledger and run history
     |-- _state/                # Tracked corpus ledgers (raw-artifacts, capture-runs, adjudications, owners)
     |-- _archive/              # Tracked rotated wiki logs; never a live workflow route
-    `-- <entity folders>/      # 24 governed shelves (sources, projects, people, decisions, analyses, etc.)
+    `-- <entity folders>/      # Created on demand from _meta/entity-catalog.json (starts with analyses, concepts, decisions, sources)
 ```
 
 *(Runtime scratch, staging files, locks, and local backup receipts use gitignored `tmp/`, created on demand.)*
@@ -143,7 +143,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
 
 ## Customization
 
-A fresh clone is ready to use. Run `wiki-setup`, or edit [`wiki/domain.md`](wiki/domain.md) directly, to name the context, describe its scope, and list the questions it should answer. Setup can then hand off to optional GitHub and private-backup connection without storing connection details in the wiki. All 24 governed entity folders stay available; unused folders may remain empty.
+A fresh clone is ready to use with a clean slate. Run `wiki-setup`, or edit [`wiki/domain.md`](wiki/domain.md) directly, to name the context, describe its scope, and list the questions it should answer. Setup can then hand off to optional GitHub and private-backup connection without storing connection details in the wiki. Entity folders are created on demand as pages are added, and new domain-specific entity types can be registered in [`_meta/entity-catalog.json`](_meta/entity-catalog.json) (alongside `_meta/schema.md` and `AGENTS.md`) as the wiki grows.
 
 If the raw taxonomy does not fit, update [`_meta/raw-buckets.json`](_meta/raw-buckets.json) and the tracked bucket placeholders together.
 

@@ -27,9 +27,9 @@ The default wrapped workflows: `wiki-setup`, `wiki-ask`, `wiki-research`, `wiki-
 Generated wrappers in `.agents/skills/` come from `_meta/wiki-wrapper-contract.json` (`_tools/wiki-run python3 _tools/render_wiki_wrappers.py --render` / `--check`); never hand-edit them. Run all Python tools via `_tools/wiki-run python3 _tools/<tool>.py` (Python 3.13). `_meta/` holds factory references and schemas; `wiki/_state/` holds tracked corpus ledgers; `wiki/_archive/` holds rotated logs (never live instructions); `tmp/` is disposable scratch; `deliverables/` is gitignored output included in backups (never delete).
 
 <!-- parity:enum key=entity-folders -->
-**Entity types:** analyses, competitors, concepts, customers, decisions, features, goals, health, initiatives, investments, learnings, metrics, partners, people, personas, policies, processes, products, projects, properties, skills, sources, systems, teams
+**Entity types:** analyses, concepts, decisions, sources
 
-Propose any new entity type before changing the structure. Unused entity folders may stay empty.
+Entity folders are created on demand when the first page of that type is added. Propose and register any new domain entity type in `_meta/entity-catalog.json` (with schema doc parity) before creating its folder.
 
 ## Approval gate
 
