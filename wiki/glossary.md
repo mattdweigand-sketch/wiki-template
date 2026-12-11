@@ -19,4 +19,4 @@ Source: [[source-page]] or experience: <brief description>
 Related: [[page]], [[page]]
 ```
 
-No domain terms yet. Repository operations belong in `AGENTS.md`, `REFERENCES.md`, and the routed workflows, not in the configured-domain glossary.
+No domain terms yet. Repository operations belong in `AGENTS.md`, `_meta/references.md`, and the routed workflows, not in the configured-domain glossary.

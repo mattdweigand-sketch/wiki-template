@@ -2,7 +2,7 @@
 
 ## Load / Skip
 
-- **Load:** `wiki/domain.md`, `wiki/synthesis.md` (read Current state and the last few run entries first), recent synthesis records in `scripts/capture-runs.jsonl` when checking whether a prior synthesis scope was already approved, full `scripts/wiki-run python3 scripts/lint.py` output (both tiers), `wiki/log.md` entries since the last `synthesis` entry, `wiki/overview.md`, and only the candidate pages the detected signals point to (use `scripts/wiki_lookup.py index` for catalog navigation). At drafting time, also load `wiki/SCHEMA.md` and `REFERENCES.md`.
+- **Load:** `wiki/domain.md`, `wiki/synthesis.md` (read Current state and the last few run entries first), recent synthesis records in `wiki/_state/capture-runs.jsonl` when checking whether a prior synthesis scope was already approved, full `_tools/wiki-run python3 _tools/lint.py` output (both tiers), `wiki/log.md` entries since the last `synthesis` entry, `wiki/overview.md`, and only the candidate pages the detected signals point to (use `_tools/wiki_lookup.py index` for catalog navigation). At drafting time, also load `_meta/schema.md` and `_meta/references.md`.
 - **Optional:** wiki source pages cited by candidate pages when source-page fidelity matters. Open raw files only when a source-page claim itself needs checking; synthesis normally distills wiki pages, not raw artifacts.
 - **Skip:** the full wiki and full `wiki/index.md` unless the candidate set genuinely cannot be narrowed, unrelated `raw/` sources, and entity folders the candidates do not touch.
 
@@ -26,14 +26,14 @@ Division of labor, so the pass spends effort where it pays:
 
 ## Memo-Then-Draft-Then-Grade Contract
 
-Future agents read synthesized content with its stated confidence and source limits. New content defaults to `confidence: low` (restated in the body per `wiki/SCHEMA.md`) and `status: draft` on meta pages that carry a status field. When only part of a page awaits a grade, mark that part with a dated `**Status (...)**` note naming what remains unverified. Saving these drafts requires an exact approved proposal. `reviewed_synthesis` records review for persistence of the displayed content and labels, not verification of its claims. Only an explicit grade of the exact content supports a confidence/status change, which must also appear in an approved proposal. Mechanics and pointer corrections to the Current state digest are free workflow updates. Content or conclusion changes use the exact proposal gate.
+Future agents read synthesized content with its stated confidence and source limits. New content defaults to `confidence: low` (restated in the body per `_meta/schema.md`) and `status: draft` on meta pages that carry a status field. When only part of a page awaits a grade, mark that part with a dated `**Status (...)**` note naming what remains unverified. Saving these drafts requires an exact approved proposal. `reviewed_synthesis` records review for persistence of the displayed content and labels, not verification of its claims. Only an explicit grade of the exact content supports a confidence/status change, which must also appear in an approved proposal. Mechanics and pointer corrections to the Current state digest are free workflow updates. Content or conclusion changes use the exact proposal gate.
 
 This workflow is **memo-first**:
 
 1. The pass proposes candidates in chat with an evidence packet and classification.
 2. The user selects which candidates are worth drafting. This permits preparation outside the corpus.
 3. Stage the exact content, labels, ledger, index, and log changes. Draft/low is the default unless the user explicitly graded that exact content.
-4. Preview the exact proposal through `scripts/capture_gate.py` and stop for approval before any corpus write, including saving a draft.
+4. Preview the exact proposal through `_tools/capture_gate.py` and stop for approval before any corpus write, including saving a draft.
 
 ## Candidate Signals
 
@@ -114,7 +114,7 @@ The user must approve before:
 - Resolving a contradiction.
 - Turning a synthesis into a durable workflow rule.
 
-Never silently overwrite verified content. Additions to an existing page go in clearly bounded sections; anything that conflicts with what a page already says is flagged in `wiki/contradictions.md` first. When refreshing overview, primer, index, or the synthesis digest, do not copy volatile current-state (targets, prices, rates, dates, stages, status) from owner pages; name the thread and link the owner page. See `wiki/design-notes.md`.
+Never silently overwrite verified content. Additions to an existing page go in clearly bounded sections; anything that conflicts with what a page already says is flagged in `wiki/contradictions.md` first. When refreshing overview, primer, index, or the synthesis digest, do not copy volatile current-state (targets, prices, rates, dates, stages, status) from owner pages; name the thread and link the owner page. See `_meta/design-notes.md`.
 
 ## Prepare and Apply Selected Candidates
 
@@ -123,10 +123,10 @@ Never silently overwrite verified content. Additions to an existing page go in c
 2. For every authored synthesis change, including saving draft/low content, ledger updates, or confidence/status flips, stage every authored postimage, including the synthesis record, affected index or owner pages, and log entry. Use the [preparation input shape](artifact-promotion.md#executable-gate-contract) with `capture_boundary: synthesis-promotion`, the actual qualification declarations, and `qualification.reviewed_synthesis: true`. A synthesis proposal may update an existing analysis but cannot create one. The staged log names post-apply checks as pending.
 
    ```bash
-   scripts/wiki-run python3 scripts/capture_gate.py --prepare tmp/run/proposal-input.json --output tmp/run/proposal.json
-   scripts/wiki-run python3 scripts/capture_gate.py --proposal tmp/run/proposal.json --json
+   _tools/wiki-run python3 _tools/capture_gate.py --prepare tmp/run/proposal-input.json --output tmp/run/proposal.json
+   _tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json --json
    # After the user approves the displayed Authorization ID
-   scripts/wiki-run python3 scripts/capture_gate.py --proposal tmp/run/proposal.json \
+   _tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json \
      --approve-digest <authorization_digest> --json
    ```
 
@@ -137,9 +137,9 @@ Never silently overwrite verified content. Additions to an existing page go in c
 4. Run:
 
    ```bash
-   scripts/wiki-run python3 scripts/capture_ledger.py
-   scripts/wiki-run python3 scripts/rebuild_referenced_by.py
-   scripts/wiki-run python3 scripts/lint.py --tier1
+   _tools/wiki-run python3 _tools/capture_ledger.py
+   _tools/wiki-run python3 _tools/rebuild_referenced_by.py
+   _tools/wiki-run python3 _tools/lint.py --tier1
    ```
 
    All three must pass.
@@ -202,4 +202,4 @@ If a synthesis candidate depends on conflicting claims, do not smooth over the c
 
 ## Cadence
 
-Run when lint's `synthesis_due` Tier-2 signal fires (an ingest burst with no synthesis pass following; `SYNTHESIS_BURST_THRESHOLD` in `scripts/wiki_lint_signals.py`), or whenever the user asks. The pass itself stays manual: it must always stop for the user's grade, so only the trigger is automated. Pairs with `refresh-sourcing-queue`, which tracks what the wiki is missing from outside; this one tracks what the wiki already contains but has not yet said out loud.
+Run when lint's `synthesis_due` Tier-2 signal fires (an ingest burst with no synthesis pass following; `SYNTHESIS_BURST_THRESHOLD` in `_tools/wiki_lint_signals.py`), or whenever the user asks. The pass itself stays manual: it must always stop for the user's grade, so only the trigger is automated. Pairs with `refresh-sourcing-queue`, which tracks what the wiki is missing from outside; this one tracks what the wiki already contains but has not yet said out loud.

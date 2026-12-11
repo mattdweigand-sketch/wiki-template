@@ -2,7 +2,7 @@
 
 Initial domain setup, optional repository and backup connection, wiki hygiene, tooling evals, artifact promotion, first-person capture, corpus synthesis, and export. Load this router, then open only the one task file the work calls for. Do not pull every task file into context. `wiki-setup` and `wiki-capture` are shortcuts for tasks in this workspace, not separate workflows.
 
-Wrapper-surface maintenance is tooling eval work. If the task concerns `.agents/skills/` or `scripts/render_wiki_wrappers.py`, open [`eval.md`](eval.md).
+Wrapper-surface maintenance is tooling eval work. If the task concerns `.agents/skills/` or `_tools/render_wiki_wrappers.py`, open [`eval.md`](eval.md).
 
 The approval gate covers exactly three boundaries (canonical statement: [Approval gate](../../AGENTS.md#approval-gate)); of the tasks below, only artifact promotion and synthesis promotion cross it.
 

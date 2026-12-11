@@ -4,7 +4,7 @@ Use this workflow only when the user explicitly invokes `wiki-research`, `$wiki-
 
 ## Load / Skip
 
-- **Load:** `wiki/domain.md`, `wiki/primer.md`, bounded catalog rows via `scripts/wiki-run python3 scripts/wiki_lookup.py index --query "<keywords>"`, the pages needed for the question, their cited source pages, only the raw files in those sources' verified closure, `workflows/maintenance/evidence-review.md`, and the citation and provenance rules in `wiki/SCHEMA.md`.
+- **Load:** `wiki/domain.md`, `wiki/primer.md`, bounded catalog rows via `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>"`, the pages needed for the question, their cited source pages, only the raw files in those sources' verified closure, `workflows/maintenance/evidence-review.md`, and the citation and provenance rules in `_meta/schema.md`.
 - **Skip:** unrelated entity folders, unrelated raw files, and maintenance workflows other than the evidence-review instructions.
 
 ## Steps
@@ -14,7 +14,7 @@ Use this workflow only when the user explicitly invokes `wiki-research`, `$wiki-
 3. Build an exact-page evidence sample that includes every citation-bearing authored line using the supported explicit source tags from those pages. Ordinary navigation links and natural-language attribution without those tags are outside this sample.
 
    ```bash
-   scripts/wiki-run python3 scripts/wiki_evidence.py sample \
+   _tools/wiki-run python3 _tools/wiki_evidence.py sample \
      --run-id YYYYMMDD-HHMMSS \
      --path wiki/<entity-folder>/<page>.md \
      --path wiki/<entity-folder>/<other-page>.md

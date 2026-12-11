@@ -42,8 +42,8 @@ jobs:
           if [[ -z "$TRUSTED_BASE" ]]; then
             TRUSTED_BASE="0000000000000000000000000000000000000000"
           fi
-          scripts/wiki-run python3 scripts/wiki_provenance.py staged
-          scripts/wiki-run python3 scripts/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
+          _tools/wiki-run python3 _tools/wiki_provenance.py staged
+          _tools/wiki-run python3 _tools/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
 
       - name: Run portable wiki eval suites
-        run: scripts/wiki-run python3 scripts/wiki_eval.py --profile portable
+        run: _tools/wiki-run python3 _tools/wiki_eval.py --profile portable

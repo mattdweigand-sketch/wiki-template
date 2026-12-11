@@ -23,7 +23,7 @@ This workflow configures the wiki's subject. Domain edits do not configure Git, 
    - What three to five questions should the wiki help answer?
 3. Resolve unclear or overlapping answers before editing. This is not a capture approval boundary, so no proposal digest is required.
 4. Replace only the placeholder values for `org`, `domain`, and `example_queries`. Preserve every other field and the explanatory body. Keep the YAML valid and retain three to five example questions.
-5. Run `scripts/wiki-run python3 scripts/lint.py --tier1` and `git diff --check`.
+5. Run `_tools/wiki-run python3 _tools/lint.py --tier1` and `git diff --check`.
 6. Report the values written, the changed file, and the validation results. Do not commit unless the user asks.
 7. Ask whether the user wants help connecting this clone to their own GitHub repository. If yes, load `connect.md` and follow only its GitHub section.
 8. Ask whether the user wants to configure a private off-device backup. If yes, load `connect.md` and follow only its backup section.
