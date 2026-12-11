@@ -220,6 +220,7 @@ class ExportTests(EvalTestCase):
                 "raw/customer-research/source.txt",
                 "raw/customer-research/source.zip",
                 "raw/customer-research/wiki-export-2026-06-24.zip",
+                "_meta/raw-buckets.json",
                 "_meta/schema.md",
                 "_tools/lint.py",
                 "_tools/wiki_eval.py",
@@ -320,6 +321,75 @@ class ExportTests(EvalTestCase):
                 "verify-rejects-nested-export-path",
                 nested_manifest is None and any("nested output path" in e for e in nested_errors),
                 repr(nested_errors),
+            )
+
+            def write_archive_with_extra_member(
+                source_zip: Path, destination_zip: Path, rel_path: str, payload: bytes
+            ) -> None:
+                with zipfile.ZipFile(source_zip) as original, zipfile.ZipFile(
+                    destination_zip, "w", compression=zipfile.ZIP_DEFLATED
+                ) as rewritten:
+                    for info in original.infolist():
+                        content = original.read(info.filename)
+                        if info.filename == export_wiki.BACKUP_MANIFEST_NAME:
+                            updated = json.loads(content)
+                            parent_dir = Path(rel_path).parent.as_posix()
+                            if parent_dir != "." and not any(
+                                d.get("path") == parent_dir for d in updated["directories"]
+                            ):
+                                updated["directories"].append({"path": parent_dir, "mode": 0o755})
+                            updated["members"].append(
+                                {
+                                    "path": rel_path,
+                                    "size": len(payload),
+                                    "sha256": hashlib.sha256(payload).hexdigest(),
+                                    "mode": 0o644,
+                                }
+                            )
+                            content = (
+                                json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n"
+                            ).encode("utf-8")
+                        rewritten.writestr(info, content)
+                    extra_info = zipfile.ZipInfo(rel_path)
+                    extra_info.external_attr = (stat.S_IFREG | 0o644) << 16
+                    rewritten.writestr(extra_info, payload)
+
+            dual_manifest_zip = root / "dual-manifest.zip"
+            write_archive_with_extra_member(
+                zip_path,
+                dual_manifest_zip,
+                "scripts/raw-artifacts.json",
+                b'{"artifacts":[],"schema_version":1}\n',
+            )
+            dual_manifest_res, dual_manifest_errors = export_wiki.verify_backup_archive(dual_manifest_zip)
+            results.record(
+                "verify-rejects-dual-raw-artifact-manifests",
+                dual_manifest_res is None
+                and any(
+                    "archive must not contain both wiki/_state/raw-artifacts.json and legacy scripts/raw-artifacts.json"
+                    in err
+                    for err in dual_manifest_errors
+                ),
+                repr(dual_manifest_errors),
+            )
+
+            dual_buckets_zip = root / "dual-buckets.zip"
+            write_archive_with_extra_member(
+                zip_path,
+                dual_buckets_zip,
+                "scripts/raw-buckets.json",
+                b'{"buckets":[],"schema_version":1}\n',
+            )
+            dual_buckets_res, dual_buckets_errors = export_wiki.verify_backup_archive(dual_buckets_zip)
+            results.record(
+                "verify-rejects-dual-raw-buckets",
+                dual_buckets_res is None
+                and any(
+                    "archive must not contain both _meta/raw-buckets.json and legacy scripts/raw-buckets.json"
+                    in err
+                    for err in dual_buckets_errors
+                ),
+                repr(dual_buckets_errors),
             )
 
             # Verify CLI subcommand `restore_wiki.py verify` works directly on synthetic archive.
@@ -712,6 +782,30 @@ class ExportTests(EvalTestCase):
             reach_data["excluded_directories"] = ["archive"]
             reach_data["standalone_documents"] = ["REFERENCES.md"]
             reach_path.write_text(json.dumps(reach_data, indent=2) + "\n", encoding="utf-8")
+            legacy_adj_path = legacy_src / "scripts" / "lint-adjudications.json"
+            legacy_adj = json.loads(legacy_adj_path.read_text(encoding="utf-8"))
+            legacy_adj["reviewed_status_drift"] = [
+                {
+                    "pair": ["concepts/legacy-rule-note.md", "sources/legacy.md"],
+                    "date": "2026-08-22",
+                    "reason": "legacy status drift suppression",
+                }
+            ]
+            legacy_adj["reviewed_home_record_isolation"] = [
+                {
+                    "page": "concepts/legacy-rule-note.md",
+                    "date": "2026-08-22",
+                    "reason": "legacy home record suppression",
+                }
+            ]
+            legacy_adj["reviewed_authority_missing"] = [
+                {
+                    "page": "concepts/legacy-rule-note.md",
+                    "date": "2026-08-22",
+                    "reason": "legacy authority missing suppression",
+                }
+            ]
+            legacy_adj_path.write_text(json.dumps(legacy_adj, indent=2) + "\n", encoding="utf-8")
             write(
                 legacy_src / "wiki" / "concepts" / "legacy-rule-note.md",
                 "---\n"
@@ -749,6 +843,9 @@ class ExportTests(EvalTestCase):
                 and (legacy_restored / "REFERENCES.md").is_file(),
             )
 
+        if PROFILE == "portable":
+            results.record("portable-profile-excludes-private-corpus-restore", True)
+            return
 
         with tempfile.TemporaryDirectory(prefix="wiki-restore-eval-") as td:
             root = Path(td)

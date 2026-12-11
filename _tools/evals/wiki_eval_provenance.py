@@ -617,6 +617,37 @@ class ProvenanceTests(EvalTestCase):
                 "live-rejects-retired-legacy-manifest",
                 any("retired legacy registry path" in issue for issue in validate_live_provenance(root)),
             )
+            # Restore canonical manifest, then test dual and retired raw-buckets.json.
+            (root / "scripts/raw-artifacts.json").unlink()
+            _write_json(root / "wiki/_state/raw-artifacts.json", {"artifacts": [], "schema_version": 1})
+            _write_json(root / "scripts/raw-buckets.json", {"buckets": [], "schema_version": 1})
+            _record(
+                "live-rejects-ambiguous-duplicate-raw-buckets",
+                any("ambiguous duplicate" in issue for issue in validate_live_provenance(root)),
+            )
+            (root / "_meta/raw-buckets.json").unlink()
+            _record(
+                "live-rejects-retired-legacy-raw-buckets",
+                any("retired legacy registry path" in issue for issue in validate_live_provenance(root)),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="wiki-prov-missing-base-") as td:
+            root = Path(td)
+            _initialize_repository(root)
+            (root / "wiki/_state/raw-artifacts.json").unlink()
+            base_no_manifest = _commit_all(root, "base without manifest")
+            (root / "notes.txt").write_text("unrelated edit without manifest\n", encoding="utf-8")
+            c1_no_manifest = _commit_all(root, "intermediate commit still missing manifest")
+            _write_json(root / "wiki/_state/raw-artifacts.json", {"artifacts": [], "schema_version": 1})
+            _commit_all(root, "head introduces manifest")
+            missing_issues = validate_ci_provenance(root, base_no_manifest)
+            _record(
+                "ci-flags-intermediate-missing-manifest-when-base-lacks-manifest",
+                any(
+                    c1_no_manifest[:12] in issue and "raw-artifacts.json: missing" in issue
+                    for issue in missing_issues
+                ),
+            )
 
 
 if __name__ == "__main__":

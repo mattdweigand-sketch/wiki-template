@@ -10,6 +10,7 @@ from pathlib import Path
 
 from eval_lib import EvalTestCase, active_results
 
+import wiki_lint_contract
 from wiki_schema_vocabularies import (
     SCHEMA_VOCABULARIES_PATH,
     SchemaVocabularyError,
@@ -44,6 +45,15 @@ class SchemaVocabulariesTests(EvalTestCase):
             and "receipt" in live.source_types
             and "help-doc" in live.source_types,
             repr(live),
+        )
+        results.record(
+            "lint-consumers-use-shared-registry",
+            wiki_lint_contract.VALID_CONFIDENCE == set(live.confidence)
+            and wiki_lint_contract.VALID_SOURCE_TYPE == set(live.source_types)
+            and wiki_lint_contract.VALID_AUTHORITY_KIND == set(live.authority_kinds)
+            and wiki_lint_contract.VALID_AUTHORITY_FRESHNESS == set(live.authority_freshness)
+            and wiki_lint_contract.RELATED_LABELS == set(live.related_label_names),
+            "one or more lint constants drifted from the shared registry",
         )
 
         for field in ("confidence", "source_types", "authority_kinds", "authority_freshness"):

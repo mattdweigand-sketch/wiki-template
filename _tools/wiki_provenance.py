@@ -834,9 +834,16 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
             raise ValueError("introduced Git history is unreadable")
         validated_commits: set[str] = set()
         if not initial_push:
-            resolved_base = _git(root, ("rev-parse", "--verify", f"{trusted_base}^{{commit}}"))
-            if resolved_base.returncode == 0:
-                validated_commits.add(resolved_base.stdout.decode("ascii", "replace").strip())
+            _base_artifacts, base_view_issues = _validate_view(
+                baseline,
+                allow_missing_manifest=False,
+                require_raw_bytes=False,
+                allow_legacy_paths=True,
+            )
+            if not base_view_issues and not _tracked_raw_issues(baseline):
+                resolved_base = _git(root, ("rev-parse", "--verify", f"{trusted_base}^{{commit}}"))
+                if resolved_base.returncode == 0:
+                    validated_commits.add(resolved_base.stdout.decode("ascii", "replace").strip())
         for commit in revisions.stdout.decode("ascii").splitlines():
             if not commit:
                 continue
@@ -895,7 +902,9 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
                 if edge_issues:
                     commit_ok = False
                 issues.extend(f"{commit[:12]}: {issue}" for issue in edge_issues)
-            if commit_ok:
+            if commit_ok and (
+                MANIFEST_PATH in proposed.files or LEGACY_MANIFEST_PATH in proposed.files
+            ):
                 validated_commits.add(commit)
         return tuple(dict.fromkeys(issues))
     except (OSError, ValueError) as exc:

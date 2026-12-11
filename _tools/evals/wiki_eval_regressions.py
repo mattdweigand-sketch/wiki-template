@@ -160,6 +160,50 @@ class EngineRegressionTests(unittest.TestCase):
             )
             out = wiki_lookup.lookup_wiki_glossary(root, query="needleterm")
             self.assertIn("needleterm", out)
+            heading_plus_body = wiki_lookup.lookup_wiki_glossary(root, query="longterm needleterm")
+            self.assertIn("needleterm", heading_plus_body)
+            self.assertNotIn("[some query terms omitted; open source line]", heading_plus_body)
+            heading_only = wiki_lookup.lookup_wiki_glossary(root, query="longterm")
+            self.assertIn("LongTerm", heading_only)
+            self.assertIn("[excerpt truncated]", heading_only)
+            self.assertNotIn("[some query terms omitted; open source line]", heading_only)
+
+    def test_retired_adjudication_keys_allowed_only_on_restored_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            adj_path = root / "wiki" / "_state" / "lint-adjudications.json"
+            adj_path.parent.mkdir(parents=True)
+            valid_payload = {
+                "reviewed_status_drift": [
+                    {"pair": ["concepts/a.md", "sources/b.md"], "date": "2026-08-22", "reason": "legacy"}
+                ],
+                "reviewed_home_record_isolation": [
+                    {"page": "concepts/a.md", "date": "2026-08-22", "reason": "legacy"}
+                ],
+                "reviewed_authority_missing": [
+                    {"page": "concepts/a.md", "date": "2026-08-22", "reason": "legacy"}
+                ],
+            }
+            adj_path.write_text(json.dumps(valid_payload), encoding="utf-8")
+            with mock.patch.object(wiki_lint_repository_checks, "ADJUDICATIONS_PATH", adj_path):
+                _, live_err = wiki_lint_repository_checks.read_adjudications(restored_tree=False)
+                self.assertIsNotNone(live_err)
+                self.assertIn("unknown top-level category key(s)", live_err or "")
+                parsed, restored_err = wiki_lint_repository_checks.read_adjudications(restored_tree=True)
+                self.assertIsNone(restored_err)
+                self.assertIn("reviewed_status_drift", parsed)
+            bad_pair = {"reviewed_status_drift": [{"pair": ["only-one.md"], "date": "2026-08-22", "reason": "bad"}]}
+            adj_path.write_text(json.dumps(bad_pair), encoding="utf-8")
+            with mock.patch.object(wiki_lint_repository_checks, "ADJUDICATIONS_PATH", adj_path):
+                _, bad_pair_err = wiki_lint_repository_checks.read_adjudications(restored_tree=True)
+                self.assertIsNotNone(bad_pair_err)
+                self.assertIn("two-item string 'pair'", bad_pair_err or "")
+            bad_page = {"reviewed_home_record_isolation": [{"date": "2026-08-22", "reason": "bad"}]}
+            adj_path.write_text(json.dumps(bad_page), encoding="utf-8")
+            with mock.patch.object(wiki_lint_repository_checks, "ADJUDICATIONS_PATH", adj_path):
+                _, bad_page_err = wiki_lint_repository_checks.read_adjudications(restored_tree=True)
+                self.assertIsNotNone(bad_page_err)
+                self.assertIn("string 'page'", bad_page_err or "")
 
     def test_b10_test_proof_main_catches_proof_error(self) -> None:
         rc = test_proof.main(["status", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"])

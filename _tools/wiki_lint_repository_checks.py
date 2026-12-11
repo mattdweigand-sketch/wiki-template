@@ -769,6 +769,15 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
         "reviewed_quotes", "reviewed_recompile_candidates",
         "reviewed_glossary_volatile", "reviewed_unconsumed_sources",
     }
+    retired_restored_page_keys = (
+        "reviewed_home_record_isolation",
+        "reviewed_authority_missing",
+    )
+    retired_restored_pair_keys = (
+        "reviewed_status_drift",
+    )
+    if restored_tree:
+        known_keys |= set(retired_restored_page_keys) | set(retired_restored_pair_keys)
     unknown = sorted(k for k in set(raw) - known_keys if not k.startswith("_"))
     if unknown:
         return {}, ("unknown top-level category key(s): " + ", ".join(unknown)
@@ -794,13 +803,21 @@ def read_adjudications(*, restored_tree: bool = False) -> tuple[AdjudicationDocu
                     f"every '{key}' entry needs a real calendar 'date' "
                     f"(got {date_value!r})"
                 )
-    for key in ("accepted_orphans", "hub_pages", "reviewed_confidence_low",
-                "reviewed_unconsumed_sources"):
+    page_keys = (
+        "accepted_orphans", "hub_pages", "reviewed_confidence_low",
+        "reviewed_unconsumed_sources",
+        *(retired_restored_page_keys if restored_tree else ()),
+    )
+    for key in page_keys:
         for e in raw.get(key, []):
             if not isinstance(e, dict) or not isinstance(e.get("page"), str):
                 return {}, f"every '{key}' entry needs a string 'page' field"
-    for key in ("skipped_crossref_pairs", "reviewed_near_duplicates",
-                "reviewed_recompile_candidates"):
+    pair_keys = (
+        "skipped_crossref_pairs", "reviewed_near_duplicates",
+        "reviewed_recompile_candidates",
+        *(retired_restored_pair_keys if restored_tree else ()),
+    )
+    for key in pair_keys:
         for e in raw.get(key, []):
             pair = e.get("pair") if isinstance(e, dict) else None
             if not (isinstance(pair, list) and len(pair) == 2

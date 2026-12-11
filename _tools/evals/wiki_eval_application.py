@@ -55,7 +55,7 @@ results = active_results
 class ApplicationTests(EvalTestCase):
     def test_suite(self) -> None:
         if legacy_prefix_errors(FROZEN_PREFIX_BYTES, FROZEN_LEGACY_PREFIX):
-            raise SystemExit("live ledger does not begin with the frozen legacy prefix")
+            self.fail("live ledger does not begin with the frozen legacy prefix")
         LEGACY_APPROVALS = FROZEN_LEGACY_PREFIX.lines - 1
 
 

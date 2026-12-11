@@ -278,7 +278,14 @@ def lookup_wiki_glossary(
         for lineno, sec, term, raw_body, masked_body in entries:
             searchable = f"{term}\n{masked_body}".casefold()
             if all(word in searchable for word in words):
-                excerpt = _matching_excerpt(raw_body, words)
+                folded_body = raw_body.casefold()
+                body_words = [word for word in words if word in folded_body]
+                if body_words:
+                    excerpt = _matching_excerpt(raw_body, body_words)
+                elif len(raw_body) > MAX_EXCERPT_CHARS:
+                    excerpt = raw_body[:MAX_EXCERPT_CHARS] + " … [excerpt truncated]"
+                else:
+                    excerpt = raw_body
                 matches.append(
                     f"wiki/glossary.md:{lineno} | {sec} | {term}\n  {excerpt}"
                 )
