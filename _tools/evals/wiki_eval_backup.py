@@ -161,6 +161,23 @@ with tempfile.TemporaryDirectory(prefix="wiki-backup-record-") as td:
         repr(loaded),
     )
 
+    fresh_clone = root / "fresh-clone"
+    fresh_clone.mkdir()
+    default_receipt = fresh_clone / "tmp" / "backup-receipt.json"
+    recorded_fresh = record_verified_backup(
+        archive,
+        target,
+        default_receipt,
+        NOW,
+        verified_content_sha256=verified_sha256,
+        verified_byte_count=7,
+    )
+    results.record(
+        "record-verified-backup-creates-absent-tmp-parent",
+        load_backup_receipt(default_receipt) == recorded_fresh
+        and (default_receipt.parent.stat().st_mode & 0o7777) == 0o700,
+    )
+
 
 with tempfile.TemporaryDirectory(prefix="wiki-backup-unsafe-receipt-") as td:
     root = Path(td)

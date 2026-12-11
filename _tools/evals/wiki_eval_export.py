@@ -607,6 +607,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-export-new-directory-sync-") as td
     results.record("dry-run-does-not-create-output-directory", code == 0 and not (root / "tmp").exists())
 
 with tempfile.TemporaryDirectory(prefix="wiki-restore-legacy-layout-") as td:
+    import rebuild_index
     import render_wiki_wrappers
 
     root = Path(td).resolve()
@@ -713,6 +714,29 @@ with tempfile.TemporaryDirectory(prefix="wiki-restore-legacy-layout-") as td:
     reach_data["excluded_directories"] = ["archive"]
     reach_data["standalone_documents"] = ["REFERENCES.md"]
     reach_path.write_text(json.dumps(reach_data, indent=2) + "\n", encoding="utf-8")
+    write(
+        legacy_src / "wiki" / "concepts" / "legacy-rule-note.md",
+        "---\n"
+        "title: Legacy Rule Note\n"
+        "type: concept\n"
+        "created: 2026-08-22\n"
+        "updated: 2026-08-22\n"
+        "sources: []\n"
+        "tags: [rules]\n"
+        "confidence: high\n"
+        "agent_use_cases: [rules]\n"
+        "authority_kind: local-resource\n"
+        "authority_ref: scripts/capture-policy.json\n"
+        "authority_freshness: stable-meaning\n"
+        "verify_before_action: false\n"
+        "last_verified: 2026-08-22\n"
+        "---\n\n"
+        "Repository pages use typed frontmatter and capture admission gates. (source: [[SCHEMA]])\n\n"
+        "## Open questions / gaps\n\n"
+        "- None.\n",
+    )
+    rendered_index, *_ = rebuild_index.build_index_markdown(legacy_src)
+    write(legacy_src / "wiki" / "index.md", rendered_index)
     legacy_zip = root / "legacy-layout-v3.zip"
     legacy_files = export_wiki.export_files(legacy_src, legacy_zip)
     export_wiki.build_zip(legacy_src, legacy_zip, legacy_files)
@@ -722,6 +746,7 @@ with tempfile.TemporaryDirectory(prefix="wiki-restore-legacy-layout-") as td:
         "legacy-v3-pre-icm-layout-backup-restores-cleanly",
         (legacy_restored / "wiki" / "SCHEMA.md").is_file()
         and (legacy_restored / "wiki" / "design-notes.md").is_file()
+        and (legacy_restored / "wiki" / "concepts" / "legacy-rule-note.md").is_file()
         and (legacy_restored / "scripts" / "raw-artifacts.json").is_file()
         and (legacy_restored / "REFERENCES.md").is_file(),
     )

@@ -126,6 +126,10 @@ def _write_backup_receipt(path: Path, receipt: VerifiedBackupReceipt) -> None:
     """Durably replace the local receipt under one stable writer lock."""
     payload = (json.dumps(asdict(receipt), indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
+        parent = path.parent
+        if not parent.exists() and not parent.is_symlink() and parent.name == "tmp":
+            require_safe_parent(parent)
+            parent.mkdir(mode=0o700, exist_ok=True)
         require_safe_parent(path)
         lock_path = path.with_name(f".{path.name}.lock")
         with stable_lock(lock_path):

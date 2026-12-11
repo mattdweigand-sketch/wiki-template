@@ -127,7 +127,10 @@ def run_tier1_lint(
         provenance_issues = validate_live_provenance(Path.cwd())
     else:
         provenance_issues = ()
-    fails.extend(("raw-provenance", MANIFEST_PATH, issue) for issue in provenance_issues)
+    manifest_label = MANIFEST_PATH
+    if restored and not Path(MANIFEST_PATH).exists() and Path("scripts/raw-artifacts.json").exists():
+        manifest_label = "scripts/raw-artifacts.json"
+    fails.extend(("raw-provenance", manifest_label, issue) for issue in provenance_issues)
 
     def rel(p):
         return str(p.relative_to(WIKI_ROOT))
@@ -163,7 +166,14 @@ def run_tier1_lint(
         parsed = local_parsed[p]
         text = parsed.text
 
-        ctx = PageContext(p, text, valid_slugs, source_slugs, parsed=parsed)
+        ctx = PageContext(
+            p,
+            text,
+            valid_slugs,
+            source_slugs,
+            parsed=parsed,
+            restored_tree=restored,
+        )
 
         # path-only checks run even without parseable frontmatter.
         for check in TIER1_PATH_CHECKS:
@@ -261,7 +271,7 @@ def run_tier1_lint(
                 referenced += e["pair"]
         for page in sorted(set(referenced)):
             if page not in entity_relpaths:
-                fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                fails.append(("adjudication-stale", str(adj_path),
                               f"entry references missing page '{page}'"))
         drift_referenced = []
         for entry in raw.get("reviewed_status_drift", []):
@@ -270,22 +280,22 @@ def run_tier1_lint(
             if page not in all_wiki_relpaths:
                 fails.append((
                     "adjudication-stale",
-                    str(ADJUDICATIONS_PATH),
+                    str(adj_path),
                     f"status_drift entry references missing page '{page}'",
                 ))
         for e in raw.get("reviewed_recompile_candidates", []):
             compiled, source = e["pair"]
             if compiled not in entity_relpaths:
-                fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                fails.append(("adjudication-stale", str(adj_path),
                               f"recompile entry references missing compiled page '{compiled}'"))
             elif Path(compiled).parent.name == "sources":
-                fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                fails.append(("adjudication-stale", str(adj_path),
                               f"recompile compiled page must not be under sources/: '{compiled}'"))
             if source not in entity_relpaths:
-                fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                fails.append(("adjudication-stale", str(adj_path),
                               f"recompile entry references missing source page '{source}'"))
             elif Path(source).parent.name != "sources":
-                fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                fails.append(("adjudication-stale", str(adj_path),
                               f"recompile source page must be under sources/: '{source}'"))
         gv_entries = raw.get("reviewed_glossary_volatile", [])
         if gv_entries:
@@ -293,11 +303,11 @@ def run_tier1_lint(
             glossary_terms = {term for term, _line in glossary_entry_lines(glossary_text)}
             for e in gv_entries:
                 if e["term"] not in glossary_terms:
-                    fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                    fails.append(("adjudication-stale", str(adj_path),
                                   "glossary_volatile entry references missing "
                                   f"glossary term '{e['term']}'"))
                 if not VOLATILE_STATUS_RE.fullmatch(e["phrase"]):
-                    fails.append(("adjudication-stale", str(ADJUDICATIONS_PATH),
+                    fails.append(("adjudication-stale", str(adj_path),
                                   f"glossary_volatile phrase '{e['phrase']}' is "
                                   "not in the volatile-language vocabulary"))
 

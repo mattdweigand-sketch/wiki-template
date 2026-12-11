@@ -18,6 +18,8 @@ from wiki_lint_contract import (
     DATE_RE,
     FOLDER_TYPE,
     KEBAB_RE,
+    LEGACY_RESTORED_ROOT_DIRS,
+    LEGACY_RESTORED_ROOT_FILES,
     LintFailures,
     PageContext,
     RELATED_LABELS,
@@ -238,12 +240,18 @@ def check_authority_ref_shape(ctx: PageContext) -> LintFailures:
     elif kind == "local-resource":
         if ref.lower().startswith("source:"):
             return fails
+        allowed_dirs = (
+            ROOT_ALLOWED_DIRS | (LEGACY_RESTORED_ROOT_DIRS if ctx.restored_tree else set())
+        ) - {".git"}
+        allowed_files = ROOT_ALLOWED_FILES | (
+            LEGACY_RESTORED_ROOT_FILES if ctx.restored_tree else set()
+        )
         try:
             resolve_repo_path(
                 ref,
                 repo_root=Path.cwd(),
-                allowed_prefixes=tuple(sorted(ROOT_ALLOWED_DIRS - {".git"})),
-                allowed_root_files=ROOT_ALLOWED_FILES,
+                allowed_prefixes=tuple(sorted(allowed_dirs)),
+                allowed_root_files=allowed_files,
                 mode=EXISTING_FILE,
                 require_regular_file=False,
             )
@@ -255,11 +263,17 @@ def check_authority_ref_shape(ctx: PageContext) -> LintFailures:
         # path-shaped value still crosses the shared containment boundary.
         if ref.lower().startswith("source:") or is_http_url(ref):
             return fails
+        allowed_dirs = (
+            ROOT_ALLOWED_DIRS | (LEGACY_RESTORED_ROOT_DIRS if ctx.restored_tree else set())
+        ) - {".git"}
+        allowed_files = ROOT_ALLOWED_FILES | (
+            LEGACY_RESTORED_ROOT_FILES if ctx.restored_tree else set()
+        )
         path_shaped = (
             "/" in ref
             or "\\" in ref
             or ref.startswith((".", "~"))
-            or ref in ROOT_ALLOWED_FILES
+            or ref in allowed_files
             or (not any(char.isspace() for char in ref) and Path(ref).suffix)
         )
         if path_shaped:
@@ -267,8 +281,8 @@ def check_authority_ref_shape(ctx: PageContext) -> LintFailures:
                 resolve_repo_path(
                     ref,
                     repo_root=Path.cwd(),
-                    allowed_prefixes=tuple(sorted(ROOT_ALLOWED_DIRS - {".git"})),
-                    allowed_root_files=ROOT_ALLOWED_FILES,
+                    allowed_prefixes=tuple(sorted(allowed_dirs)),
+                    allowed_root_files=allowed_files,
                     mode=EXISTING_FILE,
                     require_regular_file=False,
                 )
@@ -379,9 +393,10 @@ def check_citation_tags(ctx: PageContext) -> LintFailures:
     if ctx.folder == "sources":
         return []
     fails = []
+    allow_legacy_schema = ctx.restored_tree and "SCHEMA" in ctx.valid_slugs
     for line_number, _line, visible in ctx.parsed.evidentiary_line_views():
         try:
-            extract_evidence_source_slugs(visible)
+            extract_evidence_source_slugs(visible, allow_legacy_schema=allow_legacy_schema)
         except EvidenceError as exc:
             fails.append(("citation-tag", ctx.rel, f"line {line_number}: {exc}"))
     return fails

@@ -30,6 +30,7 @@ from capture_ledger import (
     legacy_prefix_errors,
     validate_approval,
     validate_capture_application,
+    validate_capture_ledger,
     validate_capture_ledger_text,
 )
 
@@ -298,5 +299,27 @@ surrogate_application["targets"][0]["path"] = surrogate_path
 run_validator("application-surrogate-path-has-printable-cli-error",
               [surrogate_application], 1,
               ("editable_scope path is outside the capture boundary: 'wiki/concepts/\\ud800.md'",))
+
+with tempfile.TemporaryDirectory(prefix="wiki-ledger-inferred-root-") as td:
+    root = Path(td).resolve()
+    poisoned = root / "poisoned"
+    outside = root / "outside"
+    (poisoned / "wiki" / "_state").mkdir(parents=True)
+    outside.mkdir()
+    (poisoned / "wiki" / "concepts").symlink_to(outside, target_is_directory=True)
+    escaped_record = deepcopy(application)
+    escaped_record["primary_destination"] = "wiki/concepts/escaped.md"
+    escaped_record["editable_scope"] = ["wiki/concepts/escaped.md"]
+    escaped_record["targets"][0]["path"] = "wiki/concepts/escaped.md"
+    ledger_path = poisoned / "wiki" / "_state" / "capture-runs.jsonl"
+    ledger_path.write_bytes(
+        FROZEN_PREFIX_BYTES + (json.dumps(escaped_record, sort_keys=True) + "\n").encode("utf-8")
+    )
+    inferred_errors, _ = validate_capture_ledger(ledger_path)
+    results.record(
+        "validate-capture-ledger-infers-repo-root-from-wiki-state-path",
+        any("outside the capture boundary" in err for err in inferred_errors),
+        repr(inferred_errors),
+    )
 
 sys.exit(results.finish())

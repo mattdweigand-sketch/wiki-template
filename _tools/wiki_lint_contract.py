@@ -113,7 +113,8 @@ class PageContext:
     instead of each re-deriving it."""
 
     __slots__ = ("path", "rel", "stem", "folder", "text", "parsed", "fm",
-                 "fm_block", "frontmatter_error", "valid_slugs", "source_slugs")
+                 "fm_block", "frontmatter_error", "valid_slugs", "source_slugs",
+                 "restored_tree")
 
     path: Path
     rel: str
@@ -126,6 +127,7 @@ class PageContext:
     frontmatter_error: str | None
     valid_slugs: Collection[str]
     source_slugs: Collection[str]
+    restored_tree: bool
 
     def __init__(
         self,
@@ -135,6 +137,7 @@ class PageContext:
         source_slugs: Collection[str],
         *,
         parsed: ParsedPage | None = None,
+        restored_tree: bool = False,
     ) -> None:
         self.path = path
         self.rel = str(path.relative_to(WIKI_ROOT))
@@ -147,6 +150,7 @@ class PageContext:
         self.frontmatter_error = self.parsed.fm_error
         self.valid_slugs = valid_slugs
         self.source_slugs = source_slugs
+        self.restored_tree = restored_tree
 
 
 Tier1Check = Callable[[PageContext], LintFailures]
@@ -163,6 +167,9 @@ __all__ = [
     "ENTITY_CATALOG",
     "FOLDER_TYPE",
     "KEBAB_RE",
+    "LEGACY_RESTORED_ROOT_DIRS",
+    "LEGACY_RESTORED_ROOT_FILES",
+    "LEGACY_RESTORED_WIKI_FILES",
     "LintFailure",
     "LintFailures",
     "LOG_ROTATION_WARN_BYTES",
