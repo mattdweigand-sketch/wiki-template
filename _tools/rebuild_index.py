@@ -158,10 +158,7 @@ def build_index_markdown(
     if not wiki_root.is_dir() or wiki_root.is_symlink():
         raise IndexRebuildError(f"missing or unsafe wiki/ directory under {root}")
     try:
-        catalog_path = root / "_meta" / "entity-catalog.json"
-        if not catalog_path.is_file() and (root / "scripts" / "entity-catalog.json").is_file():
-            catalog_path = root / "scripts" / "entity-catalog.json"
-        catalog = load_entity_catalog(catalog_path)
+        catalog = load_entity_catalog(root / "_meta" / "entity-catalog.json")
     except EntityCatalogError as exc:
         raise IndexRebuildError(str(exc)) from exc
 
