@@ -7,6 +7,8 @@
 # Python evaluation caches are local runtime artifacts.
 __pycache__/
 *.py[cod]
+.mypy_cache/
+.ruff_cache/
 
 # Export bundles, runtime locks, backup receipts, and scratch artifacts are not wiki content.
 # deliverables/ and wiki/_archive/ ship with tracked .gitkeep placeholders so fresh

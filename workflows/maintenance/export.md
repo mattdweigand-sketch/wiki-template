@@ -9,28 +9,28 @@ Use when the user asks to export, back up, or restore the wiki.
 
 ## Backup & Optional Private Upload
 
-The backup ZIP is the only complete copy of gitignored `raw/` and `deliverables/` (plus `.git/`, local settings, and `BACKUP-MANIFEST.json` binding all file/directory modes, SHA-256s, and the `wiki/_state/raw-artifacts.json` hash). Only `tmp/wiki-export.zip`, `tmp/.wiki-export.zip.lock`, and `tmp/.wiki-export.zip.<32 hex>.tmp` are excluded. Symlinks and special files are refused.
+The backup ZIP is the only complete copy of gitignored `raw/` and `deliverables/` (plus `.git/`, local settings, and `BACKUP-MANIFEST.json` binding all file/directory modes, SHA-256s, and the `wiki/_state/raw-artifacts.json` hash). Only `tmp/wiki-export.zip`, temporary staging `.tmp` files, and cache directories (`__pycache__`, `.mypy_cache`, `.ruff_cache`) are excluded. Symlinks and special files are refused.
 
-- **Dry run (writes nothing):** `_tools/wiki-run python3 _tools/export_wiki.py --dry-run`
+- **Dry run (writes nothing):** `_tools/wiki-run python3 _tools/backup.py export --dry-run`
 - **Local build + verify (default when `--upload-target` is omitted; never updates remote freshness):**
   ```bash
-  _tools/wiki-run python3 _tools/export_wiki.py
-  _tools/wiki-run python3 _tools/restore_wiki.py verify tmp/wiki-export.zip
+  _tools/wiki-run python3 _tools/backup.py export
+  _tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip
   ```
 - **Private off-device upload (only with an explicitly user-approved private destination; see [`connect.md`](connect.md)):**
   ```bash
-  _tools/wiki-run python3 _tools/export_wiki.py \
+  _tools/wiki-run python3 _tools/backup.py export \
     --upload-target <remote>:<private-path>/wiki-export.zip
   ```
   Builds/verifies `tmp/wiki-export.zip` (mode `0600`), uploads via `rclone copyto`, verifies remote size (`rclone lsl`) and MD5 (`rclone md5sum`), and updates local gitignored `tmp/backup-receipt.json` (opaque destination hash only; no credentials or paths). Pass `--init-rclone-drive <remote>` when creating a new Google Drive remote in the same run.
-- **Check receipt freshness (advisory):** `_tools/wiki-run python3 _tools/wiki_backup_receipt.py`
+- **Check receipt freshness (advisory):** `_tools/wiki-run python3 _tools/backup.py status`
 
 ## Restore & New Machine
 
-Restore only into an absent destination whose parent exists (verifies full archive, modes, Tier-1 with offline provenance, registries, wrapper parity, and reachability before atomic install):
+Restore only into an absent destination whose parent exists (verifies full archive, modes, Tier-1 with offline provenance, and wrapper parity before atomic install):
 
 ```bash
-_tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip /absent/destination
+_tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip /absent/destination
 ```
 
 **New machine bootstrap:**
@@ -43,8 +43,8 @@ _tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip /abse
    ```
 3. From `~/wiki-bootstrap`, verify and restore:
    ```bash
-   _tools/wiki-run python3 _tools/restore_wiki.py verify tmp/wiki-export.zip
-   _tools/wiki-run python3 _tools/restore_wiki.py restore tmp/wiki-export.zip ~/Repo/<your-wiki>
+   _tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip
+   _tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip ~/Repo/<your-wiki>
    ```
 4. In `~/Repo/<your-wiki>`: ensure `git config core.hooksPath _tools/hooks`, run `git fetch origin && git merge --ff-only origin/main`, run `_tools/wiki-run python3 _tools/wiki_provenance.py live` and `_tools/wiki-run python3 _tools/wiki_eval.py`, then remove `~/wiki-bootstrap`.
 

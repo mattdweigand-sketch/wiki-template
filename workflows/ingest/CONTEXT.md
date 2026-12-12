@@ -40,13 +40,13 @@ Create warranted pages in governed entity folders using `_meta/schema.md`. Never
 
 ## Step 6 — Stale-text sweep, log, rebuild, and lint
 
-If the source changes an existing fact or resolves an open/pending claim, sweep old wording:
+If the source changes an existing fact or resolves an open/pending claim, sweep old wording across `wiki/` with `rg`:
 
 ```bash
-_tools/wiki-run python3 _tools/stale_text_sweep.py --phrase "<old wording>" --phrase "<alt>" --root wiki
+rg -n -i -- "<old wording>" wiki/
 ```
 
-Update stale present-tense claims on current/compiled pages; preserve historical source pages and log entries. Copy the helper's `Stale-text sweep:` line verbatim into `wiki/log.md` (Tier 1 validates its `rg -n -i -- '<phrase>' wiki` commands).
+Update stale present-tense claims on current/compiled pages; preserve historical source pages and log entries. Note what was swept and fixed in `wiki/log.md`.
 
 Append to `wiki/log.md`:
 
@@ -55,9 +55,7 @@ Append to `wiki/log.md`:
 Pages created: ...
 Pages updated: ...
 Key additions: ...
-Stale-text sweep: status=completed; commands=["rg -n -i -- '<phrase>' wiki/"]; hit_count=0; pages_fixed=[]; historical_no_change_hits=[]
-# Or if no existing fact changed:
-# Stale-text sweep: status=not_applicable; reason="<why>"
+Stale-text sweep: swept "<old wording>" (fixed: ...; historical no-change: ...) | not applicable (<why>)
 Contradictions flagged: ...
 ```
 

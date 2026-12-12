@@ -41,15 +41,15 @@ Cite underlying pages, never `wiki/synthesis.md`. During review, prefer pruning/
 
 1. **Memo:** present packets in chat with zero file edits.
 2. **Select:** the user picks candidates to draft (**Draft this**). Selection permits staging outside the corpus, not saving.
-3. **Stage:** new synthesized content defaults to `confidence: low` (restated in body per `_meta/schema.md`) and `status: draft` on meta pages unless the user explicitly graded that exact text. Include `wiki/synthesis.md`, `wiki/index.md`, and `wiki/log.md` (naming post-apply checks as pending) as staged postimages.
+3. **Draft:** new synthesized content defaults to `confidence: low` (restated in body per `_meta/schema.md`) and `status: draft` on meta pages unless the user explicitly graded that exact text. Prepare exact proposed `wiki/synthesis.md`, `wiki/index.md`, and `wiki/log.md` updates.
 4. **Gate & Verify:**
    - New `wiki/analyses/` page: follow [Analysis Capture](../research/analysis-capture.md).
-   - All other authored synthesis writes (including saving draft/low content, ledger updates, or graded confidence/status flips): follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) with `capture_boundary: "synthesis-promotion"` and `qualification.reviewed_synthesis: true`.
-   - Do not hand-edit files after apply. A memo-only / do-nothing pass needs no log entry unless the user asks.
+   - All other authored synthesis writes (including saving draft/low content, ledger updates, or graded confidence/status flips): follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) — show exact proposed changes in chat and wait for explicit `approve` before writing, then run `_tools/rebuild_index.py`, `_tools/rebuild_referenced_by.py`, and `_tools/lint.py --tier1`.
+   - A memo-only / do-nothing pass needs no log entry unless the user asks.
 
 ## Log Entry Shapes
 
-Staged entry for an approved draft/edit pass:
+Entry for an approved draft/edit pass:
 
 ```text
 ## [YYYY-MM-DD] synthesis | <short batch description>
@@ -58,19 +58,18 @@ Classifications: <counts>
 Pages touched: <pages, or none>
 Saved at draft/low pending claim grading: <pages>
 Confidence changes explicitly graded: none | <pages>
-Verification required after apply: capture_ledger.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
 ```
 
-Staged entry for an approved promotion:
+Entry for an approved promotion:
 
 ```text
 ## [YYYY-MM-DD] synthesis promotion | <short batch description>
 Promoted after review: <pages>
 Ledger updated: wiki/synthesis.md
-Gate required: exact synthesis-promotion proposal through capture_gate.py
-Verification required after apply: capture_ledger.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
 ```
 
 ## Cadence & Kill Switch
 
-Run when lint's `synthesis_due` signal fires (`SYNTHESIS_BURST_THRESHOLD` in `_tools/wiki_lint_signals.py`) or when the user asks. If passes devolve into generic summaries rather than clearer framing, sharper questions, or surfaced contradictions, stop running this workflow and let ingest + lint carry the load.
+Run when lint's `synthesis_due` signal fires (`SYNTHESIS_BURST_THRESHOLD` in `_tools/lint_signals.py`) or when the user asks. If passes devolve into generic summaries rather than clearer framing, sharper questions, or surfaced contradictions, stop running this workflow and let ingest + lint carry the load.

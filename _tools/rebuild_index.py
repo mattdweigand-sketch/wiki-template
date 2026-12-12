@@ -5,14 +5,12 @@ from __future__ import annotations
 
 import argparse
 import re
-import stat
 import sys
 from pathlib import Path
 
-from _durable_files import DurableFileError, atomic_replace_bytes, read_regular_bytes, stable_lock
-from _repo_paths import EXISTING_FILE, MAY_CREATE_FILE, RepoPathError, resolve_repo_path
+from _fs import RepoPathError, atomic_write_bytes, resolve_repo_path
 from _wiki_parse import META_PAGES, ParsedPage, markdown_lines
-from wiki_registries import CatalogError, load_entity_catalog
+from wiki_registries import RegistryError, load_entity_catalog
 
 DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str], ...] = (
     ("domain.md", "Context name, scope, and example questions"),
@@ -40,34 +38,34 @@ def _sanitize_summary(raw: str) -> str:
 
 def _extract_auto_summary(parsed: ParsedPage) -> str:
     view = parsed.body if parsed.fm_error else parsed.evidentiary_view
-    para_lines: list[str] = []
+    para: list[str] = []
     in_alert = False
     for raw_line in markdown_lines(view):
         line = raw_line.strip()
         if not line:
             in_alert = False
-            if para_lines:
+            if para:
                 break
             continue
         if line.startswith("> [!"):
             in_alert = True
-            if para_lines:
+            if para:
                 break
             continue
         if in_alert and line.startswith(">"):
             continue
         in_alert = False
         if line.startswith(("#", "|", "---")):
-            if para_lines:
+            if para:
                 break
             continue
         if line.startswith(("- ", "* ")):
-            if para_lines:
+            if para:
                 break
             line = line[2:].strip()
-        para_lines.append(line)
-    if para_lines:
-        joined = " ".join(para_lines)
+        para.append(line)
+    if para:
+        joined = " ".join(para)
         if len(joined) > 280:
             joined = (joined[:277].rsplit(" ", 1)[0] or joined[:277]) + "..."
         return _sanitize_summary(joined)
@@ -100,8 +98,7 @@ def _parse_existing_index(
     first_idx: int | None = None
     section_order: list[str] = []
     for idx, line in enumerate(lines):
-        m = SECTION_HEADING_RE.match(line)
-        if m and m.group(1) in folder_types:
+        if (m := SECTION_HEADING_RE.match(line)) and m.group(1) in folder_types:
             if first_idx is None:
                 first_idx = idx
             if m.group(1) not in section_order:
@@ -120,32 +117,28 @@ def _parse_existing_index(
     order: dict[str, list[str]] = {f: [] for f in folder_types}
     summaries: dict[str, str] = {}
     for line in lines[first_idx or 0 :]:
-        m = ENTITY_ROW_RE.match(line)
-        if not m:
-            continue
-        rel, summary = m.group(1).strip(), m.group(2).strip()
-        parts = rel.split("/")
-        if len(parts) == 2 and parts[0] in folder_types and rel not in summaries:
-            summaries[rel] = summary
-            order[parts[0]].append(rel)
+        if m := ENTITY_ROW_RE.match(line):
+            rel, summary = m.group(1).strip(), m.group(2).strip()
+            parts = rel.split("/")
+            if len(parts) == 2 and parts[0] in folder_types and rel not in summaries:
+                summaries[rel] = summary
+                order[parts[0]].append(rel)
     return preamble, section_order, order, summaries
 
 
 def build_index_markdown(
     repo_root: Path, *, summary_overrides: dict[str, str] | None = None
 ) -> tuple[str, str, list[str], list[str], list[str]]:
-    """Return ``(rendered, existing, added, pruned, updated)``."""
     root = repo_root.resolve()
     wiki_root = root / "wiki"
     try:
         catalog = load_entity_catalog(root / "_meta/entity-catalog.json")
-        resolve_repo_path("wiki/index.md", repo_root=root, allowed_prefixes=("wiki",), mode=MAY_CREATE_FILE, resolved_root=root)
-        raw_index, _ = read_regular_bytes(wiki_root / "index.md", allow_missing=True, root=root)
-    except (CatalogError, RepoPathError, DurableFileError) as exc:
+        resolve_repo_path("wiki/index.md", repo_root=root, allowed_prefixes=("wiki",), must_exist=False)
+    except (RegistryError, RepoPathError) as exc:
         raise IndexRebuildError(str(exc)) from exc
     folder_types = catalog.folder_types
-    existing_text = raw_index.decode("utf-8") if raw_index is not None else ""
-
+    idx_path = wiki_root / "index.md"
+    existing_text = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else ""
     preamble, existing_sections, existing_order, existing_summaries = _parse_existing_index(existing_text, folder_types)
     ordered_folders = [*existing_sections, *(e.folder for e in catalog.entries if e.folder not in existing_sections)]
     if preamble is None:
@@ -156,17 +149,13 @@ def build_index_markdown(
         clean_rel = raw_rel.removeprefix("wiki/")
         parts = clean_rel.split("/")
         if len(parts) != 2 or parts[0] not in folder_types or not clean_rel.endswith(".md"):
-            raise IndexRebuildError(f"--set-summary target must be <entity-folder>/<page>.md, got {raw_rel!r}")
-        try:
-            resolve_repo_path(f"wiki/{clean_rel}", repo_root=root, allowed_prefixes=(f"wiki/{parts[0]}",), mode=EXISTING_FILE, resolved_root=root)
-        except RepoPathError as exc:
-            raise IndexRebuildError(f"--set-summary target invalid: {exc}") from exc
-        if not raw_summary.strip():
-            raise IndexRebuildError(f"--set-summary for {clean_rel} must be nonempty")
+            raise IndexRebuildError(f"--set-summary target must be <folder>/<page>.md: {raw_rel!r}")
+        if not (wiki_root / clean_rel).is_file() or not raw_summary.strip():
+            raise IndexRebuildError(f"--set-summary invalid target or empty summary: {clean_rel}")
         overrides[clean_rel] = _sanitize_summary(raw_summary)
 
     live_by_folder: dict[str, dict[str, ParsedPage]] = {f: {} for f in folder_types}
-    all_live_rels: set[str] = set()
+    all_live: set[str] = set()
     for folder in ordered_folders:
         fdir = wiki_root / folder
         if not fdir.is_dir() or fdir.is_symlink():
@@ -175,10 +164,10 @@ def build_index_markdown(
             if not entry.is_symlink() and entry.is_file() and entry.suffix == ".md":
                 rel = f"{folder}/{entry.name}"
                 live_by_folder[folder][rel] = ParsedPage(entry, entry.read_text(encoding="utf-8"))
-                all_live_rels.add(rel)
+                all_live.add(rel)
 
-    added = sorted(all_live_rels - set(existing_summaries))
-    pruned = sorted(set(existing_summaries) - all_live_rels)
+    added = sorted(all_live - set(existing_summaries))
+    pruned = sorted(set(existing_summaries) - all_live)
     updated: list[str] = []
     blocks: list[str] = [preamble]
 
@@ -199,9 +188,7 @@ def build_index_markdown(
             fm_summary = (parsed.fm or {}).get("summary", "").strip()
             if rel in overrides:
                 if fm_summary:
-                    raise IndexRebuildError(
-                        f"--set-summary conflicts with frontmatter summary: on wiki/{rel}; edit the page frontmatter instead"
-                    )
+                    raise IndexRebuildError(f"--set-summary conflicts with frontmatter summary on wiki/{rel}")
                 summary = overrides[rel]
             elif fm_summary:
                 summary = _sanitize_summary(fm_summary)
@@ -219,8 +206,8 @@ def build_index_markdown(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--repo-root", type=Path, default=Path.cwd(), help="Target wiki checkout root.")
-    ap.add_argument("--check", action="store_true", help="Verify wiki/index.md is synchronized without writing.")
+    ap.add_argument("--repo-root", type=Path, default=Path.cwd())
+    ap.add_argument("--check", action="store_true")
     ap.add_argument("--set-summary", nargs=2, action="append", default=[], metavar=("RELPATH", "SUMMARY"))
     args = ap.parse_args(argv)
     if args.check and args.set_summary:
@@ -228,8 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     overrides = {rel: summary for rel, summary in args.set_summary}
     root = args.repo_root.resolve()
     try:
+        rendered, existing, added, pruned, updated = build_index_markdown(root, summary_overrides=overrides)
         if args.check:
-            rendered, existing, added, pruned, updated = build_index_markdown(root, summary_overrides=overrides)
             if rendered == existing:
                 print("wiki/index.md: synchronized")
                 return 0
@@ -240,18 +227,12 @@ def main(argv: list[str] | None = None) -> int:
             ] or ["formatting or duplicate-row drift"]
             print("wiki/index.md: out of sync — " + "; ".join(details), file=sys.stderr)
             return 1
-        lock_dir = root / "tmp"
-        lock_dir.mkdir(exist_ok=True)
-        with stable_lock(lock_dir / ".wiki-index.lock"):
-            rendered, existing, added, pruned, updated = build_index_markdown(root, summary_overrides=overrides)
-            changed = rendered != existing
-            if changed:
-                index_path = root / "wiki/index.md"
-                mode = stat.S_IMODE(index_path.lstat().st_mode) if index_path.exists() else 0o644
-                atomic_replace_bytes(index_path, rendered.encode("utf-8"), mode=mode, root=root)
-            print(f"wiki/index.md: {'updated' if changed else 'unchanged'} (added={len(added)}, pruned={len(pruned)}, updated={len(updated)})")
-            return 0
-    except (IndexRebuildError, DurableFileError, OSError, UnicodeDecodeError) as exc:
+        changed = rendered != existing
+        if changed:
+            atomic_write_bytes(root / "wiki/index.md", rendered.encode("utf-8"), mode=0o644)
+        print(f"wiki/index.md: {'updated' if changed else 'unchanged'} (added={len(added)}, pruned={len(pruned)}, updated={len(updated)})")
+        return 0
+    except (IndexRebuildError, OSError, UnicodeDecodeError) as exc:
         print(f"rebuild_index.py: {exc}", file=sys.stderr)
         return 1
 

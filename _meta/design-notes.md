@@ -19,7 +19,7 @@ A fresh clone is operational immediately with `status: configured` in [`wiki/dom
 
 ## Governed entity catalog
 
-`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/wiki_registries.py` validates and exposes it, and `_tools/check_schema_doc_parity.py` keeps documentation enumerations aligned.
+`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/wiki_registries.py` validates and exposes it.
 
 The template starts with a clean slate: four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and zero pre-created empty entity folders in `wiki/` (aligned with ICM's no-empty-folders rule). Entity folders are created on demand when their first page is added, and domain-specific entity types are proposed and registered in `_meta/entity-catalog.json` (plus schema parity docs) as the wiki grows.
 
@@ -43,10 +43,10 @@ Statuses, dates, prices, targets, rates, and other volatile values for an evolvi
 
 Agents write `## Related pages`. `_tools/rebuild_referenced_by.py` owns `## Referenced by`, and `_tools/rebuild_index.py` synchronizes `wiki/index.md` while preserving curated row order and summaries.
 
-## Durable writes without a separate transaction directory
+## Minimal atomic writes and chat approval gate
 
-`_tools/_durable_files.py` provides `O_NOFOLLOW` single-link regular-file reads, stable advisory locks, synced temp-file replacements, and rollback-capable `atomic_write_batch` installations. `_tools/capture_gate.py` prepares, previews, and atomically installs approved capture targets alongside `wiki/_state/capture-runs.jsonl`.
+`_tools/_fs.py` provides canonical repo-path containment and atomic temp-file `os.replace` writes shared by log rotation, index rebuilds, backlink rebuilds, and backup receipts. The three durable approval boundaries (new analyses, artifact promotions, synthesis promotions) show the exact proposed diff/content in chat and wait for explicit `approve`, using Git commit history as the durable audit log.
 
-## Bounded navigation and commit-bound test proof
+## Bounded navigation and live evals
 
-`_tools/wiki_lookup.py` (`index`, `content`, `glossary`) bounds catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/test_proof.py` records commit-bound full-profile evaluation proof in `.git/` enforced by `_tools/hooks/pre-push`.
+`_tools/wiki_lookup.py` (`index`, `content`, `glossary`) provides relevance-ranked, bounded catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push` and `_tools/wiki_eval.py` directly on push.
