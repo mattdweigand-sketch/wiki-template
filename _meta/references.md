@@ -19,7 +19,7 @@ In `## Related pages`, use typed relationship labels when the relationship is cl
 | `Part of` | This page is a component of the linked larger system, project, or framework |
 | `Related` | Meaningful connection, but no stronger typed relationship fits |
 
-Format each item as `- Label: [[page]]`. Add or change labels only in `_meta/schema-vocabularies.json`; lint consumes that registry through `_tools/wiki_schema_vocabularies.py`. Existing untyped related links remain valid, but new or touched pages should prefer labels where they add signal.
+Format each item as `- Label: [[page]]`. Add or change labels only in `_meta/schema-vocabularies.json`; lint consumes that registry through `_tools/wiki_registries.py`. Existing untyped related links remain valid, but new or touched pages should prefer labels where they add signal.
 
 When creating or updating a page, scan related pages for meaningful authored reciprocal links. Write those links only in `## Related pages`; never hand-edit `## Referenced by`, which `_tools/rebuild_referenced_by.py` regenerates. Specific authored-link prompts by entity type:
 

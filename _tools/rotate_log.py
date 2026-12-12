@@ -12,9 +12,9 @@ from pathlib import Path
 
 from _durable_files import DurableFileError, atomic_write_batch, read_regular_bytes, stable_lock
 from _wiki_parse import authored_body_view, markdown_lines, parse_log_entry_date
-from wiki_lint_contract import LOG_ROTATION_WARN_LINES
+from review_due import parse_iso_date
 
-
+LOG_ROTATION_WARN_LINES = 600
 DEFAULT_TARGET_LINES = 350
 MIN_ROTATION_HEADROOM_LINES = 25
 LOG_PATH = Path("wiki/log.md")
@@ -48,103 +48,24 @@ class RotationPlan:
     archive_preimage: bytes | None = None
 
 
-def flatten(entries: list[Entry]) -> list[str]:
-    out: list[str] = []
-    for entry in entries:
-        out.extend(entry.lines)
-    return out
-
-
 def parse_log(lines_or_text: str | list[str] | tuple[str, ...]) -> tuple[list[str], list[Entry]]:
     """Split log text into header and dated entries, ignoring code fences and comments."""
     text = lines_or_text if isinstance(lines_or_text, str) else "".join(lines_or_text)
     raw_lines = markdown_lines(text)
     masked_lines = markdown_lines(authored_body_view(text))
-    header_indices = [
-        i for i, masked_line in enumerate(masked_lines)
-        if parse_log_entry_date(masked_line) is not None
-    ]
-    if not header_indices:
+    starts = [i for i, ml in enumerate(masked_lines) if parse_log_entry_date(ml) is not None]
+    if not starts:
         raise RotationError("wiki/log.md has no recognized log entry headers")
-
-    header = raw_lines[: header_indices[0]]
     entries: list[Entry] = []
-    for pos, start in enumerate(header_indices):
-        end = header_indices[pos + 1] if pos + 1 < len(header_indices) else len(raw_lines)
-        entry_lines = list(raw_lines[start:end])
-        if entry_lines and not entry_lines[-1].endswith(("\n", "\r")):
-            entry_lines[-1] = entry_lines[-1] + "\n"
-        entry_date = parse_log_entry_date(masked_lines[start])
-        assert entry_date is not None
-        entries.append(Entry(entry_date, entry_lines))
-    return header, entries
-
-
-def archive_header(oldest: str, newest: str, rotation_date: str, moved_entries: int) -> list[str]:
-    return [
-        "# Rotated Wiki Log\n",
-        "\n",
-        "Source: wiki/log.md\n",
-        f"Range: {oldest} to {newest}\n",
-        f"Rotated: {rotation_date}\n",
-        f"Entries: {moved_entries}\n",
-        "\n",
-        "Entries below are preserved from wiki/log.md in original order. This file has no frontmatter because wiki/_archive/ is outside the wiki entity corpus.\n",
-        "\n",
-        "---\n",
-        "\n",
-    ]
-
-
-def trim_terminal_blank_line(lines: list[str]) -> list[str]:
-    if len(lines) >= 2 and lines[-2] == "---\n" and lines[-1] == "\n":
-        return lines[:-1]
-    return lines
-
-
-def add_archive_pointer(header: list[str], archive_rel: Path, oldest: str, newest: str) -> list[str]:
-    out = list(header)
-    if out and out[-1].strip():
-        if not out[-1].endswith(("\n", "\r")):
-            out[-1] = out[-1] + "\n"
-        out.append("\n")
-    out.append(f"Archived entries: {oldest} to {newest} -> {archive_rel.as_posix()}.\n")
-    out.append("\n")
-    return out
-
-
-def rotation_entry(
-    *,
-    rotation_date: str,
-    archive_rel: Path,
-    oldest: str,
-    newest: str,
-    moved_entries: int,
-    kept_entries: int,
-    before_lines: int,
-    after_lines: int,
-) -> list[str]:
-    return [
-        "\n",
-        "---\n",
-        "\n",
-        f"## [{rotation_date}] maintenance | Log rotation\n",
-        f"Archived range: {oldest} through {newest} to {archive_rel.as_posix()}.\n",
-        f"Line delta: wiki/log.md {before_lines} lines -> {after_lines} lines.\n",
-        f"Entries archived: {moved_entries}. Entries retained: {kept_entries}.\n",
-        "Verification: rotate_log.py payload conservation check passed; rerun lint after rotation.\n",
-    ]
-
-
-def validate_target(target_lines: int) -> None:
-    max_useful = LOG_ROTATION_WARN_LINES - MIN_ROTATION_HEADROOM_LINES
-    if target_lines <= 0:
-        raise RotationError("--target-lines must be positive")
-    if target_lines >= max_useful:
-        raise RotationError(
-            f"--target-lines must be below {max_useful} so the rotation clears "
-            f"the {LOG_ROTATION_WARN_LINES}-line lint threshold with headroom"
-        )
+    for pos, start in enumerate(starts):
+        end = starts[pos + 1] if pos + 1 < len(starts) else len(raw_lines)
+        el = list(raw_lines[start:end])
+        if el and not el[-1].endswith(("\n", "\r")):
+            el[-1] += "\n"
+        ed = parse_log_entry_date(masked_lines[start])
+        assert ed is not None
+        entries.append(Entry(ed, el))
+    return raw_lines[: starts[0]], entries
 
 
 def _archive_candidate_index(path: Path, base_rel: Path) -> int | None:
@@ -153,53 +74,53 @@ def _archive_candidate_index(path: Path, base_rel: Path) -> int | None:
     prefix = f"{base_rel.stem}-"
     if not path.name.startswith(prefix) or path.suffix != ".md":
         return None
-    raw_index = path.stem[len(prefix) :]
-    if not raw_index.isdigit():
-        return None
-    index = int(raw_index)
-    return index if index >= 2 and raw_index == str(index) else None
+    raw_idx = path.stem[len(prefix) :]
+    return int(raw_idx) if raw_idx.isdigit() and int(raw_idx) >= 2 and raw_idx == str(int(raw_idx)) else None
 
 
 def select_archive_path(root: Path, base_rel: Path, candidate_text: str) -> tuple[Path, bytes | None]:
     archive_dir = root / base_rel.parent
     existing: dict[int, Path] = {}
-    if archive_dir.exists() or archive_dir.is_symlink():
-        directory_info = archive_dir.lstat()
-        if stat.S_ISLNK(directory_info.st_mode) or not stat.S_ISDIR(directory_info.st_mode):
-            raise RotationError(f"{base_rel.parent} exists but is not a directory")
+    # Validate ancestors (wiki/, wiki/_archive/, wiki/_archive/wiki-log/) are real directories if present.
+    cursor = root
+    for part in base_rel.parent.parts:
+        cursor = cursor / part
+        if cursor.exists() or cursor.is_symlink():
+            info = cursor.lstat()
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+                raise RotationError(f"{cursor.relative_to(root)} exists but is not a real directory")
+    if archive_dir.exists():
         for path in archive_dir.iterdir():
-            index = _archive_candidate_index(path, base_rel)
-            if index is not None:
-                existing[index] = path
-
-    for index in sorted(existing):
-        path = existing[index]
+            idx = _archive_candidate_index(path, base_rel)
+            if idx is not None:
+                existing[idx] = path
+    for idx in sorted(existing):
+        path = existing[idx]
         try:
             content, _ = read_regular_bytes(path, root=root)
             assert content is not None
-            text = content.decode("utf-8")
+            if content.decode("utf-8") == candidate_text:
+                return path.relative_to(root), content
         except (OSError, UnicodeDecodeError) as exc:
-            raise RotationError(
-                f"cannot compare existing archive {path.relative_to(root)}: {exc}"
-            ) from exc
-        if text == candidate_text:
-            return path.relative_to(root), content
-
-    index = 1
-    while index in existing:
-        index += 1
-    if index == 1:
-        return base_rel, None
-    return base_rel.with_name(f"{base_rel.stem}-{index}.md"), None
+            raise RotationError(f"cannot compare existing archive {path.relative_to(root)}: {exc}") from exc
+    idx = 1
+    while idx in existing:
+        idx += 1
+    return (base_rel if idx == 1 else base_rel.with_name(f"{base_rel.stem}-{idx}.md")), None
 
 
 def build_plan(root: Path, target_lines: int, rotation_date: str) -> RotationPlan:
-    validate_target(target_lines)
+    max_useful = LOG_ROTATION_WARN_LINES - MIN_ROTATION_HEADROOM_LINES
+    if target_lines <= 0 or target_lines >= max_useful:
+        raise RotationError(
+            f"--target-lines must be between 1 and {max_useful - 1} (lint threshold {LOG_ROTATION_WARN_LINES})"
+        )
+    if parse_iso_date(rotation_date) is None:
+        raise RotationError("--date must be strict YYYY-MM-DD")
 
     log_path = root / LOG_PATH
     if not log_path.exists():
         raise RotationError(f"{LOG_PATH} does not exist")
-
     try:
         log_preimage, _ = read_regular_bytes(log_path, root=root)
         assert log_preimage is not None
@@ -207,108 +128,81 @@ def build_plan(root: Path, target_lines: int, rotation_date: str) -> RotationPla
     except (OSError, UnicodeDecodeError) as exc:
         raise RotationError(f"cannot read {LOG_PATH} once as UTF-8: {exc}") from exc
 
-    original_lines = markdown_lines(log_text)
-    before_count = len(original_lines)
+    before_count = len(markdown_lines(log_text))
     if before_count <= target_lines:
-        return RotationPlan(
-            no_op=True,
-            before_lines=before_count,
-            after_lines=before_count,
-            target_lines=target_lines,
-            log_preimage=log_preimage,
-        )
+        return RotationPlan(True, before_count, before_count, target_lines, log_preimage=log_preimage)
 
     header, entries = parse_log(log_text)
     if len(entries) < 2:
-        raise RotationError(
-            "cannot rotate under target without archiving the newest entry; "
-            "wiki/log.md has fewer than two entries"
-        )
+        raise RotationError("cannot rotate under target without archiving the newest entry; fewer than two entries")
 
-    # O(E) running kept line count instead of O(N * E) slicing + flattening.
-    entry_lengths = [len(entry.lines) for entry in entries]
-    kept_line_total = sum(entry_lengths)
-    rotation_entry_lines = 8  # fixed 8 lines in rotation_entry()
-    header_extra = 2 + (1 if header and header[-1].strip() else 0)
-    new_header_len = len(header) + header_extra
+    entry_lengths = [len(e.lines) for e in entries]
+    kept_total = sum(entry_lengths)
+    new_header_len = len(header) + 2 + (1 if header and header[-1].strip() else 0)
+    needs_lead_blank = not (entries[-1].lines and entries[-1].lines[-1].strip() == "")
+    rot_entry_len = 8 if needs_lead_blank else 7
 
     chosen_cut: int | None = None
     for cut in range(1, len(entries)):
-        kept_line_total -= entry_lengths[cut - 1]
-        after_count = new_header_len + kept_line_total + rotation_entry_lines
-        if after_count <= target_lines:
+        kept_total -= entry_lengths[cut - 1]
+        if new_header_len + kept_total + rot_entry_len <= target_lines:
             chosen_cut = cut
             break
-
     if chosen_cut is None:
-        raise RotationError(
-            "cannot rotate under target while retaining the newest entry; "
-            "choose a larger --target-lines value"
-        )
+        raise RotationError("cannot rotate under target while retaining the newest entry; choose a larger --target-lines")
 
-    moved = entries[:chosen_cut]
-    kept = entries[chosen_cut:]
+    moved, kept = entries[:chosen_cut], entries[chosen_cut:]
+    oldest, newest = moved[0].date, moved[-1].date
+    archive_lines = [
+        "# Rotated Wiki Log\n", "\n", "Source: wiki/log.md\n",
+        f"Range: {oldest} to {newest}\n", f"Rotated: {rotation_date}\n", f"Entries: {len(moved)}\n", "\n",
+        "Entries below are preserved from wiki/log.md in original order. This file has no frontmatter because wiki/_archive/ is outside the wiki entity corpus.\n",
+        "\n", "---\n", "\n",
+        *(line for e in moved for line in e.lines),
+    ]
+    if len(archive_lines) >= 2 and archive_lines[-2].strip() == "---" and archive_lines[-1].strip() == "":
+        archive_lines.pop()
 
-    oldest = moved[0].date
-    newest = moved[-1].date
-    archive_lines = trim_terminal_blank_line(
-        archive_header(oldest, newest, rotation_date, len(moved)) + flatten(moved)
-    )
-    base_archive_rel = ARCHIVE_DIR / f"{oldest}-to-{newest}.md"
-    archive_rel, archive_preimage = select_archive_path(
-        root, base_archive_rel, "".join(archive_lines)
-    )
-    new_header = add_archive_pointer(header, archive_rel, oldest, newest)
-    kept_flat = flatten(kept)
-    after_count = len(new_header) + len(kept_flat) + rotation_entry_lines
-    live_lines = (
-        new_header
-        + kept_flat
-        + rotation_entry(
-            rotation_date=rotation_date,
-            archive_rel=archive_rel,
-            oldest=oldest,
-            newest=newest,
-            moved_entries=len(moved),
-            kept_entries=len(kept),
-            before_lines=before_count,
-            after_lines=after_count,
-        )
-    )
-    if len(live_lines) != after_count:
-        raise RotationError("internal line-count error while building rotation plan")
+    archive_rel, archive_preimage = select_archive_path(root, ARCHIVE_DIR / f"{oldest}-to-{newest}.md", "".join(archive_lines))
+    new_header = list(header)
+    if new_header and new_header[-1].strip():
+        if not new_header[-1].endswith(("\n", "\r")):
+            new_header[-1] += "\n"
+        new_header.append("\n")
+    new_header.extend([f"Archived entries: {oldest} to {newest} -> {archive_rel.as_posix()}.\n", "\n"])
 
+    kept_flat = [line for e in kept for line in e.lines]
+    after_count = len(new_header) + len(kept_flat) + rot_entry_len
+    rot_lines = [
+        *(["\n"] if needs_lead_blank else []),
+        "---\n", "\n",
+        f"## [{rotation_date}] maintenance | Log rotation\n",
+        f"Archived range: {oldest} through {newest} to {archive_rel.as_posix()}.\n",
+        f"Line delta: wiki/log.md {before_count} lines -> {after_count} lines.\n",
+        f"Entries archived: {len(moved)}. Entries retained: {len(kept)}.\n",
+        "Verification: rotate_log.py payload conservation check passed; rerun lint after rotation.\n",
+    ]
+    live_lines = new_header + kept_flat + rot_lines
     return RotationPlan(
-        no_op=False,
-        before_lines=before_count,
-        after_lines=after_count,
-        target_lines=target_lines,
-        archive_path=root / archive_rel,
-        oldest=oldest,
-        newest=newest,
-        moved_entries=len(moved),
-        kept_entries=len(kept),
-        archive_lines=archive_lines,
-        live_lines=live_lines,
-        log_preimage=log_preimage,
-        archive_preimage=archive_preimage,
+        False, before_count, len(live_lines), target_lines,
+        root / archive_rel, oldest, newest, len(moved), len(kept),
+        archive_lines, live_lines, log_preimage, archive_preimage,
     )
 
 
 def write_plan(root: Path, plan: RotationPlan) -> None:
     if plan.no_op:
         return
-    if (
-        plan.archive_path is None
-        or plan.archive_lines is None
-        or plan.live_lines is None
-        or plan.log_preimage is None
-    ):
-        raise RotationError("internal error: write requested for incomplete plan")
-
+    assert plan.archive_path and plan.archive_lines and plan.live_lines and plan.log_preimage is not None
+    # Verify archive ancestors are not symlinks before creating directories.
+    cursor = root
+    for part in ARCHIVE_DIR.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise RotationError(f"{cursor.relative_to(root)} must not be a symlink")
+        cursor.mkdir(exist_ok=True)
     archive_bytes = "".join(plan.archive_lines).encode("utf-8")
     live_bytes = "".join(plan.live_lines).encode("utf-8")
-    plan.archive_path.parent.mkdir(parents=True, exist_ok=True)
     outputs = {LOG_PATH.as_posix(): live_bytes}
     preimages: dict[str, bytes | None] = {LOG_PATH.as_posix(): plan.log_preimage}
     guards: dict[str, bytes] = {}
@@ -321,56 +215,19 @@ def write_plan(root: Path, plan: RotationPlan) -> None:
     else:
         guards[archive_rel] = plan.archive_preimage
     try:
-        atomic_write_batch(
-            root,
-            outputs,
-            expected_preimages=preimages,
-            guard_preimages=guards,
-        )
+        atomic_write_batch(root, outputs, expected_preimages=preimages, guard_preimages=guards)
     except DurableFileError as exc:
         raise RotationError(str(exc)) from exc
 
 
-def print_plan(plan: RotationPlan, *, root: Path, dry_run: bool) -> None:
-    if plan.no_op:
-        print(
-            f"No rotation needed: {LOG_PATH} has {plan.before_lines} lines "
-            f"against target {plan.target_lines}."
-        )
-        return
-
-    action = "Would rotate" if dry_run else "Rotated"
-    archive_rel = plan.archive_path.relative_to(root) if plan.archive_path else ARCHIVE_DIR
-    print(f"{action} {LOG_PATH}: {plan.before_lines} lines -> {plan.after_lines} lines")
-    print(f"Archive: {archive_rel}")
-    print(f"Range: {plan.oldest} to {plan.newest}")
-    print(f"Entries archived: {plan.moved_entries}; entries retained: {plan.kept_entries}")
-    print(f"Target: {plan.target_lines}; lint threshold: {LOG_ROTATION_WARN_LINES}")
-
-
-def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Rotate wiki/log.md into wiki/_archive/wiki-log/.")
-    p.add_argument("--dry-run", action="store_true", help="Show the planned rotation without writing.")
-    p.add_argument(
-        "--target-lines",
-        type=int,
-        default=DEFAULT_TARGET_LINES,
-        help=f"Maximum live log lines after rotation (default: {DEFAULT_TARGET_LINES}).",
-    )
-    p.add_argument(
-        "--date",
-        default=date.today().isoformat(),
-        help="Rotation date for the maintenance entry (YYYY-MM-DD).",
-    )
-    p.add_argument("--repo-root", type=Path, default=None, help=argparse.SUPPRESS)
-    return p
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
-    try:
-        date.fromisoformat(args.date)
-    except ValueError:
+    ap = argparse.ArgumentParser(description="Rotate wiki/log.md into wiki/_archive/wiki-log/.")
+    ap.add_argument("--dry-run", action="store_true", help="Show the planned rotation without writing.")
+    ap.add_argument("--target-lines", type=int, default=DEFAULT_TARGET_LINES)
+    ap.add_argument("--date", default=date.today().isoformat(), help="Rotation date (YYYY-MM-DD).")
+    ap.add_argument("--repo-root", type=Path, default=None, help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    if parse_iso_date(args.date) is None:
         print("--date must be YYYY-MM-DD", file=sys.stderr)
         return 1
     try:
@@ -383,7 +240,17 @@ def main(argv: list[str] | None = None) -> int:
             with stable_lock(lock_dir / ".rotate-log.lock"):
                 plan = build_plan(root, args.target_lines, args.date)
                 write_plan(root, plan)
-        print_plan(plan, root=root, dry_run=args.dry_run)
+        if plan.no_op:
+            print(f"No rotation needed: {LOG_PATH} has {plan.before_lines} lines against target {plan.target_lines}.")
+        else:
+            action = "Would rotate" if args.dry_run else "Rotated"
+            archive_rel = plan.archive_path.relative_to(root) if plan.archive_path else ARCHIVE_DIR
+            print(
+                f"{action} {LOG_PATH}: {plan.before_lines} lines -> {plan.after_lines} lines\n"
+                f"Archive: {archive_rel}\nRange: {plan.oldest} to {plan.newest}\n"
+                f"Entries archived: {plan.moved_entries}; entries retained: {plan.kept_entries}\n"
+                f"Target: {plan.target_lines}; lint threshold: {LOG_ROTATION_WARN_LINES}"
+            )
         return 0
     except (RotationError, DurableFileError) as exc:
         print(f"rotate_log.py: {exc}", file=sys.stderr)

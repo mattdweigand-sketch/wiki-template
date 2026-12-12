@@ -6,15 +6,19 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
 import re
 import stat
 import sys
 from pathlib import Path
 
 from _durable_files import (
+    DuplicateJsonKeyError,
     DurableFileError,
+    SHA256_RE,
     atomic_write_batch,
+    exclusive_write_bytes,
+    is_strict_int,
+    load_strict_json_text,
     read_regular_bytes,
     require_safe_parent,
     require_single_link_regular,
@@ -22,55 +26,37 @@ from _durable_files import (
     stable_lock,
 )
 from _repo_paths import EXISTING_FILE, MAY_CREATE_FILE, RepoPathError, resolve_repo_path
-from _strict_json import DuplicateJsonKeyError, reject_duplicate_json_keys
 from _wiki_parse import evidentiary_view
 from capture_ledger import (
     ALLOWED_ROOT_FILES,
-    ALLOWED_ROOTS,
+    ALLOWED_ROOT_PREFIXES,
     CAPTURE_APPLICATION_BOUNDARIES,
+    CAPTURE_LEDGER_PATH,
     CAPTURE_POLICY_REL,
     CaptureLedgerIntegrityError,
     CapturePolicy,
     CapturePolicyError,
-    QUALIFICATION_FIELDS,
     append_application_to_ledger,
     approval_lock_path,
     capture_application_record,
     is_analyses_path,
-    is_strict_int,
     load_capture_policy,
     parse_and_find_application,
+    validate_qualification_fields,
 )
-from wiki_entity_catalog import EntityCatalogError, load_entity_catalog
+from wiki_registries import CatalogError, load_entity_catalog
 
-
-PROPOSAL_FIELDS = {
-    "schema_version",
-    "capture_boundary",
-    "purpose",
-    "qualification",
-    "primary_destination",
-    "editable_scope",
-    "targets",
-}
-PROPOSAL_TARGET_FIELDS = {
-    "destination",
-    "expected_preimage",
-    "expected_preimage_mode",
-    "staged_path",
-    "postimage_sha256",
-    "postimage_mode",
-}
-PREPARATION_INPUT_FIELDS = {
-    "schema_version",
-    "capture_boundary",
-    "purpose",
-    "qualification",
-    "primary_destination",
-    "targets",
-}
-CAPTURE_LEDGER_PATH = "wiki/_state/capture-runs.jsonl"
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+PROPOSAL_FIELDS = frozenset({
+    "schema_version", "capture_boundary", "purpose", "qualification",
+    "primary_destination", "editable_scope", "targets",
+})
+PROPOSAL_TARGET_FIELDS = frozenset({
+    "destination", "expected_preimage", "expected_preimage_mode",
+    "staged_path", "postimage_sha256", "postimage_mode",
+})
+PREPARATION_INPUT_FIELDS = frozenset({
+    "schema_version", "capture_boundary", "purpose", "qualification", "primary_destination", "targets",
+})
 
 
 class CaptureProposalError(ValueError):
@@ -78,19 +64,13 @@ class CaptureProposalError(ValueError):
 
 
 def canonical_json_bytes(value: object) -> bytes:
-    return (
-        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        .encode("utf-8")
-        + b"\n"
-    )
+    return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _tmp_existing_path(root: Path, path: str) -> str:
-    relative = resolve_repo_path(
-        path, repo_root=root, allowed_prefixes=("tmp",), mode=EXISTING_FILE
-    )
-    require_safe_parent(root / relative, root=root)
-    return relative
+    rel = resolve_repo_path(path, repo_root=root, allowed_prefixes=("tmp",), mode=EXISTING_FILE, resolved_root=root)
+    require_safe_parent(root / rel, root=root)
+    return rel
 
 
 def _load_governed_folders(root: Path) -> frozenset[str]:
@@ -98,15 +78,12 @@ def _load_governed_folders(root: Path) -> frozenset[str]:
     try:
         require_single_link_regular(catalog_path, root=root)
         return frozenset(load_entity_catalog(catalog_path).folder_types)
-    except (DurableFileError, EntityCatalogError) as exc:
+    except (DurableFileError, CatalogError) as exc:
         raise CaptureProposalError(f"cannot validate entity folder: {exc}") from exc
 
 
 def _check_destination_parent(
-    root: Path,
-    destination: str,
-    *,
-    governed_folders: frozenset[str] | None = None,
+    root: Path, destination: str, *, governed_folders: frozenset[str] | None = None
 ) -> tuple[bool, frozenset[str] | None]:
     """Verify destination's parent is safe, allowing an absent one-level governed wiki folder."""
     dest_path = root / destination
@@ -128,9 +105,7 @@ def _check_destination_parent(
         except FileNotFoundError:
             return True, governed_folders
         except OSError as exc:
-            raise DurableFileError(
-                f"parent directory unreadable: {parent}: {exc}"
-            ) from exc
+            raise DurableFileError(f"parent directory unreadable: {parent}: {exc}") from exc
         raise
 
 
@@ -142,86 +117,53 @@ def _preview_content(value: bytes) -> dict[str, str]:
 
 
 def _validate_qualification(
-    descriptor: dict[str, object],
-    prepared_targets: list[dict[str, object]],
-    policy: CapturePolicy,
+    descriptor: dict[str, object], prepared_targets: list[dict[str, object]], policy: CapturePolicy
 ) -> None:
     boundary = descriptor["capture_boundary"]
-    qualification = descriptor.get("qualification")
-    if not isinstance(qualification, dict) or set(qualification) != QUALIFICATION_FIELDS:
-        raise CaptureProposalError("qualification fields differ from the contract")
-    synthesized = qualification.get("synthesized_pages")
-    life_context = qualification.get("life_context")
-    triggers = qualification.get("triggers")
-    reviewed = qualification.get("reviewed_synthesis")
-    if not is_strict_int(synthesized) or synthesized < 0:
-        raise CaptureProposalError("qualification.synthesized_pages must be a non-negative integer")
-    if not isinstance(life_context, bool):
-        raise CaptureProposalError("qualification.life_context must be boolean")
-    if (
-        not isinstance(triggers, list)
-        or not all(isinstance(item, str) and item in policy.promotion_triggers for item in triggers)
-        or triggers != sorted(set(triggers))
+    if errs := validate_qualification_fields(
+        boundary,
+        descriptor.get("qualification"),
+        allowed_triggers=policy.promotion_triggers,
+        min_synthesized_pages=policy.minimum_synthesized_pages,
     ):
-        raise CaptureProposalError("qualification.triggers must be a sorted unique valid list")
-    if not isinstance(reviewed, bool):
-        raise CaptureProposalError("qualification.reviewed_synthesis must be boolean")
-
+        raise CaptureProposalError(errs[0])
     primary = str(descriptor["primary_destination"])
     new_analyses = [
-        str(target["destination"])
-        for target in prepared_targets
-        if is_analyses_path(str(target["destination"]))
-        and target["expected_preimage"] == "ABSENT"
+        str(t["destination"])
+        for t in prepared_targets
+        if is_analyses_path(str(t["destination"])) and t["expected_preimage"] == "ABSENT"
     ]
     if new_analyses:
         if boundary != "analysis-capture":
             raise CaptureProposalError(
-                "new analysis targets require analysis-capture; "
-                "promotion may update only existing analysis pages"
+                "new analysis targets require analysis-capture; promotion may update only existing analysis pages"
             )
-        if len(new_analyses) != 1 or new_analyses[0] != primary:
+        if new_analyses != [primary]:
             raise CaptureProposalError(
                 "one new analysis is allowed and must be primary; prepare separate proposals"
             )
-    primary_target = next(
-        target for target in prepared_targets if target["destination"] == primary
-    )
     if boundary == "analysis-capture":
         if not is_analyses_path(primary):
             raise CaptureProposalError("analysis-capture primary destination must be under wiki/analyses/")
+        primary_target = next(t for t in prepared_targets if t["destination"] == primary)
         try:
-            prose = evidentiary_view(primary_target["postimage"].decode("utf-8"))
+            prose = evidentiary_view(primary_target["postimage"].decode("utf-8"))  # type: ignore[union-attr]
         except UnicodeDecodeError as exc:
             raise CaptureProposalError("analysis-capture primary postimage must be UTF-8 text") from exc
         word_count = len(re.findall(r"\w+", prose))
-        if (
-            word_count < policy.minimum_analysis_words
-            or synthesized < policy.minimum_synthesized_pages
-            or life_context is not True
-        ):
+        if word_count < policy.minimum_analysis_words:
             raise CaptureProposalError(
                 f"analysis-capture requires at least {policy.minimum_analysis_words} prose words "
-                f"(got {word_count}), {policy.minimum_synthesized_pages}+ declared synthesized pages, "
-                "and life-context value"
+                f"(got {word_count}), {policy.minimum_synthesized_pages}+ declared synthesized pages, and life-context value"
             )
-    elif boundary == "artifact-promotion":
-        if not triggers:
-            raise CaptureProposalError("artifact-promotion requires at least one promotion trigger")
-    elif boundary == "synthesis-promotion":
-        if reviewed is not True:
-            raise CaptureProposalError("synthesis-promotion requires reviewed_synthesis true")
 
 
 def _prepare_capture_descriptor(
-    root: Path, descriptor_relative: str, descriptor_bytes: bytes
+    root: Path, descriptor_relative: str, descriptor_bytes: bytes, *, include_preview: bool = True
 ) -> dict[str, object]:
     policy = load_capture_policy(root / CAPTURE_POLICY_REL)
     try:
-        descriptor = json.loads(
-            descriptor_bytes.decode("utf-8"),
-            object_pairs_hook=reject_duplicate_json_keys,
-        )
+        descriptor = load_strict_json_text(descriptor_bytes.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, DuplicateJsonKeyError, RecursionError) as exc:
         raise CaptureProposalError(f"invalid proposal descriptor: {exc}") from exc
     if not isinstance(descriptor, dict) or set(descriptor) != PROPOSAL_FIELDS:
@@ -236,34 +178,22 @@ def _prepare_capture_descriptor(
         raise CaptureProposalError("schema_version must be integer 2")
     boundary = descriptor.get("capture_boundary")
     if not isinstance(boundary, str) or boundary not in CAPTURE_APPLICATION_BOUNDARIES:
-        raise CaptureProposalError(
-            f"capture_boundary must be one of {sorted(CAPTURE_APPLICATION_BOUNDARIES)}"
-        )
+        raise CaptureProposalError(f"capture_boundary must be one of {sorted(CAPTURE_APPLICATION_BOUNDARIES)}")
     if not isinstance(descriptor.get("purpose"), str) or not descriptor["purpose"].strip():
         raise CaptureProposalError("purpose must be a non-empty string")
 
     scope = descriptor.get("editable_scope")
-    if (
-        not isinstance(scope, list)
-        or not scope
-        or not all(isinstance(path, str) and path for path in scope)
-        or scope != sorted(set(scope))
-    ):
+    if not isinstance(scope, list) or not scope or not all(isinstance(p, str) and p for p in scope) or scope != sorted(set(scope)):
         raise CaptureProposalError("editable_scope must be a non-empty sorted unique list")
     if CAPTURE_LEDGER_PATH in scope:
         raise CaptureProposalError(f"{CAPTURE_LEDGER_PATH} is a system output")
     governed_folders: frozenset[str] | None = None
-    for destination in scope:
-        resolved_dest = resolve_repo_path(
-            destination,
-            repo_root=root,
-            allowed_prefixes=tuple(prefix.rstrip("/") for prefix in ALLOWED_ROOTS),
-            allowed_root_files=ALLOWED_ROOT_FILES,
-            mode=MAY_CREATE_FILE,
+    for dest in scope:
+        resolved = resolve_repo_path(
+            dest, repo_root=root, allowed_prefixes=ALLOWED_ROOT_PREFIXES,
+            allowed_root_files=ALLOWED_ROOT_FILES, mode=MAY_CREATE_FILE, resolved_root=root,
         )
-        _parent_missing, governed_folders = _check_destination_parent(
-            root, resolved_dest, governed_folders=governed_folders
-        )
+        _, governed_folders = _check_destination_parent(root, resolved, governed_folders=governed_folders)
     primary = descriptor.get("primary_destination")
     if not isinstance(primary, str) or primary not in scope:
         raise CaptureProposalError("primary_destination must name one editable_scope path")
@@ -272,74 +202,59 @@ def _prepare_capture_descriptor(
     if not isinstance(raw_targets, list) or not raw_targets:
         raise CaptureProposalError("targets must be a non-empty list")
     prepared_targets: list[dict[str, object]] = []
-    for index, target in enumerate(raw_targets):
-        if not isinstance(target, dict) or set(target) != PROPOSAL_TARGET_FIELDS:
-            raise CaptureProposalError(f"targets[{index}] has missing or unknown fields")
-        destination = target.get("destination")
-        staged_path = target.get("staged_path")
-        if not isinstance(destination, str) or not isinstance(staged_path, str):
-            raise CaptureProposalError(f"targets[{index}] paths must be strings")
-        staged_relative = _tmp_existing_path(root, staged_path)
-        staged_bytes, staged_info = read_regular_bytes(root / staged_relative, root=root)
+    for idx, t in enumerate(raw_targets):
+        if not isinstance(t, dict) or set(t) != PROPOSAL_TARGET_FIELDS:
+            raise CaptureProposalError(f"targets[{idx}] has missing or unknown fields")
+        dest, staged_path = t["destination"], t["staged_path"]
+        if not isinstance(dest, str) or not isinstance(staged_path, str):
+            raise CaptureProposalError(f"targets[{idx}] paths must be strings")
+        staged_rel = _tmp_existing_path(root, staged_path)
+        staged_bytes, staged_info = read_regular_bytes(root / staged_rel, root=root)
         assert staged_bytes is not None and staged_info is not None
-        postimage_sha = target.get("postimage_sha256")
-        if not isinstance(postimage_sha, str) or not SHA256_RE.fullmatch(postimage_sha):
-            raise CaptureProposalError(f"targets[{index}].postimage_sha256 is invalid")
-        if sha256_bytes(staged_bytes) != postimage_sha:
-            raise CaptureProposalError(f"staged postimage hash mismatch: {staged_relative}")
-        postimage_mode = target.get("postimage_mode")
-        if not is_strict_int(postimage_mode) or not 0 <= postimage_mode <= 0o7777:
-            raise CaptureProposalError(f"targets[{index}].postimage_mode is invalid")
-        if stat.S_IMODE(staged_info.st_mode) != postimage_mode:
-            raise CaptureProposalError(f"staged postimage mode mismatch: {staged_relative}")
-        expected = target.get("expected_preimage")
-        if expected != "ABSENT" and (
-            not isinstance(expected, str) or not SHA256_RE.fullmatch(expected)
-        ):
-            raise CaptureProposalError(f"targets[{index}].expected_preimage is invalid")
-        expected_mode = target.get("expected_preimage_mode")
+        post_sha, post_mode = t["postimage_sha256"], t["postimage_mode"]
+        if not isinstance(post_sha, str) or not SHA256_RE.fullmatch(post_sha):
+            raise CaptureProposalError(f"targets[{idx}].postimage_sha256 is invalid")
+        if sha256_bytes(staged_bytes) != post_sha:
+            raise CaptureProposalError(f"staged postimage hash mismatch: {staged_rel}")
+        if not is_strict_int(post_mode) or not 0 <= post_mode <= 0o7777:  # type: ignore[operator]
+            raise CaptureProposalError(f"targets[{idx}].postimage_mode is invalid")
+        if stat.S_IMODE(staged_info.st_mode) != post_mode:
+            raise CaptureProposalError(f"staged postimage mode mismatch: {staged_rel}")
+        expected, exp_mode = t["expected_preimage"], t["expected_preimage_mode"]
+        if expected != "ABSENT" and (not isinstance(expected, str) or not SHA256_RE.fullmatch(expected)):
+            raise CaptureProposalError(f"targets[{idx}].expected_preimage is invalid")
         if expected == "ABSENT":
-            if expected_mode is not None:
-                raise CaptureProposalError(
-                    f"targets[{index}].expected_preimage_mode must be null for ABSENT"
-                )
-        elif not is_strict_int(expected_mode) or not 0 <= expected_mode <= 0o7777:
-            raise CaptureProposalError(f"targets[{index}].expected_preimage_mode is invalid")
-        prepared_targets.append(
-            {
-                "destination": destination,
-                "expected_preimage": expected,
-                "expected_preimage_mode": expected_mode,
-                "staged_path": staged_relative,
-                "postimage_sha256": postimage_sha,
-                "postimage_mode": postimage_mode,
-                "postimage": staged_bytes,
-            }
-        )
-    destinations = [str(target["destination"]) for target in prepared_targets]
-    if destinations != sorted(set(destinations)) or destinations != scope:
+            if exp_mode is not None:
+                raise CaptureProposalError(f"targets[{idx}].expected_preimage_mode must be null for ABSENT")
+        elif not is_strict_int(exp_mode) or not 0 <= exp_mode <= 0o7777:  # type: ignore[operator]
+            raise CaptureProposalError(f"targets[{idx}].expected_preimage_mode is invalid")
+        prepared_targets.append({
+            "destination": dest, "expected_preimage": expected, "expected_preimage_mode": exp_mode,
+            "staged_path": staged_rel, "postimage_sha256": post_sha, "postimage_mode": post_mode,
+            "postimage": staged_bytes,
+        })
+    dests = [str(t["destination"]) for t in prepared_targets]
+    if dests != sorted(set(dests)) or dests != scope:
         raise CaptureProposalError("target destinations must exactly match sorted editable_scope")
     _validate_qualification(descriptor, prepared_targets, policy)
 
     projection = {
         "descriptor": descriptor,
         "postimages": [
-            {
-                "destination": target["destination"],
-                "bytes_base64": base64.b64encode(target["postimage"]).decode("ascii"),
-                "mode": target["postimage_mode"],
-            }
-            for target in prepared_targets
+            {"destination": t["destination"], "bytes_base64": base64.b64encode(t["postimage"]).decode("ascii"), "mode": t["postimage_mode"]}  # type: ignore[arg-type]
+            for t in prepared_targets
         ],
     }
     digest = sha256_bytes(canonical_json_bytes(projection))
-    return {
+    result: dict[str, object] = {
         "descriptor_path": descriptor_relative,
         "descriptor_bytes": descriptor_bytes,
         "descriptor": descriptor,
         "targets": prepared_targets,
         "authorization_digest": digest,
-        "preview": {
+    }
+    if include_preview:
+        result["preview"] = {
             "result_code": "APPROVAL_REQUIRED",
             "authorization_digest": digest,
             "capture_boundary": boundary,
@@ -349,79 +264,37 @@ def _prepare_capture_descriptor(
             "editable_scope": scope,
             "targets": [
                 {
-                    "destination": target["destination"],
-                    "expected_preimage": target["expected_preimage"],
-                    "expected_preimage_mode": target["expected_preimage_mode"],
-                    "postimage_sha256": target["postimage_sha256"],
-                    "postimage_mode": target["postimage_mode"],
-                    **_preview_content(target["postimage"]),
+                    "destination": t["destination"], "expected_preimage": t["expected_preimage"],
+                    "expected_preimage_mode": t["expected_preimage_mode"],
+                    "postimage_sha256": t["postimage_sha256"], "postimage_mode": t["postimage_mode"],
+                    **_preview_content(t["postimage"]),  # type: ignore[arg-type]
                 }
-                for target in prepared_targets
+                for t in prepared_targets
             ],
-        },
-    }
+        }
+    return result
 
 
-def prepare_capture_proposal(repo_root: Path, descriptor_path: str) -> dict[str, object]:
-    """Validate canonical proposal bytes and bind every exact staged postimage."""
+def prepare_capture_proposal(repo_root: Path, descriptor_path: str, *, include_preview: bool = True) -> dict[str, object]:
     root = repo_root.resolve()
-    descriptor_relative = _tmp_existing_path(root, descriptor_path)
-    descriptor_bytes, _ = read_regular_bytes(root / descriptor_relative, root=root)
-    assert descriptor_bytes is not None
-    return _prepare_capture_descriptor(root, descriptor_relative, descriptor_bytes)
+    rel = _tmp_existing_path(root, descriptor_path)
+    data, _ = read_regular_bytes(root / rel, root=root)
+    assert data is not None
+    return _prepare_capture_descriptor(root, rel, data, include_preview=include_preview)
 
 
-def _create_proposal_exclusively(path: Path, content: bytes, *, root: Path) -> None:
-    require_safe_parent(path, root=root)
-    fd = -1
-    try:
-        fd = os.open(
-            path,
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_CLOEXEC", 0),
-            0o600,
-        )
-        view = memoryview(content)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise OSError("zero-progress proposal write")
-            view = view[written:]
-        os.fsync(fd)
-    except OSError as exc:
-        raise CaptureProposalError(
-            f"cannot exclusively create proposal {path}: {exc}; "
-            "retry with a fresh absent output path"
-        ) from exc
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
-def create_capture_proposal(
-    repo_root: Path, input_path: str, output_path: str
-) -> dict[str, object]:
-    """Create one absent tmp/ proposal from strict preparation input."""
+def create_capture_proposal(repo_root: Path, input_path: str, output_path: str) -> dict[str, object]:
     root = repo_root.resolve()
-    input_relative = _tmp_existing_path(root, input_path)
-    output_relative = resolve_repo_path(
-        output_path, repo_root=root, allowed_prefixes=("tmp",), mode=MAY_CREATE_FILE
-    )
-    output = root / output_relative
+    input_rel = _tmp_existing_path(root, input_path)
+    output_rel = resolve_repo_path(output_path, repo_root=root, allowed_prefixes=("tmp",), mode=MAY_CREATE_FILE, resolved_root=root)
+    output = root / output_rel
     require_safe_parent(output, root=root)
-    try:
-        output.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        raise CaptureProposalError(f"proposal output must be absent: {output_relative}")
-    input_bytes, _ = read_regular_bytes(root / input_relative, root=root)
+    if output.exists() or output.is_symlink():
+        raise CaptureProposalError(f"proposal output must be absent: {output_rel}")
+    input_bytes, _ = read_regular_bytes(root / input_rel, root=root)
     assert input_bytes is not None
     try:
-        choices = json.loads(input_bytes.decode("utf-8"), object_pairs_hook=reject_duplicate_json_keys)
+        choices = load_strict_json_text(input_bytes.decode("utf-8"))
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise CaptureProposalError(f"invalid preparation input: {exc}") from exc
     if not isinstance(choices, dict) or set(choices) != PREPARATION_INPUT_FIELDS:
@@ -431,257 +304,180 @@ def create_capture_proposal(
     targets = choices["targets"]
     if not isinstance(targets, list) or not targets:
         raise CaptureProposalError("preparation targets must be a nonempty list")
+
     prepared_targets: list[dict[str, object]] = []
     governed_folders: frozenset[str] | None = None
-    for index, target in enumerate(targets):
-        if not isinstance(target, dict) or set(target) != {"destination", "staged_path"}:
-            raise CaptureProposalError(
-                f"preparation targets[{index}] must contain only destination/staged_path"
-            )
-        destination = resolve_repo_path(
-            target["destination"],
-            repo_root=root,
-            allowed_prefixes=tuple(prefix.rstrip("/") for prefix in ALLOWED_ROOTS),
-            allowed_root_files=ALLOWED_ROOT_FILES,
-            mode=MAY_CREATE_FILE,
+    for idx, t in enumerate(targets):
+        if not isinstance(t, dict) or set(t) != {"destination", "staged_path"}:
+            raise CaptureProposalError(f"preparation targets[{idx}] must contain only destination/staged_path")
+        dest = resolve_repo_path(
+            t["destination"], repo_root=root, allowed_prefixes=ALLOWED_ROOT_PREFIXES,
+            allowed_root_files=ALLOWED_ROOT_FILES, mode=MAY_CREATE_FILE, resolved_root=root,
         )
-        destination_path = root / destination
-        parent_missing, governed_folders = _check_destination_parent(
-            root, destination, governed_folders=governed_folders
-        )
-        staged_relative = _tmp_existing_path(root, target["staged_path"])
-        postimage, post_info = read_regular_bytes(root / staged_relative, root=root)
+        parent_missing, governed_folders = _check_destination_parent(root, dest, governed_folders=governed_folders)
+        staged_rel = _tmp_existing_path(root, t["staged_path"])
+        postimage, post_info = read_regular_bytes(root / staged_rel, root=root)
         if parent_missing:
             preimage, pre_info = None, None
         else:
-            preimage, pre_info = read_regular_bytes(destination_path, allow_missing=True, root=root)
+            preimage, pre_info = read_regular_bytes(root / dest, allow_missing=True, root=root)
         assert postimage is not None and post_info is not None
-        prepared_targets.append(
-            {
-                "destination": destination,
-                "staged_path": staged_relative,
-                "expected_preimage": "ABSENT" if preimage is None else sha256_bytes(preimage),
-                "expected_preimage_mode": None if pre_info is None else stat.S_IMODE(pre_info.st_mode),
-                "postimage_sha256": sha256_bytes(postimage),
-                "postimage_mode": stat.S_IMODE(post_info.st_mode),
-            }
-        )
+        prepared_targets.append({
+            "destination": dest, "staged_path": staged_rel,
+            "expected_preimage": "ABSENT" if preimage is None else sha256_bytes(preimage),
+            "expected_preimage_mode": None if pre_info is None else stat.S_IMODE(pre_info.st_mode),
+            "postimage_sha256": sha256_bytes(postimage),
+            "postimage_mode": stat.S_IMODE(post_info.st_mode),
+        })
     prepared_targets.sort(key=lambda item: str(item["destination"]))
-    proposal = {
-        **choices,
-        "schema_version": 2,
-        "editable_scope": [target["destination"] for target in prepared_targets],
-        "targets": prepared_targets,
-    }
+    proposal = {**choices, "schema_version": 2, "editable_scope": [t["destination"] for t in prepared_targets], "targets": prepared_targets}
     try:
         proposal_bytes = canonical_json_bytes(proposal)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise CaptureProposalError(f"invalid preparation input: {exc}") from exc
-    _prepare_capture_descriptor(root, output_relative, proposal_bytes)
-    _create_proposal_exclusively(output, proposal_bytes, root=root)
-    return {"result_code": "PREPARED", "proposal_path": output_relative}
+    _prepare_capture_descriptor(root, output_rel, proposal_bytes, include_preview=False)
+    try:
+        exclusive_write_bytes(output, proposal_bytes, mode=0o600, root=root)
+    except DurableFileError as exc:
+        raise CaptureProposalError(f"cannot exclusively create proposal {output}: {exc}; retry with a fresh absent output path") from exc
+    return {"result_code": "PREPARED", "proposal_path": output_rel}
 
 
-def apply_capture_proposal(
-    repo_root: Path,
-    descriptor_path: str,
-    approved_digest: str,
-) -> dict[str, object]:
-    """Apply exact approved targets and append one ledger record atomically under lock."""
+def apply_capture_proposal(repo_root: Path, descriptor_path: str, approved_digest: str) -> dict[str, object]:
     root = repo_root.resolve()
-    # Check admission before creating any sidecar lockfile on invalid requests.
-    initial = prepare_capture_proposal(root, descriptor_path)
+    initial = prepare_capture_proposal(root, descriptor_path, include_preview=False)
     if approved_digest != initial["authorization_digest"]:
-        raise CaptureProposalError(
-            f"approved digest does not match current Authorization ID: {initial['authorization_digest']}"
-        )
+        raise CaptureProposalError(f"approved digest does not match current Authorization ID: {initial['authorization_digest']}")
 
     ledger_path = root / CAPTURE_LEDGER_PATH
     lock_path = approval_lock_path(ledger_path, repo_root=root)
     lock_path.parent.mkdir(mode=0o700, exist_ok=True)
     with stable_lock(lock_path):
-        prepared = prepare_capture_proposal(root, descriptor_path)
+        prepared = prepare_capture_proposal(root, descriptor_path, include_preview=False)
         digest = str(prepared["authorization_digest"])
         if approved_digest != digest:
-            raise CaptureProposalError(
-                f"approved digest does not match current Authorization ID: {digest}"
-            )
-        descriptor = prepared["descriptor"]
-        targets = prepared["targets"]
+            raise CaptureProposalError(f"approved digest does not match current Authorization ID: {digest}")
+        descriptor, targets = prepared["descriptor"], prepared["targets"]
         assert isinstance(descriptor, dict) and isinstance(targets, list)
         ledger_bytes, ledger_info = read_regular_bytes(ledger_path, root=root)
         assert ledger_bytes is not None and ledger_info is not None
-        _validation, prior = parse_and_find_application(ledger_bytes, digest, repo_root=root)
+        _, prior = parse_and_find_application(ledger_bytes, digest, repo_root=root)
 
         governed_folders: frozenset[str] | None = None
         missing_parents: list[Path] = []
-        target_states: dict[str, tuple[bytes | None, int | None]] = {}
-        for target in targets:
-            destination = str(target["destination"])
-            parent_missing, governed_folders = _check_destination_parent(
-                root, destination, governed_folders=governed_folders
-            )
+        states: dict[str, tuple[bytes | None, int | None]] = {}
+        for t in targets:
+            dest = str(t["destination"])
+            parent_missing, governed_folders = _check_destination_parent(root, dest, governed_folders=governed_folders)
             if parent_missing:
-                missing_parents.append((root / destination).parent)
-                current, current_info = None, None
+                missing_parents.append((root / dest).parent)
+                cur, info = None, None
             else:
-                current, current_info = read_regular_bytes(
-                    root / destination, allow_missing=True, root=root
-                )
-            current_mode = stat.S_IMODE(current_info.st_mode) if current_info is not None else None
-            target_states[destination] = (current, current_mode)
+                cur, info = read_regular_bytes(root / dest, allow_missing=True, root=root)
+            states[dest] = (cur, stat.S_IMODE(info.st_mode) if info is not None else None)
 
-        record_targets = [
+        rec_targets = [
             {
-                "path": target["destination"],
-                "preimage_sha256": (
-                    None
-                    if target["expected_preimage"] == "ABSENT"
-                    else target["expected_preimage"]
-                ),
-                "preimage_mode": target["expected_preimage_mode"],
-                "postimage_sha256": target["postimage_sha256"],
-                "postimage_mode": target["postimage_mode"],
+                "path": t["destination"],
+                "preimage_sha256": None if t["expected_preimage"] == "ABSENT" else t["expected_preimage"],
+                "preimage_mode": t["expected_preimage_mode"],
+                "postimage_sha256": t["postimage_sha256"],
+                "postimage_mode": t["postimage_mode"],
             }
-            for target in targets
+            for t in targets
         ]
-        expected_record = {
-            "authorization_digest": digest,
-            "capture_boundary": descriptor["capture_boundary"],
-            "purpose": descriptor["purpose"],
-            "qualification": descriptor["qualification"],
+        expected_rec = {
+            "authorization_digest": digest, "capture_boundary": descriptor["capture_boundary"],
+            "purpose": descriptor["purpose"], "qualification": descriptor["qualification"],
             "primary_destination": descriptor["primary_destination"],
-            "editable_scope": descriptor["editable_scope"],
-            "targets": record_targets,
+            "editable_scope": descriptor["editable_scope"], "targets": rec_targets,
         }
         if prior is not None:
-            comparable = {key: prior.get(key) for key in expected_record}
-            outputs_match = all(
-                target_states[str(target["destination"])]
-                == (target["postimage"], target["postimage_mode"])
-                for target in targets
-            )
-            if comparable == expected_record and outputs_match:
+            if {k: prior.get(k) for k in expected_rec} == expected_rec and all(
+                states[str(t["destination"])] == (t["postimage"], t["postimage_mode"]) for t in targets
+            ):
                 return {"result_code": "ALREADY_APPLIED", "authorization_digest": digest}
             raise CaptureProposalError("authorization ledger record exists but applied targets differ")
 
-        expected_preimages: dict[str, bytes | None] = {}
-        expected_preimage_modes: dict[str, int | None] = {}
+        exp_pre: dict[str, bytes | None] = {}
+        exp_modes: dict[str, int | None] = {}
         outputs: dict[str, bytes] = {}
-        output_modes: dict[str, int] = {}
-        for target in targets:
-            destination = str(target["destination"])
-            current, current_mode = target_states[destination]
-            expected = target["expected_preimage"]
-            if expected == "ABSENT":
-                if current is not None:
-                    raise CaptureProposalError(f"destination preimage changed: {destination}")
-            elif current is None or sha256_bytes(current) != expected:
-                raise CaptureProposalError(f"destination preimage changed: {destination}")
-            if current_mode != target["expected_preimage_mode"]:
-                raise CaptureProposalError(f"destination preimage mode changed: {destination}")
-            expected_preimages[destination] = current
-            expected_preimage_modes[destination] = current_mode
-            outputs[destination] = target["postimage"]
-            output_modes[destination] = int(target["postimage_mode"])
+        out_modes: dict[str, int] = {}
+        for t in targets:
+            dest = str(t["destination"])
+            cur, cur_mode = states[dest]
+            exp = t["expected_preimage"]
+            if (exp == "ABSENT" and cur is not None) or (exp != "ABSENT" and (cur is None or sha256_bytes(cur) != exp)):
+                raise CaptureProposalError(f"destination preimage changed: {dest}")
+            if cur_mode != t["expected_preimage_mode"]:
+                raise CaptureProposalError(f"destination preimage mode changed: {dest}")
+            exp_pre[dest], exp_modes[dest] = cur, cur_mode
+            outputs[dest], out_modes[dest] = t["postimage"], int(t["postimage_mode"])
 
-        record = capture_application_record(**expected_record)
-        projected_ledger = append_application_to_ledger(
-            ledger_bytes, record, repo_root=root
-        )
-        ledger_mode = stat.S_IMODE(ledger_info.st_mode)
-        outputs[CAPTURE_LEDGER_PATH] = projected_ledger
-        expected_preimages[CAPTURE_LEDGER_PATH] = ledger_bytes
-        expected_preimage_modes[CAPTURE_LEDGER_PATH] = ledger_mode
-        output_modes[CAPTURE_LEDGER_PATH] = ledger_mode
+        record = capture_application_record(**expected_rec)
+        projected = append_application_to_ledger(ledger_bytes, record, repo_root=root)
+        lmode = stat.S_IMODE(ledger_info.st_mode)
+        outputs[CAPTURE_LEDGER_PATH] = projected
+        exp_pre[CAPTURE_LEDGER_PATH] = ledger_bytes
+        exp_modes[CAPTURE_LEDGER_PATH] = lmode
+        out_modes[CAPTURE_LEDGER_PATH] = lmode
 
-        guard_preimages = {
+        guards = {
             str(prepared["descriptor_path"]): prepared["descriptor_bytes"],
-            **{str(target["staged_path"]): target["postimage"] for target in targets},
+            **{str(t["staged_path"]): t["postimage"] for t in targets},
         }
         atomic_write_batch(
-            root,
-            outputs,
-            expected_preimages=expected_preimages,
-            expected_preimage_modes=expected_preimage_modes,
-            output_modes=output_modes,
-            guard_preimages=guard_preimages,
+            root, outputs, expected_preimages=exp_pre, expected_preimage_modes=exp_modes,
+            output_modes=out_modes, guard_preimages=guards,  # type: ignore[arg-type]
             create_parents=missing_parents or None,
         )
-        return {
-            "result_code": "APPLIED",
-            "authorization_digest": digest,
-            "targets": sorted(outputs),
-        }
+        return {"result_code": "APPLIED", "authorization_digest": digest, "targets": sorted(outputs)}
 
 
-def parser() -> argparse.ArgumentParser:
-    command = argparse.ArgumentParser(
-        description="Prepare, preview, or apply one exact approved wiki capture proposal."
-    )
-    command.add_argument("--prepare", help="Strict preparation input under tmp/.")
-    command.add_argument("--output", help="Absent tmp/ path for the prepared proposal.")
-    command.add_argument("--proposal", help="Canonical proposal under tmp/.")
-    command.add_argument("--approve-digest", help="Exact Authorization ID approved after preview.")
-    command.add_argument("--json", action="store_true", help="Emit canonical JSON only.")
-    command.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
-    return command
-
-
-def blocked(reason: str) -> int:
-    print("CAPTURE GATE: BLOCKED")
-    print(f"Reason: {reason}")
+def _blocked(reason: str) -> int:
+    print(f"CAPTURE GATE: BLOCKED\nReason: {reason}")
     return 3
 
 
 def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Prepare, preview, or apply one exact approved wiki capture proposal.")
+    ap.add_argument("--prepare", help="Strict preparation input under tmp/.")
+    ap.add_argument("--output", help="Absent tmp/ path for the prepared proposal.")
+    ap.add_argument("--proposal", help="Canonical proposal under tmp/.")
+    ap.add_argument("--approve-digest", help="Exact Authorization ID approved after preview.")
+    ap.add_argument("--json", action="store_true", help="Emit canonical JSON only.")
+    ap.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     try:
-        args = parser().parse_args(argv)
+        args = ap.parse_args(argv)
     except SystemExit as exc:
-        if exc.code == 0:
-            return 0
-        return blocked("invalid or retired CLI flags; use --prepare/--output or --proposal [--approve-digest].")
+        return 0 if exc.code == 0 else _blocked("invalid or retired CLI flags; use --prepare/--output or --proposal [--approve-digest].")
     root = args.repo_root.resolve()
     try:
         if args.prepare is not None or args.output is not None:
             if not args.prepare or not args.output:
-                return blocked("--prepare and --output are required together.")
+                return _blocked("--prepare and --output are required together.")
             if args.json or args.proposal is not None or args.approve_digest is not None:
-                return blocked("--prepare/--output cannot be combined with preview or apply flags.")
-            payload = create_capture_proposal(root, args.prepare, args.output)
-            print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+                return _blocked("--prepare/--output cannot be combined with preview or apply flags.")
+            print(json.dumps(create_capture_proposal(root, args.prepare, args.output), sort_keys=True, separators=(",", ":")))
             return 0
-        if args.proposal:
-            if args.approve_digest:
-                payload = apply_capture_proposal(root, args.proposal, args.approve_digest)
-                print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        if args.proposal is not None:
+            if not args.proposal:
+                return _blocked("--proposal must be nonempty.")
+            if args.approve_digest is not None:
+                if not args.approve_digest:
+                    return _blocked("--approve-digest must be nonempty.")
+                print(json.dumps(apply_capture_proposal(root, args.proposal, args.approve_digest), sort_keys=True, separators=(",", ":")))
                 return 0
             prepared = prepare_capture_proposal(root, args.proposal)
             print(json.dumps(prepared["preview"], sort_keys=True, separators=(",", ":")))
             if not args.json:
                 print(f"Authorization ID: {prepared['authorization_digest']}")
             return 2
-        if args.approve_digest:
-            return blocked("--approve-digest requires --proposal.")
-        return blocked("guarded writes require --prepare/--output or --proposal.")
-    except (
-        CaptureProposalError,
-        CapturePolicyError,
-        CaptureLedgerIntegrityError,
-        DurableFileError,
-        RepoPathError,
-    ) as exc:
-        return blocked(str(exc))
-
-
-__all__ = [
-    "CAPTURE_LEDGER_PATH",
-    "CaptureProposalError",
-    "apply_capture_proposal",
-    "canonical_json_bytes",
-    "create_capture_proposal",
-    "prepare_capture_proposal",
-]
+        if args.approve_digest is not None:
+            return _blocked("--approve-digest requires --proposal.")
+        return _blocked("guarded writes require --prepare/--output or --proposal.")
+    except (CaptureProposalError, CapturePolicyError, CaptureLedgerIntegrityError, DurableFileError, RepoPathError) as exc:
+        return _blocked(str(exc))
 
 
 if __name__ == "__main__":

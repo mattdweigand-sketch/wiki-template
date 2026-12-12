@@ -6,14 +6,14 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Optional
 
-from _strict_json import DuplicateJsonKeyError, load_strict_json
+from _durable_files import DuplicateJsonKeyError, is_strict_int, load_strict_json
+from _repo_paths import registry_relpath
 from _wiki_parse import FrontmatterError, markdown_structure_view
 
-MANIFEST_PATH = Path("_meta/document-reachability.json")
 MANIFEST_FIELDS = {
     "schema_version",
     "description",
@@ -22,7 +22,8 @@ MANIFEST_FIELDS = {
     "excluded_directories",
     "standalone_documents",
 }
-MARKDOWN_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(([^)]+)\)")
+# Support one level of balanced parentheses in link targets (e.g. doc(1).md).
+MARKDOWN_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)")
 URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
@@ -39,27 +40,22 @@ class ReachabilityManifest:
 
 
 def _path_list(value: object, label: str, *, markdown: bool) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        raise ReachabilityError(f"{label} must be a string list")
-    if any(not isinstance(item, str) or not item for item in value):
-        raise ReachabilityError(f"{label} must contain only nonempty strings")
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise ReachabilityError(f"{label} must be a list of nonempty strings")
     paths = tuple(value)
     if len(set(paths)) != len(paths):
         raise ReachabilityError(f"{label} must not contain duplicates")
-    for value_path in paths:
-        path = PurePosixPath(value_path)
-        if path.is_absolute() or ".." in path.parts or path.as_posix() != value_path:
-            raise ReachabilityError(f"{label} contains noncanonical path {value_path!r}")
-        if markdown and path.suffix.lower() != ".md":
-            raise ReachabilityError(f"{label} path must end in .md: {value_path!r}")
+    for p in paths:
+        parsed = PurePosixPath(p)
+        if parsed.is_absolute() or ".." in parsed.parts or parsed.as_posix() != p:
+            raise ReachabilityError(f"{label} contains noncanonical path {p!r}")
+        if markdown and parsed.suffix.lower() != ".md":
+            raise ReachabilityError(f"{label} path must end in .md: {p!r}")
     return paths
 
 
-def load_reachability_manifest(
-    repo_root: Path,
-    path: Optional[Path] = None,
-) -> ReachabilityManifest:
-    manifest_path = repo_root / MANIFEST_PATH if path is None else path
+def load_reachability_manifest(repo_root: Path, path: Path | None = None) -> ReachabilityManifest:
+    manifest_path = repo_root / registry_relpath("document-reachability.json") if path is None else path
     try:
         raw = load_strict_json(manifest_path)
     except DuplicateJsonKeyError as exc:
@@ -68,50 +64,39 @@ def load_reachability_manifest(
         raise ReachabilityError(f"cannot read document reachability manifest: {exc}") from exc
     if not isinstance(raw, dict) or set(raw) != MANIFEST_FIELDS:
         raise ReachabilityError("reachability manifest fields differ from the contract")
-    if raw.get("schema_version") != 1 or isinstance(raw.get("schema_version"), bool):
+    if not is_strict_int(raw.get("schema_version")) or raw.get("schema_version") != 1:
         raise ReachabilityError("reachability schema_version must be integer 1")
-    description = raw.get("description")
-    if not isinstance(description, str) or not description.strip():
+    desc = raw.get("description")
+    if not isinstance(desc, str) or not desc.strip():
         raise ReachabilityError("reachability description must be a nonempty string")
     roots = _path_list(raw.get("roots"), "roots", markdown=True)
-    if not roots:
-        raise ReachabilityError("roots must not be empty")
-    operational = _path_list(
-        raw.get("operational_directories"),
-        "operational_directories",
-        markdown=False,
-    )
-    if not operational:
-        raise ReachabilityError("operational_directories must not be empty")
+    operational = _path_list(raw.get("operational_directories"), "operational_directories", markdown=False)
+    if not roots or not operational:
+        raise ReachabilityError("roots and operational_directories must not be empty")
     return ReachabilityManifest(
         roots=roots,
         operational_directories=operational,
-        excluded_directories=_path_list(
-            raw.get("excluded_directories"), "excluded_directories", markdown=False
-        ),
-        standalone_documents=_path_list(
-            raw.get("standalone_documents"), "standalone_documents", markdown=True
-        ),
+        excluded_directories=_path_list(raw.get("excluded_directories"), "excluded_directories", markdown=False),
+        standalone_documents=_path_list(raw.get("standalone_documents"), "standalone_documents", markdown=True),
     )
 
 
 def _under(relative: str, directories: tuple[str, ...]) -> bool:
     path = PurePosixPath(relative)
-    return any(path == PurePosixPath(directory) or PurePosixPath(directory) in path.parents
-               for directory in directories)
+    return any(path == PurePosixPath(d) or PurePosixPath(d) in path.parents for d in directories)
 
 
-def _linked_markdown_paths(repo_root: Path, source: Path) -> tuple[list[str], list[str]]:
+def _linked_markdown_paths(root: Path, source: Path) -> tuple[list[str], list[str]]:
     linked: list[str] = []
     problems: list[str] = []
+    src_rel = source.relative_to(root).as_posix()
     try:
         text = source.read_text(encoding="utf-8")
         visible = markdown_structure_view(text)
     except (OSError, UnicodeDecodeError, FrontmatterError) as exc:
-        return [], [f"cannot read routed document {source.relative_to(repo_root)}: {exc}"]
+        return [], [f"cannot read routed document {src_rel}: {exc}"]
     for match in MARKDOWN_LINK_RE.finditer(visible):
-        raw = text[match.start(1):match.end(1)].strip()
-        target = raw.split()[0].strip("<>") if raw else ""
+        target = text[match.start(1) : match.end(1)].strip().strip("<>")
         if not target or target.startswith("#") or URI_SCHEME_RE.match(target):
             continue
         without_anchor = target.split("#", 1)[0].split("?", 1)[0]
@@ -119,66 +104,58 @@ def _linked_markdown_paths(repo_root: Path, source: Path) -> tuple[list[str], li
             continue
         candidate = (source.parent / without_anchor).resolve()
         try:
-            relative = candidate.relative_to(repo_root.resolve()).as_posix()
+            relative = candidate.relative_to(root).as_posix()
         except ValueError:
-            problems.append(
-                f"local Markdown target escapes repository: "
-                f"{source.relative_to(repo_root).as_posix()} -> {target}"
-            )
+            problems.append(f"local Markdown target escapes repository: {src_rel} -> {target}")
             continue
         if candidate.suffix.lower() != ".md":
             continue
         if not candidate.is_file():
-            problems.append(
-                f"missing local Markdown target: "
-                f"{source.relative_to(repo_root).as_posix()} -> {target}"
-            )
+            problems.append(f"missing local Markdown target: {src_rel} -> {target}")
             continue
         linked.append(relative)
     return linked, problems
 
 
 def document_reachability_problems(repo_root: Path) -> list[str]:
+    root = repo_root.resolve()
     try:
-        manifest = load_reachability_manifest(repo_root)
+        manifest = load_reachability_manifest(root)
     except ReachabilityError as exc:
         return [str(exc)]
     problems: list[str] = []
-    seeds = manifest.roots + manifest.standalone_documents
-    for relative in seeds:
-        if not (repo_root / relative).is_file():
-            problems.append(f"declared document is missing: {relative}")
+    for rel in manifest.roots + manifest.standalone_documents:
+        if not (root / rel).is_file():
+            problems.append(f"declared document is missing: {rel}")
     for directory in manifest.operational_directories:
-        if not (repo_root / directory).is_dir():
+        if not (root / directory).is_dir():
             problems.append(f"operational directory is missing: {directory}")
     if problems:
         return sorted(problems)
 
     reachable: set[str] = set()
-    queue = list(manifest.roots)
+    queue = deque(manifest.roots)
     while queue:
-        relative = queue.pop(0)
-        if relative in reachable or _under(relative, manifest.excluded_directories):
+        rel = queue.popleft()
+        if rel in reachable or _under(rel, manifest.excluded_directories):
             continue
-        reachable.add(relative)
-        linked, link_problems = _linked_markdown_paths(repo_root, repo_root / relative)
+        reachable.add(rel)
+        linked, link_problems = _linked_markdown_paths(root, root / rel)
         problems.extend(link_problems)
-        queue.extend(path for path in linked if path not in reachable)
+        queue.extend(p for p in linked if p not in reachable)
 
-    # Validate outbound links inside standalone documents (such as _meta/schema.md)
-    # without letting them satisfy operational routing reachability from roots.
     for standalone in manifest.standalone_documents:
-        _linked, link_problems = _linked_markdown_paths(repo_root, repo_root / standalone)
+        _, link_problems = _linked_markdown_paths(root, root / standalone)
         problems.extend(link_problems)
 
-    operational: set[str] = set()
-    for directory in manifest.operational_directories:
-        for path in (repo_root / directory).rglob("*.md"):
-            relative = path.relative_to(repo_root).as_posix()
-            if not _under(relative, manifest.excluded_directories):
-                operational.add(relative)
-    for relative in sorted(operational - reachable - set(manifest.standalone_documents)):
-        problems.append(f"unreachable operational document: {relative}")
+    operational = {
+        p.relative_to(root).as_posix()
+        for d in manifest.operational_directories
+        for p in (root / d).rglob("*.md")
+        if not _under(p.relative_to(root).as_posix(), manifest.excluded_directories)
+    }
+    for rel in sorted(operational - reachable - set(manifest.standalone_documents)):
+        problems.append(f"unreachable operational document: {rel}")
     return sorted(set(problems))
 
 
@@ -186,8 +163,8 @@ def main() -> int:
     problems = document_reachability_problems(Path.cwd().resolve())
     if problems:
         print("Document reachability failed:")
-        for problem in problems:
-            print(f"- {problem}")
+        for p in problems:
+            print(f"- {p}")
         return 1
     print("Operational Markdown documents are reachable from declared entry points.")
     return 0
@@ -195,11 +172,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
-__all__ = [
-    "ReachabilityError",
-    "ReachabilityManifest",
-    "document_reachability_problems",
-    "load_reachability_manifest",
-]

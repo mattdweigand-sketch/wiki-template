@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Strict repository-relative path validation shared by wiki tooling.
-
-The resolver accepts only canonical POSIX strings. It validates the raw input
-before ``Path`` can normalize away traversal, duplicate separators, or dot
-components, then proves both repository and caller-supplied root containment.
-"""
+"""Strict repository-relative path validation shared by wiki tooling."""
 
 from __future__ import annotations
 
@@ -12,10 +7,10 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Literal
 
-
 PathMode = Literal["existing_file", "may_create_file"]
 EXISTING_FILE: PathMode = "existing_file"
 MAY_CREATE_FILE: PathMode = "may_create_file"
+REGISTRIES_REL_DIR = Path("_meta")
 
 URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HTTP_URL_RE = re.compile(r"https?://[^\s\])}>\"']+", re.IGNORECASE)
@@ -26,7 +21,6 @@ class RepoPathError(ValueError):
 
 
 def is_http_url(value: object) -> bool:
-    """True only when the whole string is one HTTP(S) URL token."""
     return isinstance(value, str) and HTTP_URL_RE.fullmatch(value) is not None
 
 
@@ -40,29 +34,21 @@ def _canonical_root(root: Path) -> Path:
     return resolved
 
 
-def _validate_raw(value: object) -> str:
+def validate_raw_repo_path(value: object) -> str:
+    """Validate canonical POSIX repo-relative path syntax (no scope or FS check)."""
     if not isinstance(value, str) or not value:
         raise RepoPathError("path must be a nonempty string")
     try:
         value.encode("utf-8")
     except UnicodeError as exc:
         raise RepoPathError("path must encode as UTF-8") from exc
-    if "\x00" in value:
-        raise RepoPathError("path must not contain NUL")
-    if "\\" in value:
-        raise RepoPathError("path must use POSIX separators")
-    if URI_SCHEME_RE.match(value):
-        raise RepoPathError("URI-like values are not repository paths")
-    if value.startswith("/"):
-        raise RepoPathError("path must be repository-relative")
-    components = value.split("/")
-    if any(component == "" for component in components):
-        raise RepoPathError("path must not contain empty components")
-    if any(component in {".", ".."} for component in components):
-        raise RepoPathError("path must not contain '.' or '..' components")
-    parsed = PurePosixPath(value)
-    if parsed.is_absolute() or parsed.as_posix() != value:
-        raise RepoPathError("path must be canonical POSIX repository-relative form")
+    if "\x00" in value or "\\" in value or value.startswith("/") or URI_SCHEME_RE.match(value):
+        raise RepoPathError(f"path is not a canonical POSIX repository-relative path: {value!r}")
+    parts = value.split("/")
+    if any(p in {"", ".", ".."} for p in parts):
+        raise RepoPathError(f"path must not contain empty, '.', or '..' components: {value!r}")
+    if PurePosixPath(value).as_posix() != value:
+        raise RepoPathError(f"path must be canonical POSIX repository-relative form: {value!r}")
     return value
 
 
@@ -71,17 +57,14 @@ def _validated_scopes(
 ) -> tuple[tuple[str, ...], frozenset[str]]:
     prefixes: list[str] = []
     for prefix in allowed_prefixes:
-        canonical = _validate_raw(prefix)
-        if canonical in prefixes:
-            raise RepoPathError(f"duplicate allowed prefix: {canonical}")
-        prefixes.append(canonical)
-    files = frozenset(_validate_raw(path) for path in allowed_root_files)
-    return tuple(prefixes), files
+        canon = validate_raw_repo_path(prefix)
+        if canon in prefixes:
+            raise RepoPathError(f"duplicate allowed prefix: {canon}")
+        prefixes.append(canon)
+    return tuple(prefixes), frozenset(validate_raw_repo_path(p) for p in allowed_root_files)
 
 
-def _lexical_scope(
-    value: str, prefixes: tuple[str, ...], root_files: frozenset[str]
-) -> str | None:
+def _lexical_scope(value: str, prefixes: tuple[str, ...], root_files: frozenset[str]) -> str | None:
     if value in root_files:
         return None
     for prefix in prefixes:
@@ -91,13 +74,9 @@ def _lexical_scope(
 
 
 def validate_repo_path_syntax(
-    value: object,
-    *,
-    allowed_prefixes: Iterable[str] = (),
-    allowed_root_files: Iterable[str] = (),
+    value: object, *, allowed_prefixes: Iterable[str] = (), allowed_root_files: Iterable[str] = ()
 ) -> str:
-    """Validate canonical repository path syntax and scope without filesystem reads."""
-    canonical = _validate_raw(value)
+    canonical = validate_raw_repo_path(value)
     prefixes, root_files = _validated_scopes(allowed_prefixes, allowed_root_files)
     _lexical_scope(canonical, prefixes, root_files)
     return canonical
@@ -108,19 +87,35 @@ def _is_within(path: Path, root: Path) -> bool:
 
 
 def _nearest_existing_parent(path: Path) -> Path:
-    candidate = path
-    while not candidate.exists() and not candidate.is_symlink():
-        parent = candidate.parent
-        if parent == candidate:
-            break
-        candidate = parent
+    cur = path
+    while not cur.exists() and not cur.is_symlink() and cur.parent != cur:
+        cur = cur.parent
     try:
-        resolved = candidate.resolve(strict=True)
+        resolved = cur.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise RepoPathError(f"nearest existing parent is not resolvable: {candidate}") from exc
+        raise RepoPathError(f"nearest existing parent is not resolvable: {cur}") from exc
     if not resolved.is_dir():
-        raise RepoPathError(f"nearest existing parent is not a directory: {candidate}")
+        raise RepoPathError(f"nearest existing parent is not a directory: {cur}")
     return resolved
+
+
+def _resolve_scope_anchor(root: Path, matched_prefix: str) -> Path | None:
+    cursor = root
+    for comp in matched_prefix.split("/"):
+        cursor /= comp
+        if cursor.is_symlink():
+            raise RepoPathError(f"allowed root must not be a symlink: {matched_prefix}")
+        if cursor.exists() and not cursor.is_dir():
+            raise RepoPathError(f"allowed root is not a directory: {matched_prefix}")
+        if not cursor.exists():
+            return None
+    try:
+        anchor = cursor.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise RepoPathError(f"allowed root is not resolvable: {matched_prefix}") from exc
+    if not anchor.is_dir():
+        raise RepoPathError(f"allowed root is not a directory: {matched_prefix}")
+    return anchor
 
 
 def resolve_repo_path(
@@ -131,25 +126,18 @@ def resolve_repo_path(
     allowed_root_files: Iterable[str] = (),
     mode: PathMode = EXISTING_FILE,
     require_regular_file: bool = True,
+    resolved_root: Path | None = None,
+    scope_cache: dict[str, Path | None] | None = None,
 ) -> str:
-    """Return a canonical repo-relative file path or raise ``RepoPathError``.
-
-    ``existing_file`` requires an existing target and, by default, a regular
-    file. ``may_create_file`` accepts a missing target only after resolving its
-    nearest existing parent. Create-mode directory targets are rejected.
-    """
-
+    """Return a canonical repo-relative file path or raise ``RepoPathError``."""
     if mode not in {EXISTING_FILE, MAY_CREATE_FILE}:
         raise RepoPathError(f"unsupported path existence mode: {mode!r}")
-    canonical = _validate_raw(value)
+    canonical = validate_raw_repo_path(value)
     prefixes, root_files = _validated_scopes(allowed_prefixes, allowed_root_files)
     matched_prefix = _lexical_scope(canonical, prefixes, root_files)
-    root = _canonical_root(Path(repo_root))
+    root = resolved_root if resolved_root is not None else _canonical_root(Path(repo_root))
     candidate = root.joinpath(*canonical.split("/"))
 
-    # Exact root files are authority surfaces, not aliases. Letting one be a
-    # symlink would allow an allowed name such as AGENTS.md to launder a file
-    # from a disallowed tree such as raw/.
     if canonical in root_files and candidate.is_symlink():
         raise RepoPathError(f"allowed root file must not be a symlink: {canonical}")
 
@@ -160,48 +148,33 @@ def resolve_repo_path(
             raise RepoPathError(f"path is not an existing file: {canonical}") from exc
         if require_regular_file and not resolved.is_file():
             raise RepoPathError(f"path is not an existing regular file: {canonical}")
-        containment_target = resolved
+        target = resolved
+    elif candidate.exists() or candidate.is_symlink():
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise RepoPathError(f"path target is not resolvable: {canonical}") from exc
+        if resolved.is_dir() or (require_regular_file and not resolved.is_file()):
+            raise RepoPathError(f"path target is not a regular file: {canonical}")
+        target = resolved
     else:
-        if candidate.exists() or candidate.is_symlink():
-            try:
-                resolved = candidate.resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
-                raise RepoPathError(f"path target is not resolvable: {canonical}") from exc
-            if resolved.is_dir():
-                raise RepoPathError(f"path target is a directory: {canonical}")
-            if require_regular_file and not resolved.is_file():
-                raise RepoPathError(f"path target is not a regular file: {canonical}")
-            containment_target = resolved
-        else:
-            containment_target = _nearest_existing_parent(candidate.parent)
+        target = _nearest_existing_parent(candidate.parent)
 
-    if not _is_within(containment_target, root):
+    if not _is_within(target, root):
         raise RepoPathError(f"path escapes repository root: {canonical}")
 
     if matched_prefix is not None:
-        scope_path = root.joinpath(*matched_prefix.split("/"))
-        cursor = root
-        for component in matched_prefix.split("/"):
-            cursor /= component
-            if cursor.is_symlink():
-                raise RepoPathError(f"allowed root must not be a symlink: {matched_prefix}")
-            if cursor.exists() and not cursor.is_dir():
-                raise RepoPathError(f"allowed root is not a directory: {matched_prefix}")
-            if not cursor.exists():
-                break
-        # When the configured root already exists, require the resolved target
-        # (or create parent) to remain under its real path. This blocks both
-        # external escapes and cross-root symlink laundering.
-        if scope_path.exists() or scope_path.is_symlink():
-            try:
-                scope_anchor = scope_path.resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
-                raise RepoPathError(f"allowed root is not resolvable: {matched_prefix}") from exc
-            if not scope_anchor.is_dir():
-                raise RepoPathError(f"allowed root is not a directory: {matched_prefix}")
-            if not _is_within(containment_target, scope_anchor):
-                raise RepoPathError(
-                    f"path escapes allowed repository root {matched_prefix}: {canonical}"
-                )
+        if scope_cache is not None and matched_prefix in scope_cache:
+            anchor = scope_cache[matched_prefix]
+        else:
+            anchor = _resolve_scope_anchor(root, matched_prefix)
+            if scope_cache is not None:
+                scope_cache[matched_prefix] = anchor
+        if anchor is not None and not _is_within(target, anchor):
+            raise RepoPathError(f"path escapes allowed repository root {matched_prefix}: {canonical}")
 
     return canonical
+
+
+def registry_relpath(filename: str) -> Path:
+    return REGISTRIES_REL_DIR / filename

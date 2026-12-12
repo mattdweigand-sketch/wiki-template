@@ -9,8 +9,8 @@ Verifies the wiki engine itself (scripts, gates, ledgers, backlinks, export, wra
 
 ## Profiles & Proof
 
-- **Full local (source of truth):** `_tools/wiki-run python3 _tools/wiki_eval.py` (includes live Tier-1 and private-corpus export/restore). On a clean tree with passing provenance, records commit-bound push proof via `_tools/test_proof.py` in `.git/` (checked by `_tools/hooks/pre-push`; install hooks with `git config core.hooksPath _tools/hooks`).
-- **Portable (CI):** `_tools/wiki-run python3 _tools/wiki_eval.py --profile portable` (excludes live Tier-1 and private raw restore).
+- **Full local (source of truth):** `_tools/wiki-run python3 _tools/wiki_eval.py` (includes live Tier-1, live export dry-run, and synthetic export/restore verification). On a clean tree with passing provenance, records commit-bound push proof via `_tools/test_proof.py` in `.git/` (checked by `_tools/hooks/pre-push`; install hooks with `git config core.hooksPath _tools/hooks`).
+- **Portable (CI):** `_tools/wiki-run python3 _tools/wiki_eval.py --profile portable` (excludes live Tier-1 and live private-corpus export dry-run).
 - **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <name>` while developing; rerun full profile on the exact commit before pushing or merging.
 - **Wrapper regeneration:** edit `_meta/wiki-wrapper-contract.json`, run `_tools/wiki-run python3 _tools/render_wiki_wrappers.py --render` then `--check`. Never hand-edit `.agents/skills/wiki-*/SKILL.md`.
 

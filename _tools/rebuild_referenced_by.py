@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""Rebuild generated ``## Referenced by`` sections for wiki entity pages.
-
-The rebuild is deliberately planned from one immutable UTF-8 snapshot. Every
-page is read and transformed before the first write, and every changed output
-uses a guarded per-page atomic replacement. Generated sections and
-code spans never feed the reverse link graph back into itself.
-"""
+"""Rebuild generated ``## Referenced by`` sections for wiki entity pages."""
 
 from __future__ import annotations
 
 import argparse
+import stat
 import sys
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-import stat
 from pathlib import Path
 
-from _durable_files import DurableFileError, atomic_replace_bytes, sha256_bytes
+from _durable_files import (
+    DurableFileError,
+    atomic_replace_bytes,
+    fsync_directory,
+    read_regular_bytes,
+    sha256_bytes,
+)
 from _wiki_parse import (
+    FrontmatterError,
     LINK_RE,
-    authored_link_view,
+    ParsedPage,
     canonical_authored_text,
     get_entity_pages,
     section_spans,
 )
-
 
 WIKI_ROOT = Path("wiki")
 
@@ -34,138 +34,99 @@ class RebuildError(RuntimeError):
     """A controlled read, transform, or write failure."""
 
 
-def parser() -> argparse.ArgumentParser:
-    return argparse.ArgumentParser(
-        description="Rebuild generated Referenced by sections for entity pages."
-    )
-
-
 @dataclass(frozen=True)
 class PageSnapshot:
     text: str
     sha256: str
     mode: int
+    parsed: ParsedPage
 
 
-def load_page_texts(all_pages: list[Path]) -> dict[Path, PageSnapshot]:
-    """Read every target exactly once as UTF-8, before any page is written."""
+def load_page_texts(all_pages: list[Path], *, repo_root: Path | None = None) -> dict[Path, PageSnapshot]:
+    """Read every target safely and once as UTF-8 before any page is written."""
     snapshot: dict[Path, PageSnapshot] = {}
     for page in all_pages:
         try:
-            info = page.lstat()
-            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise RebuildError(f"cannot snapshot unsafe page entry {page}")
-            content = page.read_bytes()
+            content, info = read_regular_bytes(page, root=repo_root)
+            assert content is not None and info is not None
             text = content.decode("utf-8")
-            snapshot[page] = PageSnapshot(
-                text=text,
-                sha256=sha256_bytes(content),
-                mode=stat.S_IMODE(info.st_mode),
-            )
-        except (OSError, UnicodeError) as exc:
+            parsed = ParsedPage(page, text)
+            if parsed.fm_error:
+                raise RebuildError(f"malformed frontmatter in {page}: {parsed.fm_error}")
+            snapshot[page] = PageSnapshot(text, sha256_bytes(content), stat.S_IMODE(info.st_mode), parsed)
+        except (OSError, UnicodeError, FrontmatterError) as exc:
             raise RebuildError(f"cannot read {page} as UTF-8: {exc}") from exc
     return snapshot
 
 
-def authored_texts(snapshot: dict[Path, PageSnapshot]) -> dict[Path, str]:
-    """Return pure link-scan views with code and generated regions masked."""
-    return {page: authored_link_view(item.text) for page, item in snapshot.items()}
-
-
-def build_reverse_index(
-    scan_texts: dict[Path, str], wiki_root: Path = WIKI_ROOT
-) -> dict[str, dict[str, list[Path]]]:
-    """Build ``slug -> directory label -> source pages`` in one pure pass."""
-    index: dict[str, dict[str, list[Path]]] = {}
-    for page, text in scan_texts.items():
-        parts = page.relative_to(wiki_root).parts
-        directory_label = parts[0] if len(parts) > 1 else "wiki root"
-        for slug in set(LINK_RE.findall(text)):
-            index.setdefault(slug, {}).setdefault(directory_label, []).append(page)
-    return index
-
-
-def find_references(
-    slug: str,
-    reverse_index: dict[str, dict[str, list[Path]]],
-    target_path: Path,
-) -> dict[str, list[str]]:
-    """Renderable inbound references, excluding a target's self-reference."""
-    refs: defaultdict[str, list[str]] = defaultdict(list)
-    for directory_label, pages in reverse_index.get(slug, {}).items():
-        for page in pages:
-            if page != target_path:
-                refs[directory_label].append(f"[[{page.stem}]]")
-    return {label: links for label, links in refs.items() if links}
-
-
 def build_referenced_by_block(refs: dict[str, list[str]]) -> str:
-    """Render one canonical generated section."""
     if not refs:
         return "## Referenced by\n\n_No inbound links yet._\n"
     lines = ["## Referenced by\n"]
-    for directory_label in sorted(refs):
-        links = ", ".join(sorted(refs[directory_label]))
-        header = "**wiki/**" if directory_label == "wiki root" else f"**{directory_label}/**"
-        lines.append(f"\n{header}  {links}\n")
+    for label in sorted(refs):
+        header = "**wiki/**" if label == "wiki root" else f"**{label}/**"
+        lines.append(f"\n{header}  {', '.join(sorted(refs[label]))}\n")
     return "\n".join(lines) + "\n"
 
 
-def render_page(authored_page: str, new_block: str) -> str:
+def render_page(authored_page: str, new_block: str, *, parsed: ParsedPage | None = None) -> str:
     """Purely replace, collapse, or insert the generated section in one page."""
-    generated = section_spans(authored_page, "Referenced by")
+    block = new_block.rstrip("\n") + "\n"
+    generated = parsed.section_spans("Referenced by") if parsed is not None else section_spans(authored_page, "Referenced by")
     if generated:
         parts: list[str] = []
         last = 0
-        for index, (start, end) in enumerate(generated):
+        for idx, (start, end) in enumerate(generated):
             parts.append(authored_page[last:start])
-            if index == 0:
-                parts.append(new_block.rstrip("\n") + "\n")
+            if idx == 0:
+                parts.append(block)
             last = end
         parts.append(authored_page[last:])
         rendered = "".join(parts)
-        if not rendered.endswith("\n"):
-            rendered += "\n"
-        return rendered
+        return rendered if rendered.endswith("\n") else rendered + "\n"
 
-    related = section_spans(authored_page, "Related pages")
-    related_start = related[0][0] if related else None
-    if related_start == 0:
-        return new_block.rstrip("\n") + "\n" + authored_page
-    if related_start is not None:
-        prefix = authored_page[:related_start].rstrip("\n")
-        return (
-            prefix
-            + "\n\n"
-            + new_block.rstrip("\n")
-            + "\n"
-            + authored_page[related_start:]
-        )
-    return authored_page.rstrip("\n") + "\n\n" + new_block.rstrip("\n") + "\n"
+    related = parsed.section_spans("Related pages") if parsed is not None else section_spans(authored_page, "Related pages")
+    if related:
+        rel_start = related[0][0]
+        if rel_start == 0:
+            return block + authored_page
+        return authored_page[:rel_start].rstrip("\n") + "\n\n" + block + authored_page[rel_start:]
+    return authored_page.rstrip("\n") + "\n\n" + block
 
 
 def build_plan(
     snapshot: dict[Path, PageSnapshot], wiki_root: Path = WIKI_ROOT
 ) -> tuple[dict[Path, str], dict[Path, int]]:
-    """Compute changed outputs and inbound counts from the original snapshot."""
-    reverse_index = build_reverse_index(authored_texts(snapshot), wiki_root)
+    """Compute changed outputs and inbound counts from the original snapshot (single mask pass)."""
+    reverse_index: dict[str, dict[str, list[Path]]] = {}
+    for page, item in snapshot.items():
+        parts = page.relative_to(wiki_root).parts
+        label = parts[0] if len(parts) > 1 else "wiki root"
+        for slug in set(LINK_RE.findall(item.parsed.authored_link_view)):
+            reverse_index.setdefault(slug, {}).setdefault(label, []).append(page)
+
     changed: dict[Path, str] = {}
     inbound_counts: dict[Path, int] = {}
     for page, item in snapshot.items():
-        original = item.text
-        refs = find_references(page.stem, reverse_index, page)
-        inbound_counts[page] = sum(len(links) for links in refs.values())
-        rendered = render_page(original, build_referenced_by_block(refs))
+        refs_dd: defaultdict[str, list[str]] = defaultdict(list)
+        for label, pages in reverse_index.get(page.stem, {}).items():
+            for src in pages:
+                if src != page:
+                    refs_dd[label].append(f"[[{src.stem}]]")
+        refs = {k: v for k, v in refs_dd.items() if v}
+        inbound_counts[page] = sum(len(v) for v in refs.values())
+        rendered = render_page(item.text, build_referenced_by_block(refs), parsed=item.parsed)
+        if rendered == item.text:
+            continue
         try:
             rendered.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise RebuildError(f"rendered output is not UTF-8 encodable for {page}: {exc}") from exc
         if len(section_spans(rendered, "Referenced by")) != 1:
             raise RebuildError(f"generated-section invariant failed for {page}")
-        if canonical_authored_text(rendered) != canonical_authored_text(original):
+        if canonical_authored_text(rendered) != canonical_authored_text(item.text):
             raise RebuildError(f"authored text changed while rendering {page}")
-        if rendered != original:
-            changed[page] = rendered
+        changed[page] = rendered
     return changed, inbound_counts
 
 
@@ -175,64 +136,55 @@ def apply_plan(
     *,
     repo_root: Path,
     fault: Callable[[str], None] | None = None,
-) -> list[str]:
-    """Guard and atomically replace each changed generated page."""
+) -> None:
+    """Guard and atomically replace each changed generated page, syncing each parent once."""
     if not changed_only:
-        return []
+        return
+    root = repo_root.resolve()
+    touched_parents: dict[Path, None] = {}
     for index, (page, text) in enumerate(sorted(changed_only.items())):
         item = snapshot[page]
         if not (item.mode & stat.S_IWUSR):
             raise RebuildError(f"cannot write {page}: owner write permission is not set")
-        relative = page.relative_to(repo_root).as_posix() if page.is_absolute() else page.as_posix()
-        target = repo_root / relative
+        rel = page.relative_to(root).as_posix() if page.is_absolute() else page.as_posix()
+        target = root / rel
         if fault is not None:
             fault(f"before_page:{index}")
-        encoded = text.encode("utf-8")
         try:
             atomic_replace_bytes(
-                target,
-                encoded,
-                mode=item.mode,
-                expected_sha256=item.sha256,
+                target, text.encode("utf-8"), mode=item.mode, expected_sha256=item.sha256, root=root, sync_parent=False
             )
         except DurableFileError as exc:
             raise RebuildError(str(exc)) from exc
+        touched_parents[target.parent] = None
         if fault is not None:
             fault(f"after_page:{index}")
-    return []
+    for parent in touched_parents:
+        try:
+            fsync_directory(parent)
+        except DurableFileError as exc:
+            raise RebuildError(str(exc)) from exc
 
 
-def main() -> int:
-    parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    argparse.ArgumentParser(description="Rebuild generated Referenced by sections for entity pages.").parse_args(argv)
     if not WIKI_ROOT.exists():
-        print(
-            "Error: 'wiki/' directory not found. Run this script from the repo root.\n"
-            f"  Current directory: {Path.cwd()}",
-            file=sys.stderr,
-        )
+        print(f"Error: 'wiki/' directory not found. Current directory: {Path.cwd()}", file=sys.stderr)
         return 1
-
     all_pages = get_entity_pages(WIKI_ROOT)
     print(f"Found {len(all_pages)} entity pages.")
     try:
-        snapshot = load_page_texts(all_pages)
+        repo_root = Path.cwd().resolve()
+        snapshot = load_page_texts(all_pages, repo_root=repo_root)
         changed, inbound_counts = build_plan(snapshot)
-        apply_plan(
-            changed,
-            snapshot,
-            repo_root=Path.cwd().resolve(),
-        )
+        apply_plan(changed, snapshot, repo_root=repo_root)
     except (RebuildError, ValueError) as exc:
         print(f"Error: backlink rebuild failed: {exc}", file=sys.stderr)
         return 1
-
     for page in all_pages:
         print(f"  {page}  ({inbound_counts[page]} inbound links)")
     print(f"\nDone. Processed {len(all_pages)} pages; changed {len(changed)}.")
     return 0
-
-
-__all__ = []
 
 
 if __name__ == "__main__":
