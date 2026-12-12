@@ -45,7 +45,9 @@ def _seed_repo(root: Path) -> None:
         "---\ntitle: C1\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
         "sources: [src-one]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n"
         "Alpha is 42 (source: [[src-one]]).\n"
-        "Beta follows convention (sources: [[src-one]], [[schema]]).\n",
+        "Beta follows convention (sources: [[src-one]], [[schema]]).\n\n"
+        "## Related pages\n\n"
+        "- Related: [[src-one]] (source: [[src-one]])\n",
         encoding="utf-8",
     )
     (root / ".gitignore").write_text("raw/*\n!raw/.gitkeep\ntmp/\n", encoding="utf-8")
@@ -56,6 +58,7 @@ class EvidenceTests(unittest.TestCase):
     def _setup_run(self, root: Path, *, plant_verdict: str = "OVEREXTENDED", self_only: bool = False) -> Path:
         mf = we.create_evidence_sample(root, "20260501-120000", requested_count=25)
         sample = json.loads((mf.run_dir / "sample.json").read_text("utf-8"))
+        self.assertEqual(len(sample["claims"]), 2)
         c0 = sample["claims"][0]
         (mf.run_dir / "plant.json").write_text(
             json.dumps({
@@ -76,22 +79,22 @@ class EvidenceTests(unittest.TestCase):
         vdir.mkdir()
         for bp in sorted((mf.run_dir / "batches").glob("batch-*.json")):
             b = json.loads(bp.read_text("utf-8"))
-            verdicts = []
-            for it in b["items"]:
-                ev_paths = [it["path"]] if self_only else ["raw/notes/src.md"]
-                verdicts.append({
+            verdicts = [
+                {
                     "item_id": it["item_id"],
                     "verdict": plant_verdict if it["kind"] == "plant" else "VERIFIED",
                     "decisive_quote": "Alpha fact is 42.",
-                    "evidence_paths": ev_paths,
-                })
+                    "evidence_paths": [it["path"]] if self_only else ["raw/notes/src.md"],
+                }
+                for it in b["items"]
+            ]
             (vdir / bp.name).write_text(
                 json.dumps({"schema_version": 1, "run_id": b["run_id"], "batch_id": b["batch_id"], "verdicts": verdicts}),
                 encoding="utf-8",
             )
         return run_rel
 
-    def test_valid_roundtrip_passes_including_factory_rule_page(self) -> None:
+    def test_valid_roundtrip_factory_rule_page_and_targeted_sample(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             _seed_repo(root)
@@ -102,7 +105,10 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(res.metrics.sampled, 2)
             self.assertEqual(res.metrics.plant_verdict, "OVEREXTENDED")
 
-    def test_missed_plant_and_self_only_evidence_fail(self) -> None:
+            mf2 = we.create_evidence_sample(root, "20260501-120002", page_paths=["wiki/concepts/c1.md"])
+            self.assertEqual(mf2.selected_count, 2)
+
+    def test_missed_plant_bad_plant_schema_and_self_only_evidence_fail(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             _seed_repo(root)
@@ -110,6 +116,13 @@ class EvidenceTests(unittest.TestCase):
             res = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res.status, "FAILED")
             self.assertTrue(any("plant" in e for e in res.errors))
+
+            pp = root / run_rel / "plant.json"
+            pobj = json.loads(pp.read_text("utf-8"))
+            pobj["invalid_verdict"] = "MISMATCH"
+            pp.write_text(json.dumps(pobj), encoding="utf-8")
+            res_p = we.validate_evidence_run(root, run_rel)
+            self.assertTrue(any("plant.json" in e for e in res_p.errors))
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -145,8 +158,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue((root / run_rel / "validation.json").is_file())
 
             (root / "wiki/concepts/c1.md").write_text("mutated\n", encoding="utf-8")
-            res_stale = we.validate_evidence_run(root, run_rel)
-            self.assertEqual(res_stale.status, "STALE SNAPSHOT")
+            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "STALE SNAPSHOT")
 
     def test_rejects_symlink_run_dir_and_path_traversal_in_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -156,8 +168,7 @@ class EvidenceTests(unittest.TestCase):
             _seed_repo(root)
             outside = base / "outside"
             outside.mkdir()
-            secret = outside / "secret.txt"
-            secret.write_bytes(b"secret\n")
+            (outside / "secret.txt").write_bytes(b"secret\n")
             (root / "tmp/evidence-check").mkdir(parents=True)
             (root / "tmp/evidence-check/linked-run").symlink_to(outside)
             with self.assertRaises(we.EvidenceError):
@@ -174,8 +185,7 @@ class EvidenceTests(unittest.TestCase):
                     "source_closure": [],
                 }],
             }
-            stale = we._check_snapshot(root, fake_sample)
-            self.assertTrue(any("STALE SNAPSHOT" in s for s in stale))
+            self.assertTrue(any("STALE SNAPSHOT" in s for s in we._check_snapshot(root, fake_sample)))
 
 
 if __name__ == "__main__":

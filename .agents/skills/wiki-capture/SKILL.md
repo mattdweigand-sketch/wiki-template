@@ -6,4 +6,4 @@ description: "Run the wiki first-person capture workflow. Use when the user says
 # Wiki Capture
 
 Run `wiki-capture` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/capture.md`, and follow the routed Load / Skip list exactly.
-This wrapper is generated from `_meta/wiki-wrapper-contract.json`; canonical behavior lives in `workflows/`.
+Canonical behavior lives in `workflows/`.

@@ -43,8 +43,8 @@ Cite underlying pages, never `wiki/synthesis.md`. During review, prefer pruning/
 2. **Select:** the user picks candidates to draft (**Draft this**). Selection permits staging outside the corpus, not saving.
 3. **Draft:** new synthesized content defaults to `confidence: low` (restated in body per `_meta/schema.md`) and `status: draft` on meta pages unless the user explicitly graded that exact text. Prepare exact proposed `wiki/synthesis.md`, `wiki/index.md`, and `wiki/log.md` updates.
 4. **Gate & Verify:**
-   - New `wiki/analyses/` page: follow [Analysis Capture](../research/analysis-capture.md).
-   - All other authored synthesis writes (including saving draft/low content, ledger updates, or graded confidence/status flips): follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) — show exact proposed changes in chat and wait for explicit `approve` before writing, then run `_tools/rebuild_index.py`, `_tools/rebuild_referenced_by.py`, and `_tools/lint.py --tier1`.
+   - New `wiki/analyses/` page: follow [Saving an Analysis](../research/CONTEXT.md#saving-an-analysis).
+   - All other authored synthesis writes (including saving draft/low content, ledger updates, or graded confidence/status flips): follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) — show exact proposed changes in chat and wait for explicit `approve` before writing, then run `_tools/wiki_ops.py sync --lint`.
    - A memo-only / do-nothing pass needs no log entry unless the user asks.
 
 ## Log Entry Shapes
@@ -58,7 +58,7 @@ Classifications: <counts>
 Pages touched: <pages, or none>
 Saved at draft/low pending claim grading: <pages>
 Confidence changes explicitly graded: none | <pages>
-Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: wiki_ops.py sync --lint
 ```
 
 Entry for an approved promotion:
@@ -67,7 +67,7 @@ Entry for an approved promotion:
 ## [YYYY-MM-DD] synthesis promotion | <short batch description>
 Promoted after review: <pages>
 Ledger updated: wiki/synthesis.md
-Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: wiki_ops.py sync --lint
 ```
 
 ## Cadence & Kill Switch

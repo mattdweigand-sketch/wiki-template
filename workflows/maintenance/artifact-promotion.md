@@ -26,7 +26,7 @@ Apply the first matching row and use its route label in audit output and logs:
 |---|---|---|
 | User is still drafting | No promotion audit | Stay in chat |
 | Artifact is a source | `ingest` | [Ingest](../ingest/CONTEXT.md) |
-| Substantial synthesis meets analysis-capture criteria | `analysis-capture` (or `update-existing-page`) | [Analysis Capture](../research/analysis-capture.md) for a new analysis; update existing owner if one exists |
+| Substantial synthesis meets analysis-capture criteria | `analysis-capture` (or `update-existing-page`) | [Saving an Analysis](../research/CONTEXT.md#saving-an-analysis) for a new analysis; update existing owner if one exists |
 | Existing wiki page owns the subject | `update-existing-page` | Name exact page and section |
 | Reusable mental model | `create-page` | `wiki/concepts/<slug>.md` |
 | Decision or lived experience | `capture-decision` / `capture-experience` | [Capture](capture.md) |
@@ -63,5 +63,5 @@ Artifact: <chat answer/source/draft/script/etc.>
 Promoted to: <path or discarded>
 Reason: <reuse value>
 Pages updated: ...
-Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: wiki_ops.py sync --lint
 ```

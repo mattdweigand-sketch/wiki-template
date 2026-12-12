@@ -3,33 +3,25 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Wikilink slug ignoring backslash-escaped \[[...]], optional folder prefix(es),
-# optional #heading anchor, and optional |alias or GFM-table \|alias.
 LINK_RE = re.compile(
-    r"(?<!\\)\[\["
-    r"(?:[^\[\]|#/\\]+/)*"
-    r"([^\[\]|#\\]+?)"
-    r"(?:#[^\[\]|\\]+)?"
-    r"(?:\\?\|[^\]]+)?"
-    r"\]\]"
+    r"(?<!\\)\[\[(?:[^\[\]|#/\\]+/)*([^\[\]|#\\]+?)(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
 )
-
 META_PAGES = frozenset({
     "index", "log", "overview", "glossary", "primer",
     "sourcing-queue", "contradictions", "synthesis", "domain",
 })
-
 FACTORY_RULE_PAGES: dict[str, str] = {
     "design-notes": "_meta/design-notes.md",
     "references": "_meta/references.md",
     "schema": "_meta/schema.md",
 }
-
+INTERNAL_WIKI_DIRS = frozenset({"_archive", "_state"})
 HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
 FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}(?=[^`\r\n]*$)|~{3,})([^\r\n]*)$")
 RAW_REPO_TOKEN_RE = re.compile(r"(?<![-A-Za-z0-9_./:\x00\x5c])raw/[^\s,\]\"')]+")
@@ -37,8 +29,7 @@ WIKI_REPO_TOKEN_RE = re.compile(
     r"(?<![-A-Za-z0-9_./:\x00\x5c])wiki/[^\s,\])]+?\.md(?=$|[\s,\])}>\"'|]|[.;:](?=$|\s))"
 )
 LOG_ENTRY_HEADER_RE = re.compile(
-    r"^## (?:(?:\[(?P<bracketed>\d{4}-\d{2}-\d{2})\])|"
-    r"(?P<plain>\d{4}-\d{2}-\d{2}))"
+    r"^## (?:(?:\[(?P<bracketed>\d{4}-\d{2}-\d{2})\])|(?P<plain>\d{4}-\d{2}-\d{2}))"
     r"(?:$| \| (?:(?P<piped>[A-Za-z][\w-]*).*|.+)| (?P<worded>[A-Za-z][\w-]*).*)$"
 )
 
@@ -55,12 +46,18 @@ class FrontmatterError(ValueError):
     """Leading frontmatter is malformed or unclosed."""
 
 
+@functools.lru_cache(maxsize=16)
+def _backtick_close_re(rlen: int) -> re.Pattern[str]:
+    return re.compile(rf"(?<!`)`{{{rlen}}}(?!`)")
+
+
+@functools.lru_cache(maxsize=16)
+def _fence_close_re(ch: str, rlen: int) -> re.Pattern[str]:
+    return re.compile(rf"^[ ]{{0,3}}{re.escape(ch)}{{{rlen},}}[ \t]*$")
+
+
 def _strip_eol(line: str) -> str:
-    if line.endswith("\r\n"):
-        return line[:-2]
-    if line.endswith(("\n", "\r")):
-        return line[:-1]
-    return line
+    return line[:-2] if line.endswith("\r\n") else (line[:-1] if line.endswith(("\n", "\r")) else line)
 
 
 def markdown_lines(text: str) -> list[str]:
@@ -75,9 +72,7 @@ def parse_log_entry_date(line: str) -> str | None:
 
 def parse_log_entry_type(line: str) -> str | None:
     m = LOG_ENTRY_HEADER_RE.match(_strip_eol(line))
-    if not m:
-        return None
-    tok = m.group("piped") or m.group("worded")
+    tok = (m.group("piped") or m.group("worded")) if m else None
     return tok.lower() if tok else None
 
 
@@ -91,42 +86,45 @@ def _split_frontmatter_region(text: str) -> tuple[str, str, int] | None:
             raise FrontmatterError("leading frontmatter opener must be exactly '---'")
         return None
     offset = len(lines[0])
-    block_lines: list[str] = []
+    block: list[str] = []
     for line in lines[1:]:
         if _strip_eol(line) == "---":
             end = offset + len(line)
-            return "".join(block_lines), text[end:], end
-        block_lines.append(line)
+            return "".join(block), text[end:], end
+        block.append(line)
         offset += len(line)
     raise FrontmatterError("leading frontmatter is missing an exact closing '---' line")
 
 
+def _scan_quoted(text: str, start: int) -> tuple[str, int] | None:
+    q, i, n = text[start], start + 1, len(text)
+    out: list[str] = []
+    while i < n:
+        ch = text[i]
+        if (q == '"' and ch == "\\" or q == "'" and ch == "'" and i + 1 < n and text[i + 1] == "'") and i + 1 < n:
+            out.append("'" if q == "'" else text[i + 1])
+            i += 2
+            continue
+        if ch == q:
+            return "".join(out), i + 1
+        out.append(ch)
+        i += 1
+    return None
+
+
 def _strip_comment(raw: str) -> str:
-    val = raw.strip()
-    in_q: str | None = None
-    depth = 0
-    item_start = True
-    i, n = 0, len(val)
+    val, depth, item_start, i, n = raw.strip(), 0, True, 0, len(raw.strip())
     while i < n:
         ch = val[i]
-        if in_q:
-            if in_q == '"' and ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if in_q == "'" and ch == "'" and i + 1 < n and val[i + 1] == "'":
-                i += 2
-                continue
-            if ch == in_q:
-                in_q = None
-        elif ch in "\"'" and (i == 0 or (depth > 0 and item_start)):
-            in_q = ch
-            item_start = False
-        elif ch == "[":
-            depth += 1
-            item_start = True
+        if ch in "\"'" and (i == 0 or (depth > 0 and item_start)):
+            if (sc := _scan_quoted(val, i)) is None:
+                return val
+            i, item_start = sc[1], False
+            continue
+        if ch == "[":
+            depth, item_start = depth + 1, True
         elif ch == "]" and depth > 0:
-            depth -= 1
-            item_start = False
+            depth, item_start = depth - 1, False
         elif ch == "," and depth > 0:
             item_start = True
         elif ch == "#" and i > 0 and val[i - 1] in " \t":
@@ -142,64 +140,34 @@ def _unquote_scalar(key: str, raw: str) -> str:
     if not val:
         return ""
     if val[0] in "\"'":
-        q = val[0]
-        i, out, closed = 1, [], -1
-        while i < len(val):
-            ch = val[i]
-            if q == '"' and ch == "\\" and i + 1 < len(val):
-                out.append(val[i + 1])
-                i += 2
-                continue
-            if q == "'" and ch == "'" and i + 1 < len(val) and val[i + 1] == "'":
-                out.append("'")
-                i += 2
-                continue
-            if ch == q:
-                closed = i
-                break
-            out.append(ch)
-            i += 1
-        if closed < 0:
+        sc = _scan_quoted(val, 0)
+        if sc is None:
             raise FrontmatterError(f"frontmatter value for {key} has mismatched quotes")
-        if val[closed + 1 :].strip():
+        if val[sc[1] :].strip():
             raise FrontmatterError(f"frontmatter value for {key} has trailing characters after quote")
-        return "".join(out)
+        return sc[0]
     if val.count('"') % 2 == 1 and '\\"' not in val:
         raise FrontmatterError(f"frontmatter value for {key} has mismatched quotes")
     return val
 
 
-def split_inline_list(value: str) -> list[str]:
-    """Split a YAML inline [a, "b, c"] list or single scalar into trimmed items."""
+def _parse_inline_list(key: str, value: str) -> list[str]:
     val = value.strip()
-    if not val or val == "[]":
-        return []
-    if val.startswith("[") and val.endswith("]"):
-        val = val[1:-1]
+    if not val.endswith("]"):
+        raise FrontmatterError(f"frontmatter inline list for {key} is missing closing ']'")
+    inner = val[1:-1]
     items: list[str] = []
     cur: list[str] = []
-    q: str | None = None
-    i, n = 0, len(val)
+    i, n = 0, len(inner)
     while i < n:
-        ch = val[i]
-        if q:
-            if q == '"' and ch == "\\" and i + 1 < n:
-                cur.append(val[i + 1])
-                i += 2
-                continue
-            if q == "'" and ch == "'" and i + 1 < n and val[i + 1] == "'":
-                cur.append("'")
-                i += 2
-                continue
-            if ch == q:
-                q = None
-                i += 1
-                continue
-            cur.append(ch)
-        elif ch in "\"'" and not "".join(cur).strip():
-            q = ch
-            cur.clear()
-        elif ch == ",":
+        ch = inner[i]
+        if ch in "\"'" and not "".join(cur).strip():
+            sc = _scan_quoted(inner, i)
+            if sc is None:
+                raise FrontmatterError(f"frontmatter inline list for {key} has mismatched quotes")
+            cur, i = [sc[0]], sc[1]
+            continue
+        if ch == ",":
             if s := "".join(cur).strip():
                 items.append(s)
             cur.clear()
@@ -217,40 +185,30 @@ def _parse_frontmatter(block: str) -> tuple[dict[str, str], dict[str, list[str]]
     cur_key: str | None = None
     for raw_line in markdown_lines(block):
         line = _strip_eol(raw_line)
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        km = _FM_KEY_RE.match(line)
-        if km:
+        if km := _FM_KEY_RE.match(line):
             key = km.group(1)
             if key in fm:
                 raise FrontmatterError(f"duplicate frontmatter key: {key}")
+            raw_stripped = _strip_comment(km.group(2))
             val = _unquote_scalar(key, km.group(2))
             fm[key] = val
-            if val:
-                lists[key] = split_inline_list(val) if val.startswith("[") else [val]
-            else:
-                lists[key] = []
+            lists[key] = _parse_inline_list(key, raw_stripped) if raw_stripped.startswith("[") else ([val] if val else [])
             cur_key = key
         elif bm := _BLOCK_ITEM_RE.match(line):
             if cur_key is None:
                 raise FrontmatterError(f"unexpected list item before key: {line}")
-            item = _unquote_scalar(cur_key, bm.group(1))
-            if item:
+            if item := _unquote_scalar(cur_key, bm.group(1)):
                 lists[cur_key].append(item)
-        elif line[0] in " \t":
-            continue
-        else:
+        elif line[0] not in " \t":
             raise FrontmatterError(f"malformed frontmatter line: {line}")
     return fm, lists
 
 
 def split_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
     region = _split_frontmatter_region(text)
-    if region is None:
-        return None, text
-    fm, _ = _parse_frontmatter(region[0])
-    return fm, region[1]
+    return (None, text) if region is None else (_parse_frontmatter(region[0])[0], region[1])
 
 
 def mask_markdown(
@@ -263,14 +221,12 @@ def mask_markdown(
 ) -> str:
     """Replace fenced code, HTML comments, and optionally inline code/frontmatter with \\x00."""
     out: list[str] = []
-    pos = 0
+    pos, n = 0, len(text)
     if body_offset > 0:
         out.append(_NON_EOL_RE.sub("\x00", text[:body_offset]) if mask_frontmatter else text[:body_offset])
         pos = body_offset
-    n = len(text)
     while pos < n:
-        m = _TOKEN_JUMP_RE.search(text, pos)
-        if not m:
+        if not (m := _TOKEN_JUMP_RE.search(text, pos)):
             out.append(text[pos:])
             break
         start = m.start()
@@ -279,10 +235,8 @@ def mask_markdown(
         if start == 0 or text[start - 1] in "\r\n":
             eol = text.find("\n", start)
             line_end = n if eol < 0 else eol + 1
-            fm = FENCE_OPEN_RE.match(_strip_eol(text[start:line_end]))
-            if fm:
-                run = fm.group(1)
-                close_re = re.compile(rf"^[ ]{{0,3}}{re.escape(run[0])}{{{len(run)},}}[ \t]*$")
+            if fm := FENCE_OPEN_RE.match(_strip_eol(text[start:line_end])):
+                close_re = _fence_close_re(fm.group(1)[0], len(fm.group(1)))
                 cur, fence_end = line_end, n
                 while cur < n:
                     neol = text.find("\n", cur)
@@ -299,56 +253,29 @@ def mask_markdown(
             end = n if close < 0 else close + 3
             out.append(_NON_EOL_RE.sub("\x00", text[start:end]) if mask_comments else text[start:end])
             pos = end
-            continue
-        if text[start] == "`":
+        elif text[start] == "`":
             run_end = start
             while run_end < n and text[run_end] == "`":
                 run_end += 1
-            rlen = run_end - start
             pbreak = _PARA_BREAK_RE.search(text, run_end)
-            limit = pbreak.start() if pbreak else n
-            cm = re.search(rf"(?<!`)`{{{rlen}}}(?!`)", text[run_end:limit])
-            if cm:
-                end = run_end + cm.end()
+            if cm := _backtick_close_re(run_end - start).search(text, run_end, pbreak.start() if pbreak else n):
+                end = cm.end()
                 out.append(_NON_EOL_RE.sub("\x00", text[start:end]) if mask_inline_code else text[start:end])
                 pos = end
             else:
                 out.append(text[start:run_end])
                 pos = run_end
-            continue
-        out.append(text[start])
-        pos = start + 1
+        else:
+            out.append(text[start])
+            pos = start + 1
     return "".join(out)
-
-
-def _extract_headings(masked: str) -> list[tuple[int, int, str]]:
-    headings: list[tuple[int, int, str]] = []
-    offset = 0
-    for line in markdown_lines(masked):
-        if m := HEADING_RE.match(_strip_eol(line)):
-            title = _TRAILING_HASH_RE.sub("", m.group(2)).strip().casefold()
-            headings.append((offset, len(m.group(1)), title))
-        offset += len(line)
-    return headings
-
-
-def _spans_from_headings(
-    headings: list[tuple[int, int, str]], total_len: int, names: set[str]
-) -> list[tuple[int, int]]:
-    wanted = {name.casefold() for name in names}
-    spans: list[tuple[int, int]] = []
-    for idx, (start, level, title) in enumerate(headings):
-        if level != 2 or title not in wanted:
-            continue
-        end = next((ns for ns, nl, _ in headings[idx + 1 :] if nl <= level), total_len)
-        spans.append((start, end))
-    return spans
 
 
 def _splice(text: str, spans: list[tuple[int, int]]) -> str:
     if not spans:
         return text
-    parts, cursor = [], 0
+    parts: list[str] = []
+    cursor = 0
     for s, e in spans:
         parts.append(text[cursor:s])
         cursor = e
@@ -357,27 +284,16 @@ def _splice(text: str, spans: list[tuple[int, int]]) -> str:
 
 
 def section_spans(text: str, *names: str) -> list[tuple[int, int]]:
-    try:
-        region = _split_frontmatter_region(text)
-        offset = region[2] if region is not None else 0
-    except FrontmatterError:
-        offset = 0
-    masked = mask_markdown(text, body_offset=offset, mask_frontmatter=True)
-    return _spans_from_headings(_extract_headings(masked), len(masked), set(names))
+    return ParsedPage(Path("<mem>"), text).section_spans(*names)
 
 
 def authored_body_view(text: str) -> str:
     return mask_markdown(text, mask_frontmatter=False).replace("\x00", " ")
 
 
-def authored_prose_view(text: str) -> str:
-    return mask_markdown(text, mask_frontmatter=False, mask_inline_code=False).replace("\x00", " ")
-
-
 def markdown_structure_view(text: str) -> str:
     region = _split_frontmatter_region(text)
-    offset = region[2] if region is not None else 0
-    return mask_markdown(text, body_offset=offset, mask_frontmatter=True).replace("\x00", " ")
+    return mask_markdown(text, body_offset=region[2] if region else 0, mask_frontmatter=True).replace("\x00", " ")
 
 
 def canonical_authored_text(text: str) -> str:
@@ -385,32 +301,27 @@ def canonical_authored_text(text: str) -> str:
     canonical = text
     for start, end in reversed(section_spans(canonical, "Referenced by")):
         before, after = canonical[:start], canonical[end:]
-        if before and after:
-            canonical = before.rstrip("\r\n") + "\n\n" + after.lstrip("\r\n")
-        elif before:
-            canonical = before.rstrip("\r\n")
-        else:
-            canonical = after.lstrip("\r\n")
+        canonical = (
+            before.rstrip("\r\n") + "\n\n" + after.lstrip("\r\n")
+            if before and after
+            else (before.rstrip("\r\n") or after.lstrip("\r\n"))
+        )
     return canonical.rstrip("\r\n") + "\n" if canonical else ""
 
 
 def dangling_slugs(text: str, valid_slugs: Collection[str]) -> list[str]:
-    page = ParsedPage(Path("<mem>"), text)
-    return [s for s in LINK_RE.findall(page.authored_link_view) if not s.endswith("/") and s not in valid_slugs]
+    return [s for s in LINK_RE.findall(ParsedPage(Path("<mem>"), text).authored_link_view) if not s.endswith("/") and s not in valid_slugs]
 
 
 def get_entity_pages(wiki_root: Path) -> list[Path]:
-    """Return sorted entity pages under wiki_root (1-level non-underscore subfolders + non-meta root)."""
+    """Return sorted entity pages under wiki_root (1-level non-internal subfolders + non-meta root)."""
     if not wiki_root.exists():
         return []
-    pages: list[Path] = []
-    for p in wiki_root.rglob("*.md"):
-        parts = p.relative_to(wiki_root).parts
-        if any(part.startswith("_") for part in parts[:-1]):
-            continue
-        if (len(parts) == 1 and p.stem not in META_PAGES) or len(parts) == 2:
-            pages.append(p)
-    return sorted(pages)
+    return sorted(
+        p for p in wiki_root.rglob("*.md")
+        if (len(parts := p.relative_to(wiki_root).parts) == 1 and p.stem not in META_PAGES)
+        or (len(parts) == 2 and parts[0] not in INTERNAL_WIKI_DIRS)
+    )
 
 
 @dataclass
@@ -438,8 +349,7 @@ class ParsedPage:
                 block, self.body, self._body_offset = region
                 self.fm, self.fm_lists = _parse_frontmatter(block)
         except FrontmatterError as exc:
-            self.fm_error = str(exc)
-            self.body = self.text
+            self.fm_error, self.body = str(exc), self.text
 
     @property
     def source_items(self) -> list[str]:
@@ -449,20 +359,30 @@ class ParsedPage:
     def masked(self) -> str:
         if self._masked is None:
             self._masked = mask_markdown(
-                self.text,
-                body_offset=0 if self.fm_error else self._body_offset,
-                mask_frontmatter=not bool(self.fm_error),
+                self.text, body_offset=0 if self.fm_error else self._body_offset, mask_frontmatter=not bool(self.fm_error)
             )
         return self._masked
 
     @property
     def headings(self) -> list[tuple[int, int, str]]:
         if self._headings is None:
-            self._headings = _extract_headings(self.masked)
+            hs: list[tuple[int, int, str]] = []
+            offset = 0
+            for line in markdown_lines(self.masked):
+                if m := HEADING_RE.match(_strip_eol(line)):
+                    hs.append((offset, len(m.group(1)), _TRAILING_HASH_RE.sub("", m.group(2)).strip().casefold()))
+                offset += len(line)
+            self._headings = hs
         return self._headings
 
     def section_spans(self, *names: str) -> list[tuple[int, int]]:
-        return _spans_from_headings(self.headings, len(self.masked), set(names))
+        wanted = {name.casefold() for name in names}
+        hs, total = self.headings, len(self.masked)
+        return [
+            (start, next((ns for ns, nl, _ in hs[idx + 1 :] if nl <= level), total))
+            for idx, (start, level, title) in enumerate(hs)
+            if level == 2 and title in wanted
+        ]
 
     def masked_section_bodies(self, name: str) -> list[str]:
         bodies: list[str] = []
@@ -489,14 +409,13 @@ class ParsedPage:
         return self._ev_view
 
     def evidentiary_line_views(self) -> list[tuple[int, str, str]]:
-        """Return (1-based line_no, raw_line, visible_masked_line) excluding frontmatter/code/Referenced by."""
+        """Return (1-based line_no, raw_line, visible_masked_line) excluding frontmatter/code/Referenced by/Related pages."""
         m = self.masked
-        ref_spans = self.section_spans("Referenced by")
-        if ref_spans:
-            chunks, cur = [], 0
-            for s, e in ref_spans:
-                chunks.append(m[cur:s])
-                chunks.append(_NON_EOL_RE.sub("\x00", m[s:e]))
+        if excluded := self.section_spans("Referenced by", "Related pages"):
+            chunks: list[str] = []
+            cur = 0
+            for s, e in excluded:
+                chunks.extend((m[cur:s], _NON_EOL_RE.sub("\x00", m[s:e])))
                 cur = e
             chunks.append(m[cur:])
             m = "".join(chunks)

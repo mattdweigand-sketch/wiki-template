@@ -6,7 +6,7 @@ You are the wiki maintainer. Own `wiki/`. [`wiki/domain.md`](wiki/domain.md) con
 
 ## Canonical operation
 
-`AGENTS.md` is the sole root entry map and task router. Read [`wiki/domain.md`](wiki/domain.md), then open only the selected workflow in `workflows/` and its **Load / Skip** files; ask what to do when no task was given. Bare `setup` routes to [`workflows/maintenance/setup.md`](workflows/maintenance/setup.md) only while `wiki/domain.md` placeholders remain. Use `_tools/wiki_lookup.py` (`index`, `content`, `glossary`) and `_tools/rebuild_index.py` instead of loading full `wiki/index.md` or `wiki/glossary.md` unless a task explicitly requires the full file.
+`AGENTS.md` is the sole root entry map and task router. Read [`wiki/domain.md`](wiki/domain.md), then open only the selected workflow in `workflows/` and its **Load / Skip** files; ask what to do when no task was given. Bare `setup` routes to [`workflows/maintenance/setup.md`](workflows/maintenance/setup.md) only while `wiki/domain.md` placeholders remain. Use `_tools/wiki_lookup.py` (`index`, `content`, `glossary`) and `_tools/wiki_ops.py` (`sync`, `index`, `backlinks`, `rotate-log`, `review-due`) instead of loading full `wiki/index.md` or `wiki/glossary.md` unless a task explicitly requires the full file.
 
 | Task | Direct workflow |
 |---|---|
@@ -20,13 +20,8 @@ You are the wiki maintainer. Own `wiki/`. [`wiki/domain.md`](wiki/domain.md) con
 | Lint the wiki (`wiki-lint`) | [`workflows/maintenance/lint.md`](workflows/maintenance/lint.md) |
 | Synthesize, eval, export, rotate log, review, refresh sourcing queue, or audit docs | [`workflows/maintenance/CONTEXT.md`](workflows/maintenance/CONTEXT.md) |
 
-<!-- wrapper-names:start -->
-The default wrapped workflows: `wiki-setup`, `wiki-ask`, `wiki-research`, `wiki-ingest`, `wiki-capture`, `wiki-lint`, `wiki-eval`, `wiki-promote`, `wiki-synthesize`, and `wiki-export`.
-<!-- wrapper-names:end -->
+Shortcut skills in `.agents/skills/wiki-*/SKILL.md` (`wiki-setup`, `wiki-ask`, `wiki-research`, `wiki-ingest`, `wiki-capture`, `wiki-lint`, `wiki-eval`, `wiki-promote`, `wiki-synthesize`, `wiki-export`) point directly to `wiki/domain.md` and `workflows/`; `_tools/lint.py` verifies their frontmatter, domain hop, and targets. Run all Python tools via `_tools/wiki-run python3 _tools/<tool>.py` (Python 3.13). `_meta/` holds factory references and schemas; `wiki/_state/` holds tracked corpus ledgers; `wiki/_archive/` holds rotated logs (never live instructions); `tmp/` is disposable scratch; `deliverables/` is gitignored output included in backups (never delete).
 
-Generated wrappers in `.agents/skills/` come from `_meta/wiki-wrapper-contract.json` (`_tools/wiki-run python3 _tools/render_wiki_wrappers.py --render` / `--check`); never hand-edit them. Run all Python tools via `_tools/wiki-run python3 _tools/<tool>.py` (Python 3.13). `_meta/` holds factory references and schemas; `wiki/_state/` holds tracked corpus ledgers; `wiki/_archive/` holds rotated logs (never live instructions); `tmp/` is disposable scratch; `deliverables/` is gitignored output included in backups (never delete).
-
-<!-- parity:enum key=entity-folders -->
 **Entity types:** analyses, concepts, decisions, sources
 
 Entity folders are created on demand when the first page of that type is added. Propose and register any new domain entity type in `_meta/entity-catalog.json` (and `_meta/schema.md` / `AGENTS.md`) before creating its folder.
@@ -43,7 +38,7 @@ Git commit history is the durable audit log; see [`_meta/references.md#approval-
 
 ## Corpus rules
 
-Entity filenames use lowercase kebab-case with no date prefix (`_tools/lint.py` owns structural checks). Internal links use `[[filename-without-extension]]`. `## Related pages` holds curated outbound links using labels from `_meta/schema-vocabularies.json`; `## Referenced by` is machine-owned by `_tools/rebuild_referenced_by.py` (never hand-edit). `_tools/rebuild_index.py` synchronizes `wiki/index.md`. Canonical terms live in `wiki/glossary.md`.
+Entity filenames use lowercase kebab-case with no date prefix (`_tools/lint.py` owns structural checks). Internal links use `[[filename-without-extension]]`. `## Related pages` holds curated outbound links using labels from `_meta/schema-vocabularies.json`; `## Referenced by` and `wiki/index.md` are machine-owned by `_tools/wiki_ops.py sync` (never hand-edit `## Referenced by`). Canonical terms live in `wiki/glossary.md`.
 
 ## Trust boundary
 

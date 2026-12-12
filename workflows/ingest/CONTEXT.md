@@ -30,12 +30,12 @@ If the source conflicts with an existing claim, resolve the narrow owner-page cl
 
 ## Step 4 — Create new entity pages
 
-Create warranted pages in governed entity folders using `_meta/schema.md`. Never create a `wiki/analyses/` page as an incidental ingest output (use [Analysis Capture](../research/analysis-capture.md)).
+Create warranted pages in governed entity folders using `_meta/schema.md`. Never create a `wiki/analyses/` page as an incidental ingest output (use [Saving an Analysis](../research/CONTEXT.md#saving-an-analysis)).
 
 ## Step 5 — Update wiki-wide files
 
 1. Check/update `wiki/glossary.md` via `wiki_lookup.py glossary` only for new or refined terms.
-2. Sync `wiki/index.md` via `_tools/wiki-run python3 _tools/rebuild_index.py` (`--set-summary` or frontmatter `summary:`). Use stable pointer language for live changing threads.
+2. Sync `wiki/index.md` via `_tools/wiki-run python3 _tools/wiki_ops.py index` (with `--set-summary` or frontmatter `summary:`) or the final `wiki_ops.py sync` below. Use stable pointer language for live changing threads.
 3. Update `wiki/overview.md` if the big picture shifts; link owner pages instead of copying volatile targets, prices, rates, dates, or stages.
 
 ## Step 6 — Stale-text sweep, log, rebuild, and lint
@@ -62,9 +62,7 @@ Contradictions flagged: ...
 Then rebuild and verify the logged tree in one pass:
 
 ```bash
-_tools/wiki-run python3 _tools/rebuild_index.py
-_tools/wiki-run python3 _tools/rebuild_referenced_by.py
-_tools/wiki-run python3 _tools/wiki_provenance.py live
+_tools/wiki-run python3 _tools/wiki_ops.py sync
 _tools/wiki-run python3 _tools/lint.py
 ```
 

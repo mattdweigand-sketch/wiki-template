@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavior tests for rebuild_referenced_by, rebuild_index, wiki_lookup, rotate_log, review_due, wrappers."""
+"""Behavior tests for wiki_ops.py (sync, index, backlinks, rotate-log, review-due), wiki_lookup.py, and live skills."""
 
 from __future__ import annotations
 
@@ -10,27 +10,37 @@ from datetime import date
 from pathlib import Path
 
 from eval_lib import REPO_ROOT, run_unittest
-import rebuild_index
-import rebuild_referenced_by
-import render_wiki_wrappers
-import review_due
-import rotate_log
+import lint
 import wiki_lookup
+import wiki_ops
 
 
 class OpsTests(unittest.TestCase):
-    def test_rebuild_referenced_by_no_phantom_edges(self) -> None:
+    def test_rebuild_backlinks_idempotent_and_no_phantom_edges(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            tmp_wiki = Path(td) / "wiki"
-            shutil.copytree(REPO_ROOT / "_tools/evals/fixtures/wiki-rebuild/wiki", tmp_wiki)
-            changed, counts = rebuild_referenced_by.rebuild_all(tmp_wiki)
+            wiki = Path(td) / "wiki"
+            (wiki / "concepts").mkdir(parents=True)
+            (wiki / "sources").mkdir(parents=True)
+            (wiki / "concepts/alpha.md").write_text(
+                "---\ntitle: Alpha\ntype: concept\n---\nLinks [[beta]] and `[[ghost]]`.\n"
+                "```md\n[[fenced]]\n```\n\n## Related pages\n\n- Related: [[gamma]]\n",
+                encoding="utf-8",
+            )
+            (wiki / "concepts/beta.md").write_text(
+                "---\ntitle: Beta\ntype: concept\n---\nBody.\n\n## Referenced by\n\n**concepts/**  [[stale]]\n",
+                encoding="utf-8",
+            )
+            (wiki / "sources/gamma.md").write_text("---\ntitle: Gamma\ntype: source\n---\nSummary.\n", encoding="utf-8")
+
+            changed, counts = wiki_ops.rebuild_backlinks(wiki)
             for page, text in changed.items():
                 page.write_text(text, encoding="utf-8")
-            changed2, _ = rebuild_referenced_by.rebuild_all(tmp_wiki)
-            self.assertEqual(changed2, {})
-            self.assertGreaterEqual(len(counts), 4)
+            self.assertEqual(counts[wiki / "concepts/beta.md"], 1)
+            self.assertNotIn("stale", (wiki / "concepts/beta.md").read_text("utf-8"))
+            self.assertIn("[[alpha]]", (wiki / "concepts/beta.md").read_text("utf-8"))
+            self.assertEqual(wiki_ops.rebuild_backlinks(wiki)[0], {})
 
-    def test_rebuild_index_and_ranked_lookup(self) -> None:
+    def test_sync_and_lookup_index_content_glossary_precision_and_resilience(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             (root / "_meta").mkdir(parents=True)
@@ -39,34 +49,57 @@ class OpsTests(unittest.TestCase):
             (root / "wiki/decisions").mkdir(parents=True)
             (root / "wiki/concepts").mkdir(parents=True)
             (root / "wiki/sources/z-article.md").write_text(
-                "---\ntitle: Vehicle Article\ntype: source\nsource_type: article\ncreated: 2026-05-01\nupdated: 2026-05-02\n"
-                "sources: [web: x]\ntags: [t]\nconfidence: high\n---\nMentions highlander briefly.\n",
+                "---\ntitle: Theater Waterfall\ntype: source\nsource_type: article\ncreated: 2026-05-01\nupdated: 2026-05-02\n"
+                "sources: [web: x]\ntags: [t]\nconfidence: high\n---\nMentions turbine, proof, theater, and waterfall.\n",
                 encoding="utf-8",
             )
             (root / "wiki/decisions/owner-choice.md").write_text(
                 "---\ntitle: Owner Decision\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n"
-                "Selected the 2018 highlander vehicle.\n",
+                "sources: [experience: self]\ntags: [hardware]\nconfidence: high\nagent_use_cases:\n  - turbine maintenance\n---\n"
+                "Selected the Mark-4 turbine and replaced the water heater.\n",
                 encoding="utf-8",
             )
-            (root / "wiki/concepts/highlander-guide.md").write_text(
-                "---\ntitle: 2018 Toyota Highlander Guide\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n"
+            (root / "wiki/concepts/turbine-guide.md").write_text(
+                "---\ntitle: Mark-4 Turbine Guide\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [roofing]\nconfidence: high\nagent_use_cases:\n  - x\n---\n"
                 "Maintenance schedule and service intervals.\n\n## Referenced by\n\n**concepts/**  [[oil-change]]\n",
                 encoding="utf-8",
             )
-            rendered, _, added, _, _ = rebuild_index.build_index_markdown(root)
+            (root / "wiki/concepts/broken-fm.md").write_text(
+                '---\ntitle: "unclosed\n---\nStill searchable prose without crashing.\n',
+                encoding="utf-8",
+            )
+            (root / "wiki/glossary.md").write_text(
+                "# Glossary\n\n## Core Terms\n\n### Proof Point\nEvidence that backs a claim.\n\n### Roof Deck\nStructural roof surface.\n",
+                encoding="utf-8",
+            )
+            rendered, _, added, _, _ = wiki_ops.build_index_markdown(root)
             self.assertEqual(
                 set(added),
-                {"concepts/highlander-guide.md", "decisions/owner-choice.md", "sources/z-article.md"},
+                {"concepts/broken-fm.md", "concepts/turbine-guide.md", "decisions/owner-choice.md", "sources/z-article.md"},
             )
             (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
 
-            out = wiki_lookup.lookup_wiki_content(root, "highlander")
-            self.assertIn("wiki/concepts/highlander-guide.md", out)
+            out = wiki_lookup.lookup_wiki_content(root, "turbine")
+            self.assertIn("wiki/concepts/turbine-guide.md", out)
             self.assertLess(out.index("wiki/decisions/owner-choice.md"), out.index("wiki/sources/z-article.md"))
-            out2 = wiki_lookup.lookup_wiki_content(root, "maintenance oil")
-            self.assertIn("closest partial matches", out2)
+
+            out_wh = wiki_lookup.lookup_wiki_content(root, "water heater")
+            self.assertIn("wiki/decisions/owner-choice.md", out_wh)
+            self.assertNotIn("z-article.md", out_wh)
+
+            out_uc = wiki_lookup.lookup_wiki_content(root, "hardware")
+            self.assertIn("wiki/decisions/owner-choice.md", out_uc)
+
+            out_ref = wiki_lookup.lookup_wiki_content(root, "maintenance oil")
+            self.assertIn("closest partial matches", out_ref)
+
+            idx_roof = wiki_lookup.lookup_wiki_index(root, "roof")
+            self.assertNotIn("z-article.md", idx_roof)
+
+            gl_roof = wiki_lookup.lookup_wiki_glossary(root, "roof")
+            self.assertIn("Roof Deck", gl_roof)
+            self.assertNotIn("Proof Point", gl_roof)
 
     def test_rotate_log_and_review_due(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -77,9 +110,9 @@ class OpsTests(unittest.TestCase):
                 for i in range(1, 25)
             )
             (root / "wiki/log.md").write_text("# Log\n\n" + entries, encoding="utf-8")
-            plan = rotate_log.build_plan(root, target_lines=40, rotation_date="2026-06-01")
+            plan = wiki_ops.build_rotation_plan(root, target_lines=40, rotation_date="2026-06-01")
             self.assertFalse(plan.no_op)
-            rotate_log.apply_plan(root, plan)
+            wiki_ops.apply_rotation_plan(root, plan)
             assert plan.archive_path is not None
             self.assertTrue(plan.archive_path.is_file())
             self.assertIn("wiki/_archive/wiki-log/", plan.archive_path.as_posix())
@@ -89,12 +122,12 @@ class OpsTests(unittest.TestCase):
                 "---\ntitle: D1\ntype: decision\nreview_by: 2026-05-01\n---\nBody.\n",
                 encoding="utf-8",
             )
-            due, bad = review_due.collect_due_reviews(root / "wiki", date(2026, 6, 1))
+            due, bad = wiki_ops.collect_due_reviews(root / "wiki", date(2026, 6, 1))
             self.assertEqual(len(due), 1)
             self.assertEqual(bad, [])
 
-    def test_live_wrappers_current(self) -> None:
-        self.assertEqual(render_wiki_wrappers.sync_wrappers(REPO_ROOT, check=True), [])
+    def test_live_workflow_links_and_skill_wrappers_valid(self) -> None:
+        self.assertEqual(lint._check_workflow_links(REPO_ROOT), [])
 
 
 if __name__ == "__main__":

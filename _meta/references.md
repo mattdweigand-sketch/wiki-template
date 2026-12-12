@@ -19,9 +19,9 @@ In `## Related pages`, use typed relationship labels when the relationship is cl
 | `Part of` | This page is a component of the linked larger system, project, or framework |
 | `Related` | Meaningful connection, but no stronger typed relationship fits |
 
-Format each item as `- Label: [[page]]`. Add or change labels only in `_meta/schema-vocabularies.json`; lint consumes that registry through `_tools/wiki_registries.py`. Existing untyped related links remain valid, but new or touched pages should prefer labels where they add signal.
+Format each item as `- Label: [[page]]`. Add or change labels only in `_meta/schema-vocabularies.json`; lint consumes that registry through `_tools/_fs.py`. Existing untyped related links remain valid, but new or touched pages should prefer labels where they add signal.
 
-When creating or updating a page, scan related pages for meaningful authored reciprocal links. Write those links only in `## Related pages`; never hand-edit `## Referenced by`, which `_tools/rebuild_referenced_by.py` regenerates. Specific authored-link prompts by entity type:
+When creating or updating a page, scan related pages for meaningful authored reciprocal links. Write those links only in `## Related pages`; never hand-edit `## Referenced by`, which `_tools/wiki_ops.py sync` regenerates. Specific authored-link prompts by entity type:
 
 | Entity | Links to |
 |---|---|
@@ -41,9 +41,9 @@ Full folder ownership lives in [`README.md`](../README.md#repo-structure) and co
 
 | Surface | Authority & Boundary |
 |---|---|
-| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas (`entity-catalog.json`, `schema-vocabularies.json`, `raw-buckets.json`, `wiki-wrapper-contract.json`). |
+| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas (`entity-catalog.json`, `schema-vocabularies.json`, `raw-buckets.json`). |
 | `wiki/_state/` | Tracked per-corpus ledgers: `raw-artifacts.json` (provenance) and `lint-adjudications.json` (settled Tier-2 suppressions). |
-| `wiki/_archive/` | Rotated historical slices of `wiki/log.md` (`_tools/rotate_log.py`) and archived historical records; never a live workflow route. |
+| `wiki/_archive/` | Rotated historical slices of `wiki/log.md` (`_tools/wiki_ops.py rotate-log`) and archived historical records; never a live workflow route. |
 | `tmp/` | Gitignored scratch (`tmp/backup-receipt.json`, `tmp/evidence-check/<run-id>/`, `tmp/wiki-export.zip`, `tmp/.ruff_cache/`, `tmp/.mypy_cache/`). |
 
 Use `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>" --folder <entity-folder>` to select catalog rows under [the research contract](../workflows/research/CONTEXT.md), `content --query "<keywords>" [--folder <entity-folder>]` to search cataloged entity bodies, and `glossary --query "<keywords>"` to inspect headed definitions in `wiki/glossary.md` without loading the entire file. All three return at most 12 results per call, support `--offset N`, and cap stdout at 12,000 characters. Content ranks entity pages ahead of `sources/`, prioritizes title matches, falls back to partial matches when multi-word AND returns nothing, and returns one matching line per page with title, section, original one-based line, and an exact source window of up to 500 characters (`MAX_RESULTS`, `MAX_OUTPUT_CHARS`, and `MAX_EXCERPT_CHARS` in `_tools/wiki_lookup.py`).
@@ -59,9 +59,7 @@ Canonical contract for the three gated boundaries (`analysis-capture`, `artifact
 3. After approval, write the exact approved files, then run post-apply verification:
 
 ```bash
-_tools/wiki-run python3 _tools/rebuild_index.py
-_tools/wiki-run python3 _tools/rebuild_referenced_by.py
-_tools/wiki-run python3 _tools/lint.py --tier1
+_tools/wiki-run python3 _tools/wiki_ops.py sync --lint
 ```
 
 New `wiki/analyses/` pages may only be created via `analysis-capture` (synthesizing 3+ pages with durable context value). Existing analyses may be updated via `artifact-promotion` or `synthesis-promotion`. Git commit history is the durable audit log.
@@ -70,7 +68,7 @@ New `wiki/analyses/` pages may only be created via `analysis-capture` (synthesiz
 
 ## Atomic File & Capture Boundaries
 
-`_tools/_fs.py` owns canonical repo-path containment (`validate_repo_path`, `resolve_repo_path`) and same-directory temp-file atomic writes (`atomic_write_bytes`). Log rotation (`_tools/rotate_log.py`), index rebuilds (`_tools/rebuild_index.py`), backlink rebuilds (`_tools/rebuild_referenced_by.py`), evidence runs (`_tools/wiki_evidence.py`), and backup receipts (`_tools/backup.py`) share these primitives.
+`_tools/_fs.py` owns canonical repo-path containment (`validate_repo_path`, `resolve_repo_path`) and same-directory temp-file atomic writes (`atomic_write_bytes`). `_tools/wiki_ops.py` (`sync`, `index`, `backlinks`, `rotate-log`), evidence runs (`_tools/wiki_evidence.py`), and backup receipts (`_tools/backup.py`) share these primitives.
 
 Compiled-page recompile review is handled through `/wiki-lint` and [`workflows/maintenance/lint.md`](../workflows/maintenance/lint.md) as a Tier-2 review prompt, not an automatic page rewrite.
 
@@ -83,7 +81,7 @@ The wiki separates deterministic capture approval from prose judgment (canonical
 
 ## Naming Disambiguation
 
-`.agents/skills/` — generated shortcut wrappers pointing agents at canonical `workflows/`.
+`.agents/skills/` — shortcut wrappers pointing agents at `wiki/domain.md` and canonical `workflows/`.
 
 `workflows/` — vendor-neutral process files that tell any agent how to run wiki workflows, grouped into the `ingest/`, `research/`, and `maintenance/` workspaces.
 

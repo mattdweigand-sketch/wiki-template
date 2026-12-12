@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 from eval_lib import REPO_ROOT, run_unittest
+from _fs import sha256_bytes
+from _wiki_parse import ParsedPage, get_entity_pages
 import lint
 import lint_signals
 
@@ -23,20 +25,39 @@ def _write(root: Path, rel: str, text: str) -> Path:
 
 
 def _make_mini_wiki(root: Path) -> None:
-    _write(root, "AGENTS.md", "# Agents\nSee [ingest](workflows/ingest/CONTEXT.md).\n")
+    _write(root, "AGENTS.md", "# Agents\n\n## Trust boundary\n\nSee [ingest](workflows/ingest/CONTEXT.md#step-1--read).\n")
     _write(root, "README.md", "# Readme\n")
     _write(root, "LICENSE", "MIT\n")
-    _write(root, "workflows/ingest/CONTEXT.md", "# Ingest\n")
+    _write(root, "workflows/ingest/CONTEXT.md", "# Ingest\n\n## Step 1 — Read\n")
+    _write(
+        root,
+        ".agents/skills/wiki-ingest/SKILL.md",
+        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nRead `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`.\n',
+    )
     (root / "_meta").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "_meta/entity-catalog.json", root / "_meta/entity-catalog.json")
+    for reg in ("entity-catalog.json", "schema-vocabularies.json"):
+        shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
     _write(root, "_meta/schema.md", "# Schema\n")
-    _write(root, "_meta/references.md", "# References\nSee [ingest](../workflows/ingest/CONTEXT.md).\n")
+    _write(root, "_meta/references.md", "# References\nSee [ingest](../workflows/ingest/CONTEXT.md#step-1--read).\n")
     _write(root, "_meta/raw-buckets.json", json.dumps({"description": "b", "buckets": {"notes": "n"}}))
     _write(root, "wiki/_state/lint-adjudications.json", json.dumps({"accepted_orphans": []}))
     _write(root, "wiki/domain.md", "---\nstatus: configured\n---\n# Domain\n")
+    raw_bytes = b"The exact quoted sentence from the raw source file appears verbatim here.\n"
     (root / "raw/notes").mkdir(parents=True, exist_ok=True)
     _write(root, "raw/notes/.gitkeep", "")
-    _write(root, "raw/notes/sample.md", "The exact quoted sentence from the raw source file appears verbatim here.\n")
+    (root / "raw/notes/sample.md").write_bytes(raw_bytes)
+    _write(
+        root,
+        "wiki/_state/raw-artifacts.json",
+        json.dumps({
+            "schema_version": 1,
+            "artifacts": [{
+                "captured_at": "2026-05-01",
+                "source_slug": "sample-source",
+                "files": [{"path": "raw/notes/sample.md", "size": len(raw_bytes), "sha256": sha256_bytes(raw_bytes)}],
+            }],
+        }),
+    )
     _write(
         root,
         "wiki/sources/sample-source.md",
@@ -53,7 +74,7 @@ def _make_mini_wiki(root: Path) -> None:
         "---\n"
         "title: Alpha Concept\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-15\n"
         "sources: [sample-source]\ntags: [test]\nconfidence: high\nagent_use_cases:\n  - testing\n---\n\n"
-        "Alpha states \"The exact quoted sentence from the raw source file appears verbatim here\" (source: [[sample-source]]).\n"
+        'Alpha states "The exact quoted sentence from the raw source file appears verbatim here" (source: [[sample-source]]).\n'
         + ("Additional grounded explanation to stay well above eighty words. " * 12) + "\n\n"
         "## Open questions / gaps\n\n- None.\n\n"
         "## Related pages\n\n- Derived from: [[sample-source]]\n",
@@ -70,43 +91,63 @@ def _make_mini_wiki(root: Path) -> None:
 
 
 class LintTests(unittest.TestCase):
-    def _run_in(self, root: Path) -> tuple[lint.LintFailures, dict[str, list[lint_signals.Tier2Item]]]:
+    def _run_in(
+        self, root: Path, *, provenance_view: str = "none", preloaded: bool = False
+    ) -> tuple[lint.LintFailures, dict[str, list[lint_signals.Tier2Item]]]:
         old = Path.cwd()
         try:
             os.chdir(root)
-            t1, parsed, meta = lint.run_tier1_lint(provenance_view="none")
-            pages = sorted(parsed)
-            t2, _ = lint_signals.run_tier2_lint(pages, lint.load_adjudications(parsed), parsed_pages=parsed, meta_texts=meta)
+            pre = {p: ParsedPage(p, p.read_text("utf-8")) for p in get_entity_pages(Path("wiki"))} if preloaded else None
+            t1, parsed, meta = lint.run_tier1_lint(provenance_view=provenance_view, parsed_pages=pre)
+            t2, _ = lint_signals.run_tier2_lint(sorted(parsed), lint.load_adjudications(parsed), parsed_pages=parsed, meta_texts=meta)
             return t1, t2
         finally:
             os.chdir(old)
 
-    def test_clean_fixture_passes_tier1_and_detects_recompile(self) -> None:
+    def test_clean_fixture_and_preloaded_live_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _make_mini_wiki(root)
-            t1, t2 = self._run_in(root)
+            t1, t2 = self._run_in(root, provenance_view="live", preloaded=True)
             self.assertEqual(t1, [])
             self.assertEqual(len(t2["recompile_candidates"]), 1)
             self.assertEqual(t2["quote_mismatch"], [])
 
-    def test_tier1_catches_dangling_link_bad_citation_broken_link_and_unconfigured_domain(self) -> None:
+    def test_tier1_catches_dangling_citation_anchor_wrapper_domain_root_and_authority(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _make_mini_wiki(root)
             _write(root, "wiki/domain.md", "---\nstatus: template\n---\n# Domain\n")
-            _write(root, "AGENTS.md", "# Agents\nBroken [missing](workflows/missing.md).\n")
+            _write(root, "CLAUDE.md", "forbidden root file\n")
+            _write(root, "AGENTS.md", "# Agents\nBroken [a](workflows/ingest/CONTEXT.md#missing-anchor) and [b](workflows/missing.md).\n")
+            _write(root, ".agents/skills/wiki-ingest/SKILL.md", "---\nname: unclosed\nno closing fence\n")
             p = root / "wiki/concepts/alpha-concept.md"
-            p.write_text(
-                p.read_text("utf-8") + "\nBad [[nope]] and (source: [[sample-source]], [[nope]]).\n",
-                encoding="utf-8",
+            txt = p.read_text("utf-8").replace(
+                "confidence: high",
+                "confidence: high\nauthority_kind: raw-source\nauthority_freshness: predictive",
             )
+            txt = txt.replace(
+                "## Open questions / gaps",
+                "Bad [[nope]] and (source: [[sample-source]], [[nope]]).\n\n## Open questions / gaps",
+            )
+            p.write_text(txt, encoding="utf-8")
             t1, _ = self._run_in(root)
             checks = {c for c, _, _ in t1}
-            self.assertIn("entity-configuration", checks)
-            self.assertIn("workflow-link", checks)
-            self.assertIn("dangling-link", checks)
-            self.assertIn("citation-tag", checks)
+            for expected in (
+                "entity-configuration", "repo-structure", "workflow-link", "skill-wrapper",
+                "dangling-link", "citation-tag", "authority-ref-required", "predictive-review-enrollment",
+            ):
+                self.assertIn(expected, checks)
+
+    def test_source_repo_references_rejects_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            refs, errs = lint.source_repo_references("raw/notes/sample.md", repo_root=root)
+            self.assertEqual(errs, [])
+            self.assertEqual(refs, [("raw", "raw/notes/sample.md")])
+            _, bad_errs = lint.source_repo_references("../escape.md", repo_root=root)
+            self.assertTrue(bad_errs)
 
     def test_tier2_catches_quote_mismatch_volatile_glossary_and_review_due(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -24,4 +24,4 @@ Use this workflow only when the user explicitly invokes `wiki-research`, `$wiki-
 5. Draft after the run passes. Bind every returned statement to one or more verified claim IDs. Put page and source citations beside the statement.
 6. Give the draft and named claims to a fresh reviewer. The reviewer checks support, scope, conflation, citation fit, and flagged source claims.
 7. Return only statements marked `VERIFIED`. Remove or mark gaps, contradictions, and flagged claims.
-8. If the user asks to file the result, use [Analysis Capture](analysis-capture.md).
+8. If the user asks to file the result, follow [Saving an Analysis](CONTEXT.md#saving-an-analysis).

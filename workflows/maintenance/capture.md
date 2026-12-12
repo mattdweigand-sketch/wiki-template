@@ -18,16 +18,19 @@ Neither capture route requires the approval gate unless it is being applied as p
    - **Decision:** the decision made; the reasoning; alternatives rejected and why; the date; when to revisit (consider a `review_by` date, which enrolls it in the outcome-review loop); entities affected.
    - **Experience:** what happened; what was learned; what would be done differently; when it occurred; what it connects to.
 3. Cross-link from affected or related entity pages back to this page.
-4. Synchronize `wiki/index.md` via `_tools/wiki-run python3 _tools/rebuild_index.py --set-summary <folder/page.md> "<summary>"` (or frontmatter `summary:`).
-5. Run `_tools/wiki-run python3 _tools/rebuild_referenced_by.py`. It applies changed generated sections with guarded per-page atomic writes. Rerun it after interruption until it reports no changes.
-6. Run `_tools/wiki-run python3 _tools/lint.py --tier1`.
-7. Append to `wiki/log.md`:
+4. Synchronize `wiki/index.md` and `## Referenced by` (optional `--set-summary <folder/page.md> "<summary>"` or frontmatter `summary:`) and run Tier-1 lint:
+
+   ```bash
+   _tools/wiki-run python3 _tools/wiki_ops.py sync --lint
+   ```
+
+5. Append to `wiki/log.md`:
 
 ```text
 ## [YYYY-MM-DD] decision | <summary>     (or: experience | <summary>)
 Page created/updated: <path>
 Affects/Connects to: ...
-Verification: rebuild_referenced_by.py, lint.py --tier1
+Verification: wiki_ops.py sync --lint
 ```
 
-8. Run `_tools/wiki-run python3 _tools/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.
+6. Run `_tools/wiki-run python3 _tools/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.

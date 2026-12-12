@@ -7,4 +7,4 @@ description: "Run the wiki lint workflow, including its verifier-agent evidence 
 
 Run `wiki-lint` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/lint.md`, and follow the routed Load / Skip list exactly.
 Invoking this wrapper authorizes only the lint workflow's verifier-agent evidence check.
-This wrapper is generated from `_meta/wiki-wrapper-contract.json`; canonical behavior lives in `workflows/`.
+Canonical behavior lives in `workflows/`.
