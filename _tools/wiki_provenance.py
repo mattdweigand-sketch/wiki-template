@@ -183,7 +183,7 @@ def _parse_manifest_bytes(content: bytes) -> tuple[list[dict[str, Any]], list[st
         data = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return [], [f"{MANIFEST_PATH}: invalid JSON: {exc}"]
-    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("artifacts"), list):
+    if not isinstance(data, dict) or not is_strict_int(data.get("schema_version")) or data["schema_version"] != 1 or not isinstance(data.get("artifacts"), list):
         return [], [f"{MANIFEST_PATH}: expected schema_version 1 with artifacts list"]
     return data["artifacts"], []
 
@@ -461,8 +461,8 @@ def load_live_provenance_snapshot(
         only_raw = {
             m["path"]
             for a in all_arts
-            if isinstance(a, dict) and a.get("source_slug") in wanted
-            for m in a.get("files", ())
+            if isinstance(a, dict) and a.get("source_slug") in wanted and isinstance(a.get("files"), list)
+            for m in a["files"]
             if isinstance(m, dict) and isinstance(m.get("path"), str)
         }
     raw_digests, raw_issues = _disk_raw_digests(root, only_paths=only_raw)

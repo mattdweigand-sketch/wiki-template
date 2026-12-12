@@ -379,9 +379,9 @@ def receipt_status(receipt_path: Path, max_age_days: int = 30) -> tuple[str, str
         dest_id = data.get("destination_id") or data.get("destination")
         if not isinstance(dest_id, str) or not dest_id.startswith("sha256:") or not SHA256_RE.fullmatch(dest_id[7:]):
             raise ValueError("invalid destination")
-        ts, sha = str(data["verified_at"]), str(data["content_sha256"])
-        if not SHA256_RE.fullmatch(sha):
-            raise ValueError("invalid content_sha256")
+        ts, sha = data.get("verified_at"), data.get("content_sha256")
+        if not isinstance(ts, str) or not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
+            raise ValueError("invalid verified_at or content_sha256")
         verified = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return "invalid", f"invalid backup receipt: {exc}"

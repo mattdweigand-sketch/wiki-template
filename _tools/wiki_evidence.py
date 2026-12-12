@@ -235,7 +235,12 @@ def create_evidence_sample(repo_root: Path, run_id: str, requested_count: int = 
     prov = load_live_provenance_snapshot(root, target_slugs=needed)
     cache: dict[str, dict[str, Any]] = {}
     for c in chosen:
-        c["source_closure"] = [cache.setdefault(s, _resolve_closure(root, prov, s, pages)) for s in c["cited_slugs"]]
+        closures: list[dict[str, Any]] = []
+        for s in c["cited_slugs"]:
+            if s not in cache:
+                cache[s] = _resolve_closure(root, prov, s, pages)
+            closures.append(cache[s])
+        c["source_closure"] = closures
 
     payload: dict[str, Any] = {
         "schema_version": 1, "run_id": run_id,
@@ -330,7 +335,7 @@ def publish_evidence_batches(repo_root: Path, run_dir: Path, batch_count: int) -
             bid = f"batch-{idx:02d}"
             batch = {"schema_version": 1, "run_id": sample["run_id"], "manifest_sha256": sample["manifest_sha256"], "batch_id": bid, "item_count": len(b_items), "items": b_items}
             _write_json(bdir / f"{bid}.json", batch)
-            (pdir / f"{bid}.md").write_text(render_prompt(batch), encoding="utf-8")
+            atomic_write_bytes(pdir / f"{bid}.md", render_prompt(batch).encode("utf-8"), mode=0o600)
     except OSError as exc:
         shutil.rmtree(bdir, ignore_errors=True)
         shutil.rmtree(pdir, ignore_errors=True)
@@ -347,7 +352,8 @@ def _check_snapshot(repo_root: Path, sample: dict[str, Any]) -> list[str]:
             cpath = resolve_repo_path(c["path"], repo_root=repo_root, allowed_prefixes=("wiki",))
             data = (repo_root / cpath).read_bytes()
             lines = markdown_lines(data.decode("utf-8"))
-            if sha256_bytes(data) != c["file_sha256"] or c["line_number"] > len(lines) or lines[c["line_number"] - 1] != c["line_text"]:
+            ln = c["line_number"]
+            if sha256_bytes(data) != c["file_sha256"] or not is_strict_int(ln) or ln < 1 or ln > len(lines) or lines[ln - 1] != c["line_text"]:
                 return [f"STALE SNAPSHOT: claim changed: {cpath}:{c['line_number']}"]
             for sc in c["source_closure"]:
                 spath = resolve_repo_path(sc["source_path"], repo_root=repo_root, allowed_prefixes=("wiki", "_meta"))
@@ -440,6 +446,8 @@ def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidati
         errors.append("expected exactly 1 plant item across batches")
 
     item_by_id = {it["item_id"]: it for it in all_items}
+    if len(item_by_id) != len(all_items):
+        errors.append("duplicate item_id across batches")
     returned: Counter[str] = Counter()
     plant_verdict: str | None = None
     real_verdicts: list[str] = []

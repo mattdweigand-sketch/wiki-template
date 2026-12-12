@@ -128,7 +128,8 @@ def resolve_repo_path(
     require_file: bool = True,
 ) -> str:
     """Validate syntax, scope, and symlink containment under repo_root."""
-    canonical = validate_repo_path(value, allowed_prefixes=allowed_prefixes, allowed_root_files=allowed_root_files)
+    prefixes = tuple(allowed_prefixes)
+    canonical = validate_repo_path(value, allowed_prefixes=prefixes, allowed_root_files=allowed_root_files)
     root = repo_root.resolve()
     cand = root.joinpath(*canonical.split("/"))
     if cand.is_symlink():
@@ -143,7 +144,7 @@ def resolve_repo_path(
         resolved = cand.parent.resolve()
     if not resolved.is_relative_to(root):
         raise RepoPathError(f"path escapes repository root: {canonical}")
-    for prefix in allowed_prefixes:
+    for prefix in prefixes:
         if canonical.startswith(prefix + "/"):
             anchor = root.joinpath(*prefix.split("/"))
             if anchor.is_symlink() or (anchor.exists() and not resolved.is_relative_to(anchor.resolve())):
