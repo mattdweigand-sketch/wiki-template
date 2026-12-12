@@ -103,8 +103,10 @@ class DurableFilesTests(unittest.TestCase):
             self.assertFalse(new_dir.exists())
             self.assertFalse((root / "z.txt").exists())
 
-            # On-demand parent creation succeeds when no fault occurs, and rejects paths outside root.
-            df.atomic_write_batch(root, {"newdir/ok.txt": b"hello"}, create_parents=[new_dir])
+            # On-demand parent creation succeeds (including via unresolved symlinked root) and rejects outside root.
+            root_alias = Path(tmp) / "root-link"
+            os.symlink(root, root_alias)
+            df.atomic_write_batch(root_alias, {"newdir/ok.txt": b"hello"}, create_parents=[root_alias / "newdir"])
             self.assertEqual((new_dir / "ok.txt").read_bytes(), b"hello")
             with self.assertRaises(df.DurableFileError):
                 df.atomic_write_batch(root, {"a.txt": b"x"}, create_parents=[root.parent / "outside"])

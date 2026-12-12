@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -136,6 +137,30 @@ class CaptureGateAndLedgerTests(unittest.TestCase):
             }))
             with self.assertRaises(cg.DurableFileError):
                 cg.create_capture_proposal(root, "tmp/bad-folder.json", "tmp/bad-folder-prop.json")
+
+            # Dangling symlink at a governed folder and symlinked entity-catalog.json are rejected.
+            os.symlink(root / "nonexistent-target", root / "wiki/analyses")
+            _write(root / "tmp/sym-analysis.json", json.dumps({
+                "schema_version": 1, "capture_boundary": "analysis-capture", "purpose": "Dangling symlink folder",
+                "qualification": _qual(syn=4, life=True),
+                "primary_destination": "wiki/analyses/sym.md",
+                "targets": [{"destination": "wiki/analyses/sym.md", "staged_path": "tmp/long.md"}],
+            }))
+            with self.assertRaises(cg.DurableFileError):
+                cg._check_destination_parent(root, "wiki/analyses/sym.md")
+            with self.assertRaises((cg.DurableFileError, cg.RepoPathError)):
+                cg.create_capture_proposal(root, "tmp/sym-analysis.json", "tmp/sym-prop.json")
+            (root / "wiki/analyses").unlink()
+
+            cat_backup = (root / "_meta/entity-catalog.json").read_bytes()
+            ext_cat = Path(td.name) / "ext-catalog.json"
+            ext_cat.write_bytes(cat_backup)
+            (root / "_meta/entity-catalog.json").unlink()
+            os.symlink(ext_cat, root / "_meta/entity-catalog.json")
+            with self.assertRaises(cg.CaptureProposalError):
+                cg.create_capture_proposal(root, "tmp/sym-analysis.json", "tmp/sym-cat-prop.json")
+            (root / "_meta/entity-catalog.json").unlink()
+            (root / "_meta/entity-catalog.json").write_bytes(cat_backup)
 
             # Valid artifact-promotion updating existing page succeeds.
             _write(root / "tmp/promo-ok.json", json.dumps({

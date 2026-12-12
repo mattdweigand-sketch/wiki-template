@@ -19,7 +19,7 @@ from _durable_files import fsync_directory
 from _repo_paths import registry_relpath
 from check_document_reachability import document_reachability_problems
 from export_wiki import verify_backup_archive
-from render_wiki_wrappers import ContractError, render_all
+from render_wiki_wrappers import wrapper_parity_problems
 from wiki_registries import (
     CatalogError,
     SchemaVocabularyError,
@@ -175,11 +175,7 @@ def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[s
     if ledger_problems:
         errors.append("restored capture ledger check failed: " + "; ".join(ledger_problems[:5]))
 
-    try:
-        wrapper_problems = render_all(root, check=True)
-    except ContractError as exc:
-        wrapper_problems = [str(exc)]
-    if wrapper_problems:
+    if wrapper_problems := wrapper_parity_problems(root):
         errors.append("restored wrapper parity check failed: " + "; ".join(wrapper_problems[:5]))
 
     errors.extend(

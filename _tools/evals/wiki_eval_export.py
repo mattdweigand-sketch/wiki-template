@@ -167,6 +167,16 @@ class ExportRestoreReceiptTests(unittest.TestCase):
             os.symlink(dest / "README.md", dest / "evil-link")
             sym_errs = rst.verify_restored_wiki_tree(dest, manifest)
             self.assertTrue(any("symlink" in e or "evil-link" in e for e in sym_errs), sym_errs)
+            (dest / "evil-link").unlink()
+
+            # Regression (S1): unexpected wiki-* wrapper in restored backup fails restore_backup_archive.
+            _write(root / ".agents/skills/wiki-rogue/SKILL.md", "---\nname: wiki-rogue\ndescription: x\n---\n")
+            rogue_zip = Path(td.name) / "rogue-wrapper.zip"
+            exp.build_zip(root, rogue_zip, exp.export_files(root, rogue_zip))
+            with self.assertRaises(rst.RestoreError) as rogue_ctx:
+                rst.restore_backup_archive(rogue_zip, Path(td.name) / "rogue-dest")
+            self.assertIn("wrapper parity", str(rogue_ctx.exception))
+            shutil.rmtree(root / ".agents/skills/wiki-rogue")
 
             # Archive safety matrix (S9): assert specific safety error substring for every defect.
             with warnings.catch_warnings():
