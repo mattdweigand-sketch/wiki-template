@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Simple, atomic POSIX file and batch-replacement primitives."""
+"""Atomic POSIX file/batch-replacement primitives and strict JSON parsing."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -15,13 +16,39 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_UNSET = object()
 
 
 class DurableFileError(OSError):
     """A filesystem entry or atomic replacement violated the safety contract."""
 
 
-_UNSET = object()
+class DuplicateJsonKeyError(ValueError):
+    """A JSON object repeated a key that strict parsing must reject."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"duplicate JSON key: {key}")
+
+
+def reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build one JSON object while rejecting repeated keys at every depth."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateJsonKeyError(key)
+        result[key] = value
+    return result
+
+
+def load_strict_json_text(text: str) -> object:
+    """Parse UTF-8 JSON text while rejecting duplicate keys at every depth."""
+    return json.loads(text, object_pairs_hook=reject_duplicate_json_keys)
+
+
+def load_strict_json(path: Path) -> object:
+    """Read UTF-8 JSON from path, rejecting duplicate keys at every depth."""
+    return load_strict_json_text(path.read_text(encoding="utf-8"))
 
 
 def is_strict_int(value: object) -> bool:
@@ -29,16 +56,19 @@ def is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _validate_mode(mode: object) -> int:
+    if not is_strict_int(mode) or not 0 <= mode <= 0o7777:  # type: ignore[operator]
+        raise DurableFileError(f"invalid permission mode: {mode!r}")
+    return int(mode)  # type: ignore[arg-type]
+
+
 def sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
 def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(chunk_size), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256", _bufsize=chunk_size).hexdigest()
 
 
 def _open_nofollow_flags(base: int) -> int:
@@ -47,25 +77,23 @@ def _open_nofollow_flags(base: int) -> int:
     return base | getattr(os, "O_CLOEXEC", 0) | os.O_NOFOLLOW
 
 
+def _check_real_dir(path: Path, label: str = "parent directory") -> None:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise DurableFileError(f"{label} missing or unreadable: {path}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise DurableFileError(f"{label} is a symlink or not a directory: {path}")
+
+
 def require_safe_parent(path: Path, *, root: Path | None = None) -> Path:
-    """Verify path.parent (and every ancestor below root, when given) is a real directory, not a symlink."""
+    """Verify path.parent (and every ancestor below root, when given) is a real directory."""
     parent = Path(os.path.abspath(path)).parent
     if root is None:
-        try:
-            info = parent.lstat()
-        except OSError as exc:
-            raise DurableFileError(f"parent directory missing or unreadable: {parent}: {exc}") from exc
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise DurableFileError(f"parent is a symlink or not a directory: {parent}")
+        _check_real_dir(parent)
         return parent
-
     stop = Path(os.path.abspath(root))
-    try:
-        root_info = stop.lstat()
-    except OSError as exc:
-        raise DurableFileError(f"root directory missing or unreadable: {stop}: {exc}") from exc
-    if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
-        raise DurableFileError(f"root is a symlink or not a directory: {stop}")
+    _check_real_dir(stop, "root directory")
     try:
         rel_parts = parent.relative_to(stop).parts
     except ValueError as exc:
@@ -73,12 +101,7 @@ def require_safe_parent(path: Path, *, root: Path | None = None) -> Path:
     current = stop
     for part in rel_parts:
         current = current / part
-        try:
-            info = current.lstat()
-        except OSError as exc:
-            raise DurableFileError(f"parent directory missing or unreadable: {current}: {exc}") from exc
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise DurableFileError(f"parent is a symlink or not a directory: {current}")
+        _check_real_dir(current)
     return parent
 
 
@@ -124,24 +147,20 @@ def read_regular_bytes(
             raise DurableFileError(f"not a regular file: {path}")
         if info.st_nlink != 1:
             raise DurableFileError(f"hardlinked file is not permitted: {path}")
-        chunks: list[bytes] = []
-        while True:
-            chunk = os.read(fd, 1024 * 1024)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return b"".join(chunks), info
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            return stream.read(), info
     except OSError as exc:
         if isinstance(exc, DurableFileError):
             raise
         raise DurableFileError(f"cannot read regular file {path}: {exc}") from exc
     finally:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
 
 
 def fsync_directory(path: Path) -> None:
     """Flush directory metadata updates to stable storage."""
-    require_safe_parent(path / "_probe")
     flags = _open_nofollow_flags(os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
         fd = os.open(path, flags)
@@ -169,12 +188,6 @@ def stable_lock(lock_path: Path) -> Iterator[None]:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise DurableFileError(f"lockfile must be a single-link regular file: {lock_path}")
-        try:
-            current = lock_path.lstat()
-        except OSError as exc:
-            raise DurableFileError(f"lockfile disappeared while locking: {lock_path}") from exc
-        if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
-            raise DurableFileError(f"lockfile inode changed before flock: {lock_path}")
         fcntl.flock(fd, fcntl.LOCK_EX)
         locked = True
         try:
@@ -192,6 +205,52 @@ def stable_lock(lock_path: Path) -> Iterator[None]:
             os.close(fd)
 
 
+def _write_all_and_fsync(fd: int, path: Path, content: bytes, mode: int) -> None:
+    os.fchmod(fd, mode)
+    view = memoryview(content)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise DurableFileError(f"zero-progress write for {path}")
+        view = view[written:]
+    os.fsync(fd)
+
+
+def _unlink_quiet(path: Path | None) -> None:
+    if path is not None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def exclusive_write_bytes(
+    path: Path, content: bytes, *, mode: int = 0o600, root: Path | None = None
+) -> str:
+    """Exclusively create and fsync a new file at path without overwriting or following symlinks."""
+    if not isinstance(content, bytes):
+        raise TypeError("content must be bytes")
+    mode = _validate_mode(mode)
+    target = Path(os.path.abspath(path))
+    require_safe_parent(target, root=root)
+    flags = _open_nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    try:
+        fd = os.open(target, flags, mode)
+    except FileExistsError as exc:
+        raise DurableFileError(f"target already exists: {path}") from exc
+    except OSError as exc:
+        raise DurableFileError(f"cannot create {path}: {exc}") from exc
+    try:
+        _write_all_and_fsync(fd, target, content, mode)
+    except BaseException:
+        os.close(fd)
+        _unlink_quiet(target)
+        raise
+    os.close(fd)
+    fsync_directory(target.parent)
+    return sha256_bytes(content)
+
+
 def _write_temp_sibling(path: Path, content: bytes, mode: int) -> Path:
     parent = path.parent
     flags = _open_nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_EXCL)
@@ -204,20 +263,10 @@ def _write_temp_sibling(path: Path, content: bytes, mode: int) -> Path:
         except OSError as exc:
             raise DurableFileError(f"cannot create temporary file in {parent}: {exc}") from exc
         try:
-            os.fchmod(fd, mode)
-            view = memoryview(content)
-            while view:
-                written = os.write(fd, view)
-                if written <= 0:
-                    raise DurableFileError(f"zero-progress write for {path}")
-                view = view[written:]
-            os.fsync(fd)
+            _write_all_and_fsync(fd, path, content, mode)
             return candidate
         except BaseException:
-            try:
-                os.unlink(candidate)
-            except OSError:
-                pass
+            _unlink_quiet(candidate)
             raise
         finally:
             os.close(fd)
@@ -231,12 +280,12 @@ def atomic_replace_bytes(
     mode: int = 0o600,
     expected_sha256: str | None | object = _UNSET,
     root: Path | None = None,
+    sync_parent: bool = True,
 ) -> str:
     """Atomically write and fsync bytes into path via a same-directory temp file."""
     if not isinstance(content, bytes):
         raise TypeError("content must be bytes")
-    if not isinstance(mode, int) or isinstance(mode, bool) or not 0 <= mode <= 0o7777:
-        raise DurableFileError(f"invalid permission mode: {mode!r}")
+    mode = _validate_mode(mode)
     target = Path(os.path.abspath(path))
     require_safe_parent(target, root=root)
     if expected_sha256 is not _UNSET:
@@ -247,29 +296,42 @@ def atomic_replace_bytes(
         elif current is None or sha256_bytes(current) != expected_sha256:
             raise DurableFileError(f"target preimage changed before write: {path}")
     else:
-        try:
-            existing = target.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
-                raise DurableFileError(f"refusing to replace non-regular or hardlinked target: {path}")
-    temp_path = _write_temp_sibling(target, content, mode)
+        require_single_link_regular(target, allow_missing=True)
+    temp_path: Path | None = _write_temp_sibling(target, content, mode)
     try:
         os.replace(temp_path, target)
-        temp_path = None  # type: ignore[assignment]
-        fsync_directory(target.parent)
+        temp_path = None
+        if sync_parent:
+            fsync_directory(target.parent)
         return sha256_bytes(content)
     except OSError as exc:
         if isinstance(exc, DurableFileError):
             raise
         raise DurableFileError(f"atomic replacement failed for {path}: {exc}") from exc
     finally:
-        if temp_path is not None:
+        _unlink_quiet(temp_path)
+
+
+def _normalize_create_parents(root: Path, repo_root: Path, create_parents: Iterable[Path] | None) -> set[Path]:
+    allowed: set[Path] = set()
+    if create_parents is None:
+        return allowed
+    raw_root = Path(os.path.abspath(root))
+    for raw_parent in create_parents:
+        candidate = Path(os.path.abspath(raw_parent))
+        rel_path: Path | None = None
+        for base in (repo_root, raw_root):
             try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+                rel_path = candidate.relative_to(base)
+                break
+            except ValueError:
+                continue
+        if rel_path is None:
+            raise DurableFileError(f"create_parents path is outside root {repo_root}: {raw_parent}")
+        if not rel_path.parts:
+            raise DurableFileError(f"create_parents cannot target root: {raw_parent}")
+        allowed.add(repo_root / rel_path)
+    return allowed
 
 
 def atomic_write_batch(
@@ -286,30 +348,16 @@ def atomic_write_batch(
     """Stage and atomically install a multi-file batch with preimage checks and rollback."""
     if not outputs:
         return
-    raw_root = Path(os.path.abspath(root))
+    if output_modes:
+        if extra := sorted(set(output_modes) - set(outputs)):
+            raise DurableFileError(f"output_modes contains unknown target(s): {', '.join(extra)}")
+        for mode in output_modes.values():
+            _validate_mode(mode)
     repo_root = root.resolve()
-    allowed_create_parents: set[Path] = set()
-    if create_parents is not None:
-        for raw_parent in create_parents:
-            candidate = Path(os.path.abspath(raw_parent))
-            rel_path: Path | None = None
-            for base in (repo_root, raw_root):
-                try:
-                    rel_path = candidate.relative_to(base)
-                    break
-                except ValueError:
-                    continue
-            if rel_path is None:
-                raise DurableFileError(
-                    f"create_parents path is outside root {repo_root}: {raw_parent}"
-                )
-            if not rel_path.parts:
-                raise DurableFileError(f"create_parents cannot target root: {raw_parent}")
-            allowed_create_parents.add(repo_root / rel_path)
-
+    allowed_create_parents = _normalize_create_parents(root, repo_root, create_parents)
     ctx = stable_lock(lock_path) if lock_path is not None else contextlib.nullcontext()
     with ctx:
-        recorded_preimages: dict[str, tuple[bytes | None, int | None]] = {}
+        recorded: dict[str, tuple[bytes | None, int | None]] = {}
         for rel in sorted(outputs):
             target = repo_root / rel
             target_parent = Path(os.path.abspath(target)).parent
@@ -317,39 +365,36 @@ def atomic_write_batch(
             if target_parent in allowed_create_parents:
                 require_safe_parent(target_parent, root=repo_root)
                 try:
-                    parent_info = target_parent.lstat()
+                    pinfo = target_parent.lstat()
                 except FileNotFoundError:
                     parent_absent = True
                 except OSError as exc:
-                    raise DurableFileError(
-                        f"parent directory unreadable: {target_parent}: {exc}"
-                    ) from exc
+                    raise DurableFileError(f"parent directory unreadable: {target_parent}: {exc}") from exc
                 else:
-                    if stat.S_ISLNK(parent_info.st_mode) or not stat.S_ISDIR(parent_info.st_mode):
-                        raise DurableFileError(
-                            f"parent is a symlink or not a directory: {target_parent}"
-                        )
+                    if stat.S_ISLNK(pinfo.st_mode) or not stat.S_ISDIR(pinfo.st_mode):
+                        raise DurableFileError(f"parent is a symlink or not a directory: {target_parent}")
             if parent_absent:
                 current, info = None, None
             else:
                 current, info = read_regular_bytes(target, allow_missing=True, root=repo_root)
             current_mode = stat.S_IMODE(info.st_mode) if info is not None else None
-            recorded_preimages[rel] = (current, current_mode)
-            if expected_preimages is not None and rel in expected_preimages:
-                if current != expected_preimages[rel]:
-                    raise DurableFileError(f"destination preimage changed: {rel}")
-            if expected_preimage_modes is not None and rel in expected_preimage_modes:
-                if current_mode != expected_preimage_modes[rel]:
-                    raise DurableFileError(f"destination preimage mode changed: {rel}")
+            recorded[rel] = (current, current_mode)
+            if expected_preimages is not None and rel in expected_preimages and current != expected_preimages[rel]:
+                raise DurableFileError(f"destination preimage changed: {rel}")
+            if (
+                expected_preimage_modes is not None
+                and rel in expected_preimage_modes
+                and current_mode != expected_preimage_modes[rel]
+            ):
+                raise DurableFileError(f"destination preimage mode changed: {rel}")
 
-        if guard_preimages:
-            for rel, expected_bytes in sorted(guard_preimages.items()):
-                current, _ = read_regular_bytes(repo_root / rel, allow_missing=False, root=repo_root)
-                if current != expected_bytes:
-                    raise DurableFileError(f"guard file changed before commit: {rel}")
+        for rel, expected_bytes in sorted((guard_preimages or {}).items()):
+            current, _ = read_regular_bytes(repo_root / rel, allow_missing=False, root=repo_root)
+            if current != expected_bytes:
+                raise DurableFileError(f"guard file changed before commit: {rel}")
 
         created_dirs: list[Path] = []
-        staged: list[tuple[str, Path, Path, int]] = []
+        staged: list[tuple[str, Path, Path]] = []
         installed: list[str] = []
         try:
             parents_to_create = sorted(
@@ -371,17 +416,16 @@ def atomic_write_batch(
 
             for rel in sorted(outputs):
                 target = repo_root / rel
-                _, pre_mode = recorded_preimages[rel]
+                _, pre_mode = recorded[rel]
                 mode = (
                     output_modes[rel]
                     if output_modes and rel in output_modes
                     else (pre_mode if pre_mode is not None else 0o644)
                 )
-                temp_path = _write_temp_sibling(target, outputs[rel], mode)
-                staged.append((rel, temp_path, target, mode))
+                staged.append((rel, _write_temp_sibling(target, outputs[rel], mode), target))
 
             touched_parents: dict[Path, None] = {}
-            for rel, temp_path, target, _mode in staged:
+            for rel, temp_path, target in staged:
                 os.replace(temp_path, target)
                 installed.append(rel)
                 touched_parents[target.parent] = None
@@ -389,58 +433,54 @@ def atomic_write_batch(
             for parent in touched_parents:
                 fsync_directory(parent)
         except BaseException as exc:
-            for _rel, temp_path, _target, _mode in staged:
-                try:
-                    if temp_path.exists():
-                        os.unlink(temp_path)
-                except OSError:
-                    pass
+            for _rel, temp_path, _target in staged:
+                _unlink_quiet(temp_path)
             rollback_errors: list[str] = []
             for rel in reversed(installed):
                 target = repo_root / rel
-                pre_bytes, pre_mode = recorded_preimages[rel]
+                pre_bytes, pre_mode = recorded[rel]
                 rb_tmp: Path | None = None
                 try:
                     if pre_bytes is None:
                         os.unlink(target)
                     else:
-                        rb_tmp = _write_temp_sibling(target, pre_bytes, pre_mode or 0o644)
+                        rb_mode = pre_mode if pre_mode is not None else 0o644
+                        rb_tmp = _write_temp_sibling(target, pre_bytes, rb_mode)
                         os.replace(rb_tmp, target)
                         rb_tmp = None
                     fsync_directory(target.parent)
                 except (OSError, DurableFileError) as rb_exc:
                     rollback_errors.append(f"{rel}: {rb_exc}")
-                    if rb_tmp is not None:
-                        try:
-                            os.unlink(rb_tmp)
-                        except OSError:
-                            pass
+                    _unlink_quiet(rb_tmp)
             for created_dir in reversed(created_dirs):
                 try:
                     os.rmdir(created_dir)
                     fsync_directory(created_dir.parent)
                 except (OSError, DurableFileError) as rb_exc:
                     rollback_errors.append(f"{created_dir}: {rb_exc}")
+            suffix = f" (rollback errors: {'; '.join(rollback_errors)})" if rollback_errors else ""
             if isinstance(exc, DurableFileError):
-                if rollback_errors:
-                    raise DurableFileError(
-                        f"{exc} (rollback errors: {'; '.join(rollback_errors)})"
-                    ) from exc
+                if suffix:
+                    raise DurableFileError(f"{exc}{suffix}") from exc
                 raise
             if isinstance(exc, OSError):
-                suffix = f" (rollback errors: {'; '.join(rollback_errors)})" if rollback_errors else ""
                 raise DurableFileError(f"cannot commit atomic write batch: {exc}{suffix}") from exc
             raise
 
 
 __all__ = [
+    "DuplicateJsonKeyError",
     "DurableFileError",
     "SHA256_RE",
     "atomic_replace_bytes",
     "atomic_write_batch",
+    "exclusive_write_bytes",
     "fsync_directory",
     "is_strict_int",
+    "load_strict_json",
+    "load_strict_json_text",
     "read_regular_bytes",
+    "reject_duplicate_json_keys",
     "require_safe_parent",
     "require_single_link_regular",
     "sha256_bytes",

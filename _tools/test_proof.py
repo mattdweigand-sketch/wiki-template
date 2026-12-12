@@ -5,20 +5,19 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Iterable
 
-from _durable_files import atomic_replace_bytes
+from _durable_files import atomic_replace_bytes, sha256_bytes
+from wiki_provenance import MANIFEST_PATH, ZERO_BASE_RE, history_tracked_raw_issues, validate_live_provenance
 
 SCHEMA_VERSION = 1
 PROOF_NAME = "wiki-test-proof.json"
-MANIFEST = "wiki/_state/raw-artifacts.json"
 MAX_RECORDS = 50
-ZERO_SHA = "0" * 40
+REQUIRED_CHECKS = frozenset({"raw_provenance_live"})
 
 
 class ProofError(Exception):
@@ -26,9 +25,7 @@ class ProofError(Exception):
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
-    )
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
     if check and proc.returncode != 0:
         raise ProofError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc.stdout.strip() if proc.returncode == 0 else ""
@@ -44,22 +41,16 @@ def python_version() -> str:
 
 
 def manifest_sha256_at(repo: Path, commit: str) -> str | None:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), "show", f"{commit}:{MANIFEST}"],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode == 0:
-        return hashlib.sha256(proc.stdout).hexdigest()
-    return None
+    proc = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{MANIFEST_PATH}"], capture_output=True, check=False)
+    return sha256_bytes(proc.stdout) if proc.returncode == 0 else None
 
 
 def tree_state(repo: Path) -> dict[str, object]:
     """Commit, tree, and cleanliness of the working tree right now."""
-    commit = git(repo, "rev-parse", "HEAD")
+    lines = git(repo, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
     return {
-        "commit": commit,
-        "tree": git(repo, "rev-parse", "HEAD^{tree}"),
+        "commit": lines[0],
+        "tree": lines[1],
         "dirty": git(repo, "status", "--porcelain", "--untracked-files=normal") != "",
     }
 
@@ -67,22 +58,15 @@ def tree_state(repo: Path) -> dict[str, object]:
 def load(path: Path) -> dict[str, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        records = data.get("records") if isinstance(data, dict) else None
+        return {k: v for k, v in records.items() if isinstance(v, dict)} if isinstance(records, dict) else {}
     except (OSError, ValueError):
         return {}
-    records = data.get("records") if isinstance(data, dict) else None
-    if not isinstance(records, dict):
-        return {}
-    return {k: v for k, v in records.items() if isinstance(v, dict)}
 
 
 def default_checks(repo: Path) -> dict[str, str]:
-    proc = subprocess.run(
-        [sys.executable, "_tools/wiki_provenance.py", "live"],
-        cwd=repo,
-        capture_output=True,
-        check=False,
-    )
-    return {"raw_provenance_live": "passed" if proc.returncode == 0 else "failed"}
+    issues = validate_live_provenance(repo)
+    return {"raw_provenance_live": "passed" if not issues else "failed"}
 
 
 def record(
@@ -100,9 +84,10 @@ def record(
     if before["commit"] != after["commit"] or before["tree"] != after["tree"]:
         raise ProofError("HEAD changed during the run")
     results = (checks or default_checks)(repo)
-    failed = sorted(name for name, value in results.items() if value != "passed")
-    if failed:
-        raise ProofError("post-run checks failed: " + ", ".join(failed))
+    failed = sorted(k for k, v in results.items() if v != "passed")
+    missing_req = sorted(REQUIRED_CHECKS - set(results))
+    if failed or missing_req:
+        raise ProofError("post-run checks failed: " + ", ".join(failed + missing_req))
     commit = str(after["commit"])
     entry = {
         "schema_version": SCHEMA_VERSION,
@@ -136,9 +121,11 @@ def problems(
     python: str | None = None,
 ) -> list[str]:
     """Why ``commit`` lacks current proof; empty means the proof is current."""
-    full = git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}", check=False)
-    if not full:
+    rev_out = git(repo, "rev-parse", "--quiet", f"{commit}^{{commit}}", f"{commit}^{{tree}}", check=False)
+    lines = rev_out.splitlines()
+    if len(lines) != 2 or any(len(h) not in (40, 64) for h in lines):
         return [f"{commit}: not a commit in this clone"]
+    full, tree_sha = lines
     entry = load(proof_path or default_proof_path(repo)).get(full)
     if entry is None:
         return [f"{full[:12]}: no full-check proof recorded for this commit"]
@@ -149,66 +136,36 @@ def problems(
         found.append("proof is keyed to a different commit")
     if entry.get("profile") != "full" or entry.get("result") != "passed":
         found.append("proof is not a passing full-profile run")
-    if entry.get("tree") != git(repo, "rev-parse", f"{full}^{{tree}}"):
+    if entry.get("tree") != tree_sha:
         found.append("tree differs from the tested tree")
     if entry.get("manifest_sha256") != manifest_sha256_at(repo, full):
         found.append("source manifest differs from the tested manifest")
-    if entry.get("python") != (python or python_version()):
-        found.append(f"tested on Python {entry.get('python')}, now {python or python_version()}")
+    expected_py = python or python_version()
+    if entry.get("python") != expected_py:
+        found.append(f"tested on Python {entry.get('python')}, now {expected_py}")
     checks = entry.get("checks")
-    if not isinstance(checks, dict) or set(checks.values()) != {"passed"}:
+    if not isinstance(checks, dict) or not REQUIRED_CHECKS <= set(checks) or set(checks.values()) != {"passed"}:
         found.append("post-run checks did not all pass")
     if required_suites is not None:
-        missing = sorted(set(required_suites) - set(entry.get("suites") or []))
-        if missing:
+        if missing := sorted(set(required_suites) - set(entry.get("suites") or [])):
             found.append("suites not in the tested run: " + ", ".join(missing))
     return [f"{full[:12]}: stale proof: {item}" for item in found]
 
 
-TRACKED_RAW_EXCEPTIONS = frozenset({"raw/.gitkeep", "raw/README.md"})
-
-
-def _tracked_raw_in_range(repo: Path, local_sha: str, remote_sha: str) -> list[str]:
-    base_cmd = ["git", "log", "-m", "--diff-filter=d", "--pretty=format:", "-z", "--name-only"]
-    if remote_sha and remote_sha != ZERO_SHA:
-        if remote_sha == local_sha:
-            return []
-        cmd = [*base_cmd, f"{remote_sha}..{local_sha}", "--", ":(icase)raw"]
-    else:
-        remotes = git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes", check=False)
-        if remotes.strip():
-            cmd = [*base_cmd, local_sha, "--not", "--remotes", "--", ":(icase)raw"]
-        else:
-            cmd = [*base_cmd, local_sha, "--", ":(icase)raw"]
-    proc = subprocess.run(cmd, cwd=repo, capture_output=True, check=False)
-    if proc.returncode != 0:
-        return [f"{local_sha[:12]}: cannot inspect commit range for tracked raw paths"]
-    bad: set[str] = set()
-    for raw_entry in proc.stdout.split(b"\0"):
-        if not raw_entry:
-            continue
-        path = raw_entry.decode("utf-8", errors="replace").lstrip("\r\n")
-        if (
-            path.casefold().startswith("raw/")
-            and path not in TRACKED_RAW_EXCEPTIONS
-            and not path.endswith("/.gitkeep")
-        ):
-            bad.add(path)
-    return [f"{local_sha[:12]}: commit history tracks forbidden raw path: {p}" for p in sorted(bad)]
-
-
 def pre_push_problems(repo: Path, lines: Iterable[str], **kwargs) -> list[str]:
-    """Check every non-deleting ref update git hands the pre-push hook."""
     found: list[str] = []
     for line in lines:
         parts = line.split()
         if len(parts) != 4:
             continue
         local_ref, local_sha, _remote_ref, remote_sha = parts
-        if local_sha == ZERO_SHA or local_ref == "(delete)":
+        if ZERO_BASE_RE.fullmatch(local_sha) or local_ref == "(delete)":
             continue
         found.extend(problems(repo, local_sha, **kwargs))
-        found.extend(_tracked_raw_in_range(repo, local_sha, remote_sha))
+        found.extend(
+            f"{local_sha[:12]}: {issue}"
+            for issue in history_tracked_raw_issues(repo, remote_sha, local_sha, exclude_remotes=True)
+        )
     return found
 
 

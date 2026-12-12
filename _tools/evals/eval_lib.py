@@ -1,92 +1,54 @@
 #!/usr/bin/env python3
-"""Shared boilerplate for the wiki_eval_*.py regression suites.
-
-Provides stdlib ``unittest.TestCase`` subTest-backed check recording and shared
-fixture helpers so every eval suite uses uniform assertions without custom
-result counters.
-"""
+"""Shared stdlib unittest runner and fast git fixture helpers for wiki evals."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
-_TOOLS_DIR = str(Path(__file__).resolve().parents[1])
-if _TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _TOOLS_DIR)
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 
-# Characters str.splitlines treats as line breaks but Markdown does not. Parser,
-# rebuild, and lookup suites share this list so all eight stay covered together.
-NON_MARKDOWN_LINE_SEPARATORS = (
-    "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029",
-)
+def git_env() -> dict[str, str]:
+    """Environment with committer/author set so throwaway repos need zero `git config` forks."""
+    env = os.environ.copy()
+    env.update({
+        "GIT_AUTHOR_NAME": "Wiki Eval",
+        "GIT_AUTHOR_EMAIL": "eval@example.com",
+        "GIT_COMMITTER_NAME": "Wiki Eval",
+        "GIT_COMMITTER_EMAIL": "eval@example.com",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+    })
+    return env
 
 
-_ACTIVE_CASE: EvalTestCase | None = None
-
-
-class EvalTestCase(unittest.TestCase):
-    """Stdlib unittest.TestCase base with subTest-backed check recording."""
-
-    def setUp(self) -> None:
-        global _ACTIVE_CASE
-        self._prev_case = _ACTIVE_CASE
-        _ACTIVE_CASE = self
-
-    def tearDown(self) -> None:
-        global _ACTIVE_CASE
-        _ACTIVE_CASE = self._prev_case
-
-    def record(self, name: str, ok: bool, detail: str = "") -> None:
-        with self.subTest(check=name):
-            self.assertTrue(ok, detail)
-
-
-class _ActiveResultsProxy:
-    """Routes module-level helper calls (`results.record(...)`) into the active EvalTestCase."""
-
-    def record(self, name: str, ok: bool, detail: str = "") -> None:
-        if _ACTIVE_CASE is None:
-            raise RuntimeError("results.record() called outside an EvalTestCase")
-        _ACTIVE_CASE.record(name, ok, detail)
-
-
-active_results = _ActiveResultsProxy()
-
-
-def frontmatter(
-    *,
-    title: str = "t",
-    type: str = "concept",
-    created: str = "2026-01-01",
-    updated: str = "2026-01-01",
-    sources: str = "[]",
-    tags: str = "x",
-    confidence: str = "medium",
-    extra: str = "",
-) -> str:
-    """Render a minimal, lint-shaped YAML frontmatter block (with fences).
-
-    ``tags`` is the inline comma-separated body of the ``tags: [...]`` list.
-    ``extra`` is appended verbatim before the closing fence, for suite-specific
-    keys such as ``review_by:`` or ``agent_use_cases:`` lines.
-    """
-    return (
-        "---\n"
-        f"title: {title}\n"
-        f"type: {type}\n"
-        f"created: {created}\n"
-        f"updated: {updated}\n"
-        f"sources: {sources}\n"
-        f"tags: [{tags}]\n"
-        f"confidence: {confidence}\n"
-        f"{extra}"
-        "---\n"
+def git_run(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, check=False, env=git_env(),
     )
+    if check and proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {proc.stderr or proc.stdout}")
+    return proc
 
 
-def page(*, body: str = "body\n", **frontmatter_kwargs: str) -> str:
-    """A full fixture page: frontmatter (see ``frontmatter``) plus a body."""
-    return frontmatter(**frontmatter_kwargs) + body
+def init_git_repo(repo: Path, commit_msg: str | None = "seed") -> str | None:
+    git_run(repo, "init", "-q", "-b", "main")
+    if commit_msg is None:
+        return None
+    git_run(repo, "add", "-A")
+    git_run(repo, "commit", "-q", "-m", commit_msg)
+    return git_run(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def run_unittest(module_name: str = "__main__") -> int:
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[module_name])
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=1).run(suite)
+    return 0 if result.wasSuccessful() else 1

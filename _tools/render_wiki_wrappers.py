@@ -12,38 +12,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from _durable_files import atomic_replace_bytes
-from _strict_json import reject_duplicate_json_keys
+from _durable_files import atomic_replace_bytes, is_strict_int, load_strict_json
+from _repo_paths import registry_relpath
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CONTRACT_PATH = Path("_meta/wiki-wrapper-contract.json")
+CONTRACT_PATH = registry_relpath("wiki-wrapper-contract.json")
 CODEX_SKILLS_ROOT = Path(".agents/skills")
-# Rendered wrappers have always been written private, new or replaced.
-WRAPPER_FILE_MODE = 0o600
+WRAPPER_FILE_MODE = 0o644
+LAUNCHER_PATH = "_tools/wiki-run"
 AUTHORIZATIONS = frozenset({"none", "lint-evidence-check"})
 TOP_FIELDS = frozenset({"schema_version", "description", "shortcuts"})
-SHORTCUT_FIELDS = frozenset(
-    {
-        "name",
-        "workflow_refs",
-        "script_hint",
-        "codex_description",
-        "authorization",
-    }
-)
+SHORTCUT_FIELDS = frozenset({"name", "workflow_refs", "script_hint", "codex_description", "authorization"})
 NAME_RE = re.compile(r"wiki-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 WORKFLOW_RE = re.compile(r"workflows/[A-Za-z0-9_./-]+\.md\Z")
-# Current hints run through the launcher; bare python3 _tools/*.py remains valid.
-LAUNCHER_PATH = "_tools/wiki-run"
-SCRIPT_HINT_RE = re.compile(
-    r"(?:_tools/wiki-run )?python3 _tools/[A-Za-z0-9_./-]+\.py(?: [^\n`]*)?\Z"
-)
+SCRIPT_HINT_RE = re.compile(r"(?:_tools/wiki-run )?python3 _tools/[A-Za-z0-9_./-]+\.py(?: [^\n`]*)?\Z")
 SCRIPT_REF_RE = re.compile(r"_tools/[A-Za-z0-9_./-]+\.py")
-# Human-facing shortcut name lists checked by --check.
 README_COMMAND_RE = re.compile(r"^\| `/((?:wiki-[a-z0-9-]+))` \|", re.MULTILINE)
-AGENTS_LIST_RE = re.compile(
-    r"<!-- wrapper-names:start -->(?P<list>.*?)<!-- wrapper-names:end -->", re.DOTALL
-)
+AGENTS_LIST_RE = re.compile(r"<!-- wrapper-names:start -->(?P<list>.*?)<!-- wrapper-names:end -->", re.DOTALL)
 BACKTICK_NAME_RE = re.compile(r"`(wiki-[a-z0-9-]+)`")
 
 
@@ -64,38 +49,32 @@ class Shortcut:
 class WrapperContract:
     description: str
     shortcuts: tuple[Shortcut, ...]
+    contract_relpath: str = "_meta/wiki-wrapper-contract.json"
 
 
 def _field_shape(obj: dict[str, Any], expected: frozenset[str], label: str) -> list[str]:
-    problems: list[str] = []
-    missing = expected - set(obj)
-    unknown = set(obj) - expected
-    if missing:
-        problems.append(f"{label}: missing fields: {', '.join(sorted(missing))}")
-    if unknown:
-        problems.append(f"{label}: unknown fields: {', '.join(sorted(unknown))}")
-    return problems
+    out: list[str] = []
+    if missing := expected - set(obj):
+        out.append(f"{label}: missing fields: {', '.join(sorted(missing))}")
+    if unknown := set(obj) - expected:
+        out.append(f"{label}: unknown fields: {', '.join(sorted(unknown))}")
+    return out
 
 
-def load_contract(
-    repo_root: Path = REPO_ROOT,
-    contract_path: Path = CONTRACT_PATH,
-) -> WrapperContract:
-    path = repo_root / contract_path
+def _has_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+
+
+def load_contract(repo_root: Path = REPO_ROOT, contract_path: Path | None = None) -> WrapperContract:
+    rel_contract = CONTRACT_PATH if contract_path is None else contract_path
     try:
-        raw = path.read_text(encoding="utf-8")
-        data = json.loads(raw, object_pairs_hook=reject_duplicate_json_keys)
+        data = load_strict_json(repo_root / rel_contract)
     except (OSError, UnicodeError, ValueError, RecursionError) as exc:
-        raise ContractError(f"cannot parse {contract_path}: {exc}") from exc
+        raise ContractError(f"cannot parse {rel_contract}: {exc}") from exc
     if not isinstance(data, dict):
         raise ContractError("contract must be a JSON object")
     problems = _field_shape(data, TOP_FIELDS, "contract")
-    schema_version = data.get("schema_version")
-    if (
-        not isinstance(schema_version, int)
-        or isinstance(schema_version, bool)
-        or schema_version != 3
-    ):
+    if not is_strict_int(data.get("schema_version")) or data.get("schema_version") != 3:
         problems.append("contract: schema_version must be integer 3")
     description = data.get("description")
     if not isinstance(description, str) or not description.strip() or "workflows/" not in description:
@@ -107,126 +86,85 @@ def load_contract(
 
     shortcuts: list[Shortcut] = []
     for key in sorted(records):
-        record = records[key]
+        rec = records[key]
         label = f"shortcut {key!r}"
-        if not isinstance(record, dict):
+        if not isinstance(rec, dict):
             problems.append(f"{label}: record must be an object")
             continue
-        problems.extend(_field_shape(record, SHORTCUT_FIELDS, label))
-        name = record.get("name")
-        if name != key:
-            problems.append(f"{label}: name {name!r} must match its key")
-        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
-            problems.append(f"{label}: name must be canonical wiki-* kebab-case")
-        refs = record.get("workflow_refs")
-        if not isinstance(refs, list) or not refs or not all(isinstance(v, str) for v in refs):
-            problems.append(f"{label}: workflow_refs must be a nonempty string list")
+        p_start = len(problems)
+        problems.extend(_field_shape(rec, SHORTCUT_FIELDS, label))
+        name = rec.get("name")
+        if name != key or not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            problems.append(f"{label}: name must match key and be canonical wiki-* kebab-case")
+        refs = rec.get("workflow_refs")
+        if not isinstance(refs, list) or not refs or not all(isinstance(v, str) for v in refs) or len(refs) != len(set(refs)):
+            problems.append(f"{label}: workflow_refs must be a unique nonempty string list")
             refs = []
-        elif len(refs) != len(set(refs)):
-            problems.append(f"{label}: workflow_refs must not contain duplicates")
         for ref in refs:
-            if not WORKFLOW_RE.fullmatch(ref) or ref.startswith("/") or ".." in Path(ref).parts:
+            if not WORKFLOW_RE.fullmatch(ref) or ".." in Path(ref).parts:
                 problems.append(f"{label}: noncanonical workflow path {ref!r}")
             elif not (repo_root / ref).is_file():
                 problems.append(f"{label}: workflow target does not exist: {ref}")
-        hint = record.get("script_hint")
-        if hint is not None and (not isinstance(hint, str) or not SCRIPT_HINT_RE.fullmatch(hint)):
-            problems.append(f"{label}: script_hint must be null or one canonical [_tools/wiki-run ]python3 _tools/*.py command")
-        elif isinstance(hint, str):
-            refs_in_hint = SCRIPT_REF_RE.findall(hint)
-            if len(refs_in_hint) != 1:
-                problems.append(f"{label}: script_hint must contain exactly one _tools/*.py reference")
-            elif not (repo_root / refs_in_hint[0]).is_file():
-                problems.append(f"{label}: script target does not exist: {refs_in_hint[0]}")
-            if hint.startswith(LAUNCHER_PATH + " ") and not (repo_root / LAUNCHER_PATH).is_file():
-                problems.append(f"{label}: launcher target does not exist: {LAUNCHER_PATH}")
-        codex_description = record.get("codex_description")
-        if not isinstance(codex_description, str) or not codex_description.strip() or "\n" in codex_description:
-            problems.append(f"{label}: codex_description must be one nonempty line")
-        if isinstance(codex_description, str) and any(
-            0xD800 <= ord(character) <= 0xDFFF for character in codex_description
-        ):
-            problems.append(f"{label}: codex_description must contain valid Unicode scalar values")
-        authorization = record.get("authorization")
-        if authorization not in AUTHORIZATIONS:
-            problems.append(f"{label}: unknown authorization {authorization!r}")
-        if not problems or not any(p.startswith(label) for p in problems):
-            shortcuts.append(
-                Shortcut(
-                    name=name,
-                    workflow_refs=tuple(refs),
-                    script_hint=hint,
-                    codex_description=codex_description,
-                    authorization=authorization,
-                )
-            )
+        hint = rec.get("script_hint")
+        if hint is not None:
+            if not isinstance(hint, str) or not SCRIPT_HINT_RE.fullmatch(hint):
+                problems.append(f"{label}: script_hint must be null or one canonical command")
+            else:
+                script_refs = SCRIPT_REF_RE.findall(hint)
+                if len(script_refs) != 1 or ".." in Path(script_refs[0]).parts:
+                    problems.append(f"{label}: script_hint must contain one canonical _tools/*.py reference")
+                elif not (repo_root / script_refs[0]).is_file():
+                    problems.append(f"{label}: script target does not exist: {script_refs[0]}")
+                if hint.startswith(LAUNCHER_PATH + " ") and not (repo_root / LAUNCHER_PATH).is_file():
+                    problems.append(f"{label}: launcher target does not exist: {LAUNCHER_PATH}")
+        desc = rec.get("codex_description")
+        if not isinstance(desc, str) or not desc.strip() or "\n" in desc or _has_surrogate(desc):
+            problems.append(f"{label}: codex_description must be one nonempty valid-Unicode line")
+        auth = rec.get("authorization")
+        if auth not in AUTHORIZATIONS:
+            problems.append(f"{label}: unknown authorization {auth!r}")
+        if len(problems) == p_start:
+            shortcuts.append(Shortcut(name, tuple(refs), hint, desc, auth))
     if problems:
         raise ContractError("; ".join(problems))
-    return WrapperContract(description=description, shortcuts=tuple(shortcuts))
-
-
-def _title(name: str) -> str:
-    return " ".join(part.title() for part in name.split("-"))
-
-
-def _route_sentence(refs: tuple[str, ...]) -> str:
-    rendered = ", then ".join(f"`{ref}`" for ref in refs)
-    return f"Read `AGENTS.md`, then `wiki/domain.md`, then {rendered}, and follow the routed Load / Skip list exactly."
-
-
-def _authorization_line(value: str) -> str:
-    if value == "lint-evidence-check":
-        return "Invoking this wrapper authorizes only the lint workflow's verifier-agent evidence check.\n"
-    return ""
+    return WrapperContract(description, tuple(shortcuts), rel_contract.as_posix())
 
 
 def _yaml_description(value: str) -> str:
-    """Quote YAML scalars without JSON's forbidden UTF-16 surrogate escapes."""
-    if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+    if _has_surrogate(value):
         raise ContractError("description must contain valid Unicode scalar values")
-    return '"' + "".join(
-        character if ord(character) > 0xFFFF else json.dumps(character)[1:-1]
-        for character in value
-    ) + '"'
+    return '"' + "".join(c if ord(c) > 0xFFFF else json.dumps(c)[1:-1] for c in value) + '"'
 
 
-def render_codex(shortcut: Shortcut) -> bytes:
+def render_codex(shortcut: Shortcut, *, contract_relpath: str = CONTRACT_PATH.as_posix()) -> bytes:
+    title = " ".join(p.title() for p in shortcut.name.split("-"))
+    routed = ", then ".join(f"`{r}`" for r in shortcut.workflow_refs)
     pieces = [
-        "---\n",
-        f"name: {shortcut.name}\n",
-        f"description: {_yaml_description(shortcut.codex_description)}\n",
-        "---\n\n",
-        f"# {_title(shortcut.name)}\n\n",
+        f"---\nname: {shortcut.name}\ndescription: {_yaml_description(shortcut.codex_description)}\n---\n\n",
+        f"# {title}\n\n",
         f"Run `{shortcut.name}` through the canonical wiki workflow for this repo. ",
-        _route_sentence(shortcut.workflow_refs),
-        "\n",
+        f"Read `AGENTS.md`, then `wiki/domain.md`, then {routed}, and follow the routed Load / Skip list exactly.\n",
     ]
     if shortcut.script_hint:
         pieces.append(f"Command hint: `{shortcut.script_hint}`.\n")
-    pieces.append(_authorization_line(shortcut.authorization))
-    pieces.append(f"This wrapper is generated from `{CONTRACT_PATH.as_posix()}`; canonical behavior lives in `workflows/`.\n")
+    if shortcut.authorization == "lint-evidence-check":
+        pieces.append("Invoking this wrapper authorizes only the lint workflow's verifier-agent evidence check.\n")
+    pieces.append(f"This wrapper is generated from `{contract_relpath}`; canonical behavior lives in `workflows/`.\n")
     return "".join(pieces).encode("utf-8")
 
 
 def expected_wrappers(contract: WrapperContract) -> dict[Path, bytes]:
-    rendered: dict[Path, bytes] = {}
-    for shortcut in contract.shortcuts:
-        rendered[CODEX_SKILLS_ROOT / shortcut.name / "SKILL.md"] = render_codex(shortcut)
-    return rendered
-
-
-def atomic_write(path: Path, content: bytes) -> None:
-    """Install one rendered wrapper through the shared durable writer."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_replace_bytes(path, content, mode=WRAPPER_FILE_MODE)
+    return {
+        CODEX_SKILLS_ROOT / s.name / "SKILL.md": render_codex(s, contract_relpath=contract.contract_relpath)
+        for s in contract.shortcuts
+    }
 
 
 def render_all(repo_root: Path, *, check: bool) -> list[str]:
-    contract = load_contract(repo_root, CONTRACT_PATH)
-    expected = expected_wrappers(contract)
+    expected = expected_wrappers(load_contract(repo_root))
     problems: list[str] = []
-    for relative, content in sorted(expected.items(), key=lambda pair: pair[0].as_posix()):
-        path = repo_root / relative
+    for rel, content in sorted(expected.items(), key=lambda pair: pair[0].as_posix()):
+        path = repo_root / rel
         try:
             current = path.read_bytes()
         except OSError:
@@ -234,20 +172,11 @@ def render_all(repo_root: Path, *, check: bool) -> list[str]:
         if current == content:
             continue
         if check:
-            problems.append(f"stale or missing generated wrapper: {relative.as_posix()}")
+            problems.append(f"stale or missing generated wrapper: {rel.as_posix()}")
         else:
-            atomic_write(path, content)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_replace_bytes(path, content, mode=WRAPPER_FILE_MODE)
     return problems
-
-
-def _present_wrappers(repo_root: Path) -> set[Path]:
-    roots = (repo_root / CODEX_SKILLS_ROOT, repo_root / ".codex" / "skills")
-    return {
-        path.relative_to(repo_root)
-        for root in roots
-        for path in root.glob("wiki-*/SKILL.md")
-        if root.is_dir() and path.is_file()
-    }
 
 
 def _human_name_problems(repo_root: Path, expected_names: set[str]) -> list[str]:
@@ -260,78 +189,52 @@ def _human_name_problems(repo_root: Path, expected_names: set[str]) -> list[str]
     readme_counts = Counter(README_COMMAND_RE.findall(readme))
     matches = list(AGENTS_LIST_RE.finditer(agents))
     if len(matches) != 1 or any(
-        agents.count(marker) != 1
-        for marker in ("<!-- wrapper-names:start -->", "<!-- wrapper-names:end -->")
+        agents.count(m) != 1 for m in ("<!-- wrapper-names:start -->", "<!-- wrapper-names:end -->")
     ):
         problems.append("AGENTS.md requires exactly one wrapper-names marker block")
-    agents_counts = (
-        Counter(BACKTICK_NAME_RE.findall(matches[0].group("list")))
-        if len(matches) == 1 else Counter()
-    )
-    for name, counts in (("README.md", readme_counts), ("AGENTS.md", agents_counts)):
-        duplicates = sorted(value for value, count in counts.items() if count > 1)
-        if duplicates:
-            problems.append(f"{name} duplicate shortcut names: {duplicates}")
-    readme_names = set(readme_counts)
-    agents_names = set(agents_counts)
-    if readme_names != expected_names:
-        problems.append(
-            f"README.md shortcut names differ: expected {sorted(expected_names)}, found {sorted(readme_names)}"
-        )
-    if agents_names != expected_names:
-        problems.append(
-            f"AGENTS.md shortcut names differ: expected {sorted(expected_names)}, found {sorted(agents_names)}"
-        )
+    agents_counts = Counter(BACKTICK_NAME_RE.findall(matches[0].group("list"))) if len(matches) == 1 else Counter()
+    for fname, counts in (("README.md", readme_counts), ("AGENTS.md", agents_counts)):
+        if dups := sorted(v for v, c in counts.items() if c > 1):
+            problems.append(f"{fname} duplicate shortcut names: {dups}")
+        if set(counts) != expected_names:
+            problems.append(f"{fname} shortcut names differ: expected {sorted(expected_names)}, found {sorted(counts)}")
     return problems
 
 
-def wrapper_parity_problems(
-    repo_root: Path = REPO_ROOT,
-    contract_path: Path = CONTRACT_PATH,
-) -> list[str]:
-    problems: list[str] = []
+def wrapper_parity_problems(repo_root: Path = REPO_ROOT, contract_path: Path = CONTRACT_PATH) -> list[str]:
     try:
         contract = load_contract(repo_root, contract_path)
     except ContractError as exc:
         return [f"wrapper contract invalid: {exc}"]
     expected = expected_wrappers(contract)
-    expected_paths = set(expected)
-    present = _present_wrappers(repo_root)
-    for missing in sorted(expected_paths - present):
-        problems.append(f"missing generated wrapper: {missing.as_posix()}")
-    for extra in sorted(present - expected_paths):
-        problems.append(f"unexpected wiki-* wrapper: {extra.as_posix()}")
-    for relative in sorted(expected_paths & present):
+    present = {
+        p.relative_to(repo_root)
+        for root in (repo_root / CODEX_SKILLS_ROOT, repo_root / ".codex" / "skills")
+        if root.is_dir()
+        for p in root.glob("wiki-*/SKILL.md")
+        if p.is_file()
+    }
+    problems = [f"missing generated wrapper: {p.as_posix()}" for p in sorted(set(expected) - present)]
+    problems.extend(f"unexpected wiki-* wrapper: {p.as_posix()}" for p in sorted(present - set(expected)))
+    for rel in sorted(set(expected) & present):
         try:
-            actual = (repo_root / relative).read_bytes()
+            actual = (repo_root / rel).read_bytes()
         except OSError as exc:
-            problems.append(f"cannot read wrapper {relative.as_posix()}: {exc}")
+            problems.append(f"cannot read wrapper {rel.as_posix()}: {exc}")
             continue
-        if actual != expected[relative]:
-            problems.append(f"stale generated wrapper: {relative.as_posix()}")
-    problems.extend(
-        _human_name_problems(repo_root, {shortcut.name for shortcut in contract.shortcuts})
-    )
+        if actual != expected[rel]:
+            problems.append(f"stale generated wrapper: {rel.as_posix()}")
+    problems.extend(_human_name_problems(repo_root, {s.name for s in contract.shortcuts}))
     return problems
 
 
-def parser() -> argparse.ArgumentParser:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument(
-        "--check",
-        action="store_true",
-        help="Verify wrapper parity without writing: exact renders, no missing, extra, "
-        "or legacy wrappers, and matching README/AGENTS shortcut name sets.",
-    )
+    mode.add_argument("--check", action="store_true", help="Verify wrapper parity without writing.")
     mode.add_argument("--render", action="store_true", help="Render all Codex wiki shortcuts.")
     p.add_argument("--repo-root", type=Path, default=REPO_ROOT, help=argparse.SUPPRESS)
-    return p
-
-
-def main() -> int:
-    ap = parser()
-    args = ap.parse_args()
+    args = p.parse_args(argv)
     repo_root = args.repo_root.resolve()
     if args.check:
         problems = wrapper_parity_problems(repo_root)
@@ -344,8 +247,8 @@ def main() -> int:
             return 1
         success = "Rendered all wiki wrappers."
     if problems:
-        for problem in problems:
-            print(problem, file=sys.stderr)
+        for prob in problems:
+            print(prob, file=sys.stderr)
         return 1
     print(success)
     return 0

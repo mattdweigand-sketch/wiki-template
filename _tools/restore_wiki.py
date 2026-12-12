@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify or restore an exact wiki backup into an absent directory."""
+"""Verify or restore an exact v3 wiki backup into an absent directory."""
 
 from __future__ import annotations
 
@@ -10,20 +10,22 @@ import hashlib
 import os
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 from _durable_files import fsync_directory
+from _repo_paths import registry_relpath
 from check_document_reachability import document_reachability_problems
 from export_wiki import verify_backup_archive
-from wiki_entity_catalog import EntityCatalogError, load_entity_catalog
-from wiki_schema_vocabularies import SchemaVocabularyError, load_wiki_schema_vocabularies
-
-
-TRUSTED_SCRIPTS = Path(__file__).resolve().parent
+from render_wiki_wrappers import ContractError, render_all
+from wiki_registries import (
+    CatalogError,
+    SchemaVocabularyError,
+    load_entity_catalog,
+    load_wiki_schema_vocabularies,
+)
 
 
 class RestoreError(RuntimeError):
@@ -32,153 +34,171 @@ class RestoreError(RuntimeError):
 
 def _install_directory_exclusive(source: Path, destination: Path) -> None:
     """Atomically rename a directory while refusing a concurrently created target."""
-    library = ctypes.CDLL(None, use_errno=True)
-    source_bytes = os.fsencode(source)
-    destination_bytes = os.fsencode(destination)
-    if sys.platform == "darwin" and hasattr(library, "renamex_np"):
-        operation = library.renamex_np
-        operation.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        result = operation(source_bytes, destination_bytes, 0x00000004)  # RENAME_EXCL
-    elif sys.platform.startswith("linux") and hasattr(library, "renameat2"):
-        operation = library.renameat2
-        operation.argtypes = (
-            ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
-        )
-        result = operation(-100, source_bytes, -100, destination_bytes, 0x1)  # RENAME_NOREPLACE
+    lib = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(destination)
+    if sys.platform == "darwin" and hasattr(lib, "renamex_np"):
+        op = lib.renamex_np
+        op.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        rc = op(src, dst, 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(lib, "renameat2"):
+        op = lib.renameat2
+        op.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        rc = op(-100, src, -100, dst, 0x1)  # RENAME_NOREPLACE
     else:
         raise RestoreError("this platform lacks an atomic no-replace directory rename")
-    if result != 0:
-        error = ctypes.get_errno()
-        if error in {errno.EEXIST, errno.ENOTEMPTY}:
+    if rc != 0:
+        err = ctypes.get_errno()
+        if err in {errno.EEXIST, errno.ENOTEMPTY}:
             raise RestoreError(f"restore destination appeared before install: {destination}")
-        raise RestoreError(f"atomic restore install failed: {os.strerror(error)}")
+        raise RestoreError(f"atomic restore install failed: {os.strerror(err)}")
 
 
-def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description="Verify or restore an exact wiki backup.")
-    commands = result.add_subparsers(dest="command", required=True)
-    verify = commands.add_parser("verify", help="Verify archive safety and exact members.")
-    verify.add_argument("archive", type=Path)
-    restore = commands.add_parser("restore", help="Restore into an absent destination directory.")
-    restore.add_argument("archive", type=Path)
-    restore.add_argument("destination", type=Path)
-    return result
+def _walk_restored_tree(root: Path) -> tuple[list[str], list[str], list[str]]:
+    """Single-pass walk returning (regular_files, directories, unsafe_entries)."""
+    files: list[str] = []
+    dirs: list[str] = ["."]
+    unsafe: list[str] = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        for entry in os.scandir(cur):
+            path = Path(entry.path)
+            rel = path.relative_to(root).as_posix()
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                unsafe.append(f"restored tree contains unexpected symlink: {rel}")
+            elif stat.S_ISDIR(info.st_mode):
+                dirs.append(rel)
+                stack.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                files.append(rel)
+            else:
+                unsafe.append(f"restored tree contains special file: {rel}")
+    return sorted(files), ["."] + sorted(d for d in dirs if d != "."), sorted(unsafe)
 
 
 def verify_restored_wiki_tree(root: Path, manifest: dict[str, object]) -> list[str]:
-    """Recheck restored bytes and modes, then run trusted repository checks."""
+    """Recheck restored bytes, modes, registries, Tier 1, ledger, wrappers, and reachability."""
     errors: list[str] = []
     if manifest.get("schema_version") != 3 or isinstance(manifest.get("schema_version"), bool):
         return ["exact restore requires backup manifest schema version 3"]
-    members = manifest.get("members")
-    if not isinstance(members, list):
-        return ["backup manifest members are unavailable"]
-    expected_paths: list[str] = []
-    for member in members:
-        if not isinstance(member, dict) or not isinstance(member.get("path"), str):
-            errors.append("backup manifest contains an invalid restored member")
-            continue
-        relative = member["path"]
-        expected_paths.append(relative)
-        path = root.joinpath(*relative.split("/"))
-        if not path.is_file() or path.is_symlink():
-            errors.append(f"restored member is missing or unsafe: {relative}")
-            continue
-        size = 0
-        sha256 = hashlib.sha256()
-        with path.open("rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                size += len(chunk)
-                sha256.update(chunk)
-        if size != member.get("size") or sha256.hexdigest() != member.get("sha256"):
-            errors.append(f"restored member does not match manifest: {relative}")
-        actual_mode = stat.S_IMODE(path.stat().st_mode)
-        if actual_mode != member.get("mode"):
-            errors.append(f"restored member mode does not match manifest: {relative}")
-    actual_paths = sorted(
-        path.relative_to(root).as_posix()
-        for path in root.rglob("*")
-        if path.is_file() and not path.is_symlink()
-    )
-    if actual_paths != expected_paths:
-        errors.append("restored member set does not match manifest")
-    directories = manifest.get("directories")
-    if not isinstance(directories, list):
-        errors.append("backup manifest directories are unavailable")
-    else:
-        expected_directories: list[str] = []
-        for directory in directories:
-            if not isinstance(directory, dict) or not isinstance(directory.get("path"), str):
-                errors.append("backup manifest contains an invalid restored directory")
-                continue
-            relative = directory["path"]
-            expected_directories.append(relative)
-            path = root if relative == "." else root.joinpath(*relative.split("/"))
-            if not path.is_dir() or path.is_symlink():
-                errors.append(f"restored directory is missing or unsafe: {relative}")
-                continue
-            if stat.S_IMODE(path.stat().st_mode) != directory.get("mode"):
-                errors.append(f"restored directory mode does not match manifest: {relative}")
-        actual_directories = [
-            ".",
-            *sorted(
-                path.relative_to(root).as_posix()
-                for path in root.rglob("*")
-                if path.is_dir() and not path.is_symlink()
-            ),
-        ]
-        if actual_directories != expected_directories:
-            errors.append("restored directory set does not match manifest")
-    if errors:
-        return errors
-
+    # Run cheap registry checks first before hashing the entire restored tree.
     try:
-        load_entity_catalog(root / "_meta/entity-catalog.json")
-    except EntityCatalogError as exc:
+        load_entity_catalog(root / registry_relpath("entity-catalog.json"))
+    except CatalogError as exc:
         errors.append(f"restored entity catalog check failed: {exc}")
     try:
-        load_wiki_schema_vocabularies(root / "_meta/schema-vocabularies.json")
+        load_wiki_schema_vocabularies(root / registry_relpath("schema-vocabularies.json"))
     except SchemaVocabularyError as exc:
         errors.append(f"restored schema vocabulary check failed: {exc}")
     if errors:
         return errors
 
-    checks = (
-        (
-            "Tier 1",
-            [sys.executable, str(TRUSTED_SCRIPTS / "lint.py"), "--tier1", "--restored-tree"],
-        ),
-        (
-            "capture ledger",
-            [
-                sys.executable,
-                str(TRUSTED_SCRIPTS / "capture_ledger.py"),
-                str(root / "wiki/_state/capture-runs.jsonl"),
-                "--repo-root",
-                str(root),
-            ],
-        ),
-        (
-            "wrapper parity",
-            [
-                sys.executable,
-                str(TRUSTED_SCRIPTS / "render_wiki_wrappers.py"),
-                "--check",
-                "--repo-root",
-                str(root),
-            ],
-        ),
-    )
-    for label, command in checks:
-        proc = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-            errors.append(f"restored {label} check failed: {detail}")
+    members = manifest.get("members")
+    directories = manifest.get("directories")
+    if not isinstance(members, list) or not isinstance(directories, list):
+        return ["backup manifest members or directories are unavailable"]
+
+    actual_files, actual_dirs, unsafe_entries = _walk_restored_tree(root)
+    errors.extend(unsafe_entries)
+
+    expected_paths: list[str] = []
+    verified_raw: dict[str, tuple[int, str]] = {}
+    for member in members:
+        if not isinstance(member, dict) or not isinstance(member.get("path"), str):
+            errors.append("backup manifest contains an invalid restored member")
+            continue
+        rel = member["path"]
+        expected_paths.append(rel)
+        path = root.joinpath(*rel.split("/"))
+        try:
+            info = path.lstat()
+        except OSError:
+            errors.append(f"restored member is missing or unsafe: {rel}")
+            continue
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            errors.append(f"restored member is missing or unsafe: {rel}")
+            continue
+        with path.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        if info.st_size != member.get("size") or digest != member.get("sha256"):
+            errors.append(f"restored member does not match manifest: {rel}")
+        if stat.S_IMODE(info.st_mode) != member.get("mode"):
+            errors.append(f"restored member mode does not match manifest: {rel}")
+        if rel.startswith("raw/"):
+            verified_raw[rel] = (info.st_size, digest)
+    if actual_files != expected_paths:
+        errors.append("restored member set does not match manifest")
+
+    expected_dirs: list[str] = []
+    for directory in directories:
+        if not isinstance(directory, dict) or not isinstance(directory.get("path"), str):
+            errors.append("backup manifest contains an invalid restored directory")
+            continue
+        rel = directory["path"]
+        expected_dirs.append(rel)
+        path = root if rel == "." else root.joinpath(*rel.split("/"))
+        try:
+            info = path.lstat()
+        except OSError:
+            errors.append(f"restored directory is missing or unsafe: {rel}")
+            continue
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            errors.append(f"restored directory is missing or unsafe: {rel}")
+        elif stat.S_IMODE(info.st_mode) != directory.get("mode"):
+            errors.append(f"restored directory mode does not match manifest: {rel}")
+    if actual_dirs != expected_dirs:
+        errors.append("restored directory set does not match manifest")
+    if errors:
+        return errors
+
+    # Run trusted repository checks in-process (zero subprocess spawns or __pycache__ writes).
+    import capture_ledger
+    import lint
+
+    old_cwd = Path.cwd()
+    try:
+        os.chdir(root)
+        tier1_failures, _pages, _meta = lint.run_tier1_lint(
+            provenance_view="restored", preverified_raw_digests=verified_raw
+        )
+    finally:
+        os.chdir(old_cwd)
+    if tier1_failures:
+        errors.append(
+            "restored Tier 1 check failed: "
+            + "; ".join(f"[{k}] {rel}: {msg}" for k, rel, msg in tier1_failures[:5])
+        )
+
+    ledger_path = root / "wiki/_state/capture-runs.jsonl"
+    ledger_problems = capture_ledger.validate_capture_ledger_file(ledger_path, repo_root=root)
+    if ledger_problems:
+        errors.append("restored capture ledger check failed: " + "; ".join(ledger_problems[:5]))
+
+    try:
+        wrapper_problems = render_all(root, check=True)
+    except ContractError as exc:
+        wrapper_problems = [str(exc)]
+    if wrapper_problems:
+        errors.append("restored wrapper parity check failed: " + "; ".join(wrapper_problems[:5]))
+
     errors.extend(
-        f"restored document reachability check failed: {problem}"
-        for problem in document_reachability_problems(root)
+        f"restored document reachability check failed: {p}" for p in document_reachability_problems(root)
     )
     return errors
+
+
+def _rmtree_writable(root: Path) -> None:
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        if cur.is_symlink():
+            continue
+        os.chmod(cur, 0o700)
+        for entry in cur.iterdir():
+            if not entry.is_symlink() and entry.is_dir():
+                stack.append(entry)
+    shutil.rmtree(root)
 
 
 def restore_backup_archive(archive: Path, destination: Path) -> None:
@@ -189,9 +209,7 @@ def restore_backup_archive(archive: Path, destination: Path) -> None:
         raise RestoreError(f"restore destination must be absent: {destination}")
     parent = destination.parent
     if not parent.is_dir() or parent.is_symlink():
-        raise RestoreError(
-            f"restore destination parent must be an existing real directory: {parent}"
-        )
+        raise RestoreError(f"restore destination parent must be an existing real directory: {parent}")
     destination = parent.resolve(strict=True) / destination.name
     manifest, errors = verify_backup_archive(archive)
     if manifest is None:
@@ -205,46 +223,28 @@ def restore_backup_archive(archive: Path, destination: Path) -> None:
             members = manifest["members"]
             directories = manifest["directories"]
             assert isinstance(members, list) and isinstance(directories, list)
-            for directory in directories:
-                assert isinstance(directory, dict) and isinstance(directory.get("path"), str)
-                target_dir = (
-                    staged
-                    if directory["path"] == "."
-                    else staged.joinpath(*directory["path"].split("/"))
-                )
+            for d in directories:
+                target_dir = staged if d["path"] == "." else staged.joinpath(*d["path"].split("/"))
                 target_dir.mkdir(parents=True, exist_ok=True)
-            for member in members:
-                assert isinstance(member, dict) and isinstance(member.get("path"), str)
-                relative = member["path"]
-                permission_mode = member["mode"]
-                assert isinstance(permission_mode, int)
-                target = staged.joinpath(*relative.split("/"))
+            for m in members:
+                rel, pmode = m["path"], m["mode"]
+                target = staged.joinpath(*rel.split("/"))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(target, flags, permission_mode)
+                fd = os.open(target, flags, pmode)
                 try:
-                    os.fchmod(fd, permission_mode)
-                    with zf.open(relative, "r") as source, os.fdopen(fd, "wb", closefd=False) as out:
-                        shutil.copyfileobj(source, out, length=1024 * 1024)
+                    os.fchmod(fd, pmode)
+                    with zf.open(rel, "r") as src, os.fdopen(fd, "wb", closefd=False) as out:
+                        shutil.copyfileobj(src, out, length=1024 * 1024)
                         out.flush()
-                    os.fsync(fd)
+                        os.fsync(fd)
                 finally:
                     os.close(fd)
-            ordered_dirs = sorted(
-                directories,
-                key=lambda item: 0 if item["path"] == "." else len(item["path"].split("/")),
-                reverse=True,
-            )
-            for directory in ordered_dirs:
-                target_dir = (
-                    staged
-                    if directory["path"] == "."
-                    else staged.joinpath(*directory["path"].split("/"))
-                )
-                os.chmod(target_dir, directory["mode"])
+            for d in sorted(directories, key=lambda x: 0 if x["path"] == "." else len(x["path"].split("/")), reverse=True):
+                target_dir = staged if d["path"] == "." else staged.joinpath(*d["path"].split("/"))
                 fsync_directory(target_dir)
-        restored_errors = verify_restored_wiki_tree(staged, manifest)
-        if restored_errors:
+                os.chmod(target_dir, d["mode"])
+        if restored_errors := verify_restored_wiki_tree(staged, manifest):
             raise RestoreError("; ".join(restored_errors))
         _install_directory_exclusive(staged, destination)
         fsync_directory(parent)
@@ -254,29 +254,21 @@ def restore_backup_archive(archive: Path, destination: Path) -> None:
         raise
 
 
-def _rmtree_writable(root: Path) -> None:
-    """Restore owner rwx permissions top-down before removing a staged tree."""
-    stack = [root]
-    while stack:
-        current = stack.pop()
-        if current.is_symlink():
-            continue
-        os.chmod(current, 0o700)
-        for entry in current.iterdir():
-            if not entry.is_symlink() and entry.is_dir():
-                stack.append(entry)
-    shutil.rmtree(root)
-
-
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    ap = argparse.ArgumentParser(description="Verify or restore an exact wiki backup.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    v = sub.add_parser("verify", help="Verify archive safety and exact members.")
+    v.add_argument("archive", type=Path)
+    r = sub.add_parser("restore", help="Restore into an absent destination directory.")
+    r.add_argument("archive", type=Path)
+    r.add_argument("destination", type=Path)
+    args = ap.parse_args(argv)
     try:
         if args.command == "verify":
             manifest, errors = verify_backup_archive(args.archive)
             if manifest is None:
                 raise RestoreError("; ".join(errors))
-            print(f"Backup verified: {args.archive}")
-            print(f"Members: {len(manifest['members'])}")
+            print(f"Backup verified: {args.archive}\nMembers: {len(manifest['members'])}")
             return 0
         restore_backup_archive(args.archive, args.destination)
         print(f"Wiki restored: {args.destination}")
@@ -284,9 +276,6 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, RestoreError, RuntimeError, zipfile.BadZipFile) as exc:
         print(f"Restore failed: {exc}", file=sys.stderr)
         return 1
-
-
-__all__ = ["RestoreError", "restore_backup_archive", "verify_restored_wiki_tree"]
 
 
 if __name__ == "__main__":

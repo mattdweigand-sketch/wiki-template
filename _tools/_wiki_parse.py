@@ -8,9 +8,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# A wikilink slug, ignoring backslash-escaped \[[...]], optional folder prefix(es),
-# optional #heading anchor, and optional |alias or GFM-table \|alias:
-#   [[slug]], [[dir/slug]], [[slug#sec]], [[slug|alias]], [[slug\|alias]], [[dir/]]
+# Wikilink slug ignoring backslash-escaped \[[...]], optional folder prefix(es),
+# optional #heading anchor, and optional |alias or GFM-table \|alias.
 LINK_RE = re.compile(
     r"(?<!\\)\[\["
     r"(?:[^\[\]|#/\\]+/)*"
@@ -39,11 +38,26 @@ FACTORY_RULE_PAGES = {
 }
 
 HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
-# CommonMark §4.5: up to 3 spaces (not tabs); backtick fences cannot have ` in info string.
 FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}(?=[^`\r\n]*$)|~{3,})([^\r\n]*)$")
 _TOKEN_JUMP_RE = re.compile(r"(?:^|(?<=[\r\n]))[ ]{0,3}(?:`{3,}|~{3,})[^\r\n]*|<!--|`+")
 _NON_LINE_BREAK_RE = re.compile(r"[^\r\n]")
 _PARA_BREAK_RE = re.compile(r"(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)")
+_MARKDOWN_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+_TRAILING_HASH_RE = re.compile(r"[ \t]+#+[ \t]*$")
+_FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
+_FM_CONT_RE = re.compile(r"^[ \t]+(?:-|\S)")
+RAW_REPO_TOKEN_RE = re.compile(r"(?<![-A-Za-z0-9_./:\x00\x5c])raw/[^\s,\]\"')]+")
+WIKI_REPO_TOKEN_RE = re.compile(
+    r"(?<![-A-Za-z0-9_./:\x00\x5c])wiki/[^\s,\])]+?\.md(?=$|[\s,\])}>\"'|]|[.;:](?=$|\s))"
+)
+_SOURCES_KEY_RE = re.compile(r"^sources:\s*(.*)$")
+_BLOCK_LIST_ITEM_RE = re.compile(r"^[ \t]+-\s+(.*)$")
+
+LOG_ENTRY_HEADER_RE = re.compile(
+    r"^## (?:(?:\[(?P<bracketed>\d{4}-\d{2}-\d{2})\])|"
+    r"(?P<plain>\d{4}-\d{2}-\d{2}))"
+    r"(?:$| \| (?:(?P<piped>[A-Za-z][\w-]*).*|.+)| (?P<worded>[A-Za-z][\w-]*).*)$"
+)
 
 
 class FrontmatterError(ValueError):
@@ -57,13 +71,6 @@ class _FrontmatterParts:
     end: int
 
 
-LOG_ENTRY_HEADER_RE = re.compile(
-    r"^## (?:(?:\[(?P<bracketed>\d{4}-\d{2}-\d{2})\])|"
-    r"(?P<plain>\d{4}-\d{2}-\d{2}))"
-    r"(?:$| \| (?:(?P<piped>[A-Za-z][\w-]*).*|.+)| (?P<worded>[A-Za-z][\w-]*).*)$"
-)
-
-
 def _line_value(line: str) -> str:
     if line.endswith("\r\n"):
         return line[:-2]
@@ -75,9 +82,7 @@ def _line_value(line: str) -> str:
 def parse_log_entry_date(line: str) -> str | None:
     """The entry date if `line` is a recognized log entry header, else None."""
     match = LOG_ENTRY_HEADER_RE.match(_line_value(line))
-    if not match:
-        return None
-    return match.group("bracketed") or match.group("plain")
+    return (match.group("bracketed") or match.group("plain")) if match else None
 
 
 def parse_log_entry_type(line: str) -> str | None:
@@ -89,9 +94,6 @@ def parse_log_entry_type(line: str) -> str | None:
     return token.lower() if token else None
 
 
-_MARKDOWN_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
-
-
 def markdown_lines(text: str) -> list[str]:
     """Split into lines at LF, CRLF, or CR only, keeping line endings."""
     return _MARKDOWN_LINE_RE.findall(text)
@@ -99,40 +101,77 @@ def markdown_lines(text: str) -> list[str]:
 
 def _line_end(text: str, start: int) -> int:
     n = len(text)
-    i = start
-    while i < n:
-        ch = text[i]
-        if ch == "\n":
-            return i + 1
-        if ch == "\r":
-            return i + 2 if i + 1 < n and text[i + 1] == "\n" else i + 1
-        i += 1
-    return n
+    lf = text.find("\n", start)
+    cr = text.find("\r", start)
+    if lf < 0 and cr < 0:
+        return n
+    if cr >= 0 and (lf < 0 or cr < lf):
+        return cr + 2 if cr + 1 == lf else cr + 1
+    return lf + 1
 
 
 def _leading_frontmatter(text: str) -> _FrontmatterParts | None:
-    """Return the one exact leading frontmatter region, if present."""
-    lines = markdown_lines(text)
-    if not lines:
+    """Return the one exact leading frontmatter region without splitting the body."""
+    if not text:
         return None
-    first = _line_value(lines[0])
+    first_end = _line_end(text, 0)
+    first = _line_value(text[:first_end])
     if first != "---":
         if first.startswith("---"):
             raise FrontmatterError("leading frontmatter opener must be exactly '---'")
         return None
-
-    offset = len(lines[0])
-    for line in lines[1:]:
-        if _line_value(line) == "---":
-            block = text[len(lines[0]) : offset]
-            if block.endswith("\r\n"):
-                block = block[:-2]
-            elif block.endswith(("\n", "\r")):
-                block = block[:-1]
-            end = offset + len(line)
-            return _FrontmatterParts(block=block, body=text[end:], end=end)
-        offset += len(line)
+    n = len(text)
+    offset = first_end
+    while offset < n:
+        next_end = _line_end(text, offset)
+        if _line_value(text[offset:next_end]) == "---":
+            block = _line_value(text[first_end:offset])
+            return _FrontmatterParts(block=block, body=text[next_end:], end=next_end)
+        offset = next_end
     raise FrontmatterError("leading frontmatter is missing an exact closing '---' line")
+
+
+def strip_yaml_inline_comment(raw_value: str) -> str:
+    """Strip a trailing YAML ` # comment` outside quotes while preserving scalar text."""
+    value = raw_value.strip()
+    if not value:
+        return ""
+    in_quote: str | None = None
+    bracket_depth = 0
+    item_start = True
+    idx = 0
+    n = len(value)
+    while idx < n:
+        ch = value[idx]
+        if in_quote:
+            if in_quote == '"' and ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if in_quote == "'" and ch == "'" and idx + 1 < n and value[idx + 1] == "'":
+                idx += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        elif ch == '"' and (idx == 0 or (bracket_depth > 0 and item_start)):
+            in_quote = '"'
+            item_start = False
+        elif ch == "'" and (idx == 0 or (bracket_depth > 0 and item_start)):
+            in_quote = "'"
+            item_start = False
+        elif ch == "[":
+            bracket_depth += 1
+            item_start = True
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+            item_start = False
+        elif ch == "," and bracket_depth > 0:
+            item_start = True
+        elif ch == "#" and idx > 0 and value[idx - 1] in " \t":
+            return value[:idx].rstrip()
+        elif ch not in " \t":
+            item_start = False
+        idx += 1
+    return value
 
 
 def _parse_yaml_scalar(key: str, raw_value: str) -> str:
@@ -170,6 +209,7 @@ def _parse_yaml_scalar(key: str, raw_value: str) -> str:
     in_quote: str | None = None
     bracket_depth = 0
     item_start = False
+    unescaped_double = 0
     idx = 0
     while idx < len(value):
         ch = value[idx]
@@ -181,9 +221,12 @@ def _parse_yaml_scalar(key: str, raw_value: str) -> str:
                 idx += 2
                 continue
             if ch == in_quote:
+                if in_quote == '"':
+                    unescaped_double += 1
                 in_quote = None
         elif ch == '"':
             in_quote = '"'
+            unescaped_double += 1
             item_start = False
         elif ch == "'" and bracket_depth > 0 and item_start:
             in_quote = "'"
@@ -203,8 +246,7 @@ def _parse_yaml_scalar(key: str, raw_value: str) -> str:
             item_start = False
         idx += 1
     if in_quote is not None or (
-        bracket_depth == 0
-        and (value.endswith("'") or (value.endswith('"') and value.count('"') % 2 == 1))
+        bracket_depth == 0 and value.endswith('"') and unescaped_double % 2 == 1
     ):
         raise FrontmatterError(f"frontmatter value for {key} has mismatched quotes")
     return value
@@ -217,13 +259,13 @@ def _parse_frontmatter_block(fm_block: str) -> dict[str, str]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        km = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
+        km = _FM_KEY_RE.match(line)
         if km:
             key = km.group(1)
             if key in fm:
                 raise FrontmatterError(f"duplicate frontmatter key: {key}")
             fm[key] = _parse_yaml_scalar(key, km.group(2))
-        elif not re.match(r"^[ \t]+(?:-|\S)", line):
+        elif not _FM_CONT_RE.match(line):
             raise FrontmatterError(f"malformed frontmatter line: {line}")
     return fm
 
@@ -250,24 +292,22 @@ def _context_mask(
     text: str,
     *,
     frontmatter: str = "preserve",
-    mask_comments: bool,
+    mask_comments: bool = True,
     mask_inline_code: bool = True,
+    body_offset: int | None = None,
 ) -> str:
-    """Mask fenced code, optionally inline code spans, and optionally frontmatter/HTML comments.
-
-    Uses C-backed regex jumps between delimiters rather than character-by-character
-    Python iteration, and bounds inline code spans to the current paragraph so a
-    stray unmatched backtick does not blank subsequent sections.
-    """
+    """Mask fenced code, optionally inline code, and optionally frontmatter/HTML comments."""
     if frontmatter not in {"preserve", "mask", "none"}:
         raise ValueError(f"unsupported frontmatter mode: {frontmatter}")
     out: list[str] = []
     start = 0
     if frontmatter != "none":
-        parts = _leading_frontmatter(text)
-        if parts is not None:
-            out.append(_mask_chunk(text[: parts.end]) if frontmatter == "mask" else text[: parts.end])
-            start = parts.end
+        if body_offset is None:
+            parts = _leading_frontmatter(text)
+            body_offset = parts.end if parts is not None else 0
+        if body_offset > 0:
+            out.append(_mask_chunk(text[:body_offset]) if frontmatter == "mask" else text[:body_offset])
+            start = body_offset
 
     n = len(text)
     pos = start
@@ -280,15 +320,12 @@ def _context_mask(
         if tok_start > pos:
             out.append(text[pos:tok_start])
 
-        at_line_start = tok_start == 0 or text[tok_start - 1] in "\r\n"
-        if at_line_start:
+        if tok_start == 0 or text[tok_start - 1] in "\r\n":
             line_end = _line_end(text, tok_start)
             fm = FENCE_OPEN_RE.match(_line_value(text[tok_start:line_end]))
             if fm:
                 run = fm.group(1)
-                char, length = run[0], len(run)
-                # Scan line-by-line for matching closing fence (supports \n, \r\n, and \r).
-                close_re = re.compile(rf"^[ ]{{0,3}}{re.escape(char)}{{{length},}}[ \t]*$")
+                close_re = re.compile(rf"^[ ]{{0,3}}{re.escape(run[0])}{{{len(run)},}}[ \t]*$")
                 cursor = line_end
                 fence_end = n
                 while cursor < n:
@@ -318,9 +355,7 @@ def _context_mask(
             cm = re.search(rf"(?<!`)`{{{rlen}}}(?!`)", text[run_end:search_limit])
             if cm:
                 end = run_end + cm.end()
-                out.append(
-                    _mask_chunk(text[tok_start:end]) if mask_inline_code else text[tok_start:end]
-                )
+                out.append(_mask_chunk(text[tok_start:end]) if mask_inline_code else text[tok_start:end])
                 pos = end
             else:
                 out.append(text[tok_start:run_end])
@@ -332,29 +367,23 @@ def _context_mask(
     return "".join(out)
 
 
-def _heading(line: str) -> tuple[int, str] | None:
-    match = HEADING_RE.match(line)
-    if not match:
-        return None
-    title = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2)).strip()
-    return len(match.group(1)), title.casefold()
-
-
-def _section_spans_from_masked(
-    masked: str, names: set[str]
-) -> list[tuple[int, int]]:
-    wanted = {name.casefold() for name in names}
-    lines = markdown_lines(masked)
+def _extract_headings(masked: str) -> list[tuple[int, int, str]]:
     headings: list[tuple[int, int, str]] = []
     offset = 0
-    for line in lines:
-        parsed = _heading(_line_value(line))
-        if parsed is not None:
-            headings.append((offset, parsed[0], parsed[1]))
+    for line in markdown_lines(masked):
+        match = HEADING_RE.match(_line_value(line))
+        if match:
+            title = _TRAILING_HASH_RE.sub("", match.group(2)).strip().casefold()
+            headings.append((offset, len(match.group(1)), title))
         offset += len(line)
+    return headings
 
+
+def _spans_from_headings(
+    headings: list[tuple[int, int, str]], total_len: int, names: set[str]
+) -> list[tuple[int, int]]:
+    wanted = {name.casefold() for name in names}
     spans: list[tuple[int, int]] = []
-    total_len = len(masked)
     for index, (start, level, title) in enumerate(headings):
         if level != 2 or title not in wanted:
             continue
@@ -365,18 +394,6 @@ def _section_spans_from_masked(
                 break
         spans.append((start, end))
     return spans
-
-
-def _section_spans(
-    text: str, names: set[str], *, parse_frontmatter: bool = True
-) -> list[tuple[int, int]]:
-    """Locate named Markdown sections outside code and comments."""
-    masked = _context_mask(
-        text,
-        frontmatter="mask" if parse_frontmatter else "none",
-        mask_comments=True,
-    )
-    return _section_spans_from_masked(masked, names)
 
 
 def _splice_out_spans(text: str, spans: list[tuple[int, int]]) -> str:
@@ -393,41 +410,33 @@ def _splice_out_spans(text: str, spans: list[tuple[int, int]]) -> str:
 
 def section_spans(text: str, *names: str) -> list[tuple[int, int]]:
     """Public, heading-aware spans for callers that must rewrite sections."""
-    return _section_spans(text, set(names))
+    masked = _context_mask(text, frontmatter="mask", mask_comments=True)
+    return _spans_from_headings(_extract_headings(masked), len(masked), set(names))
 
 
 def section_body(text: str, name: str) -> str | None:
     """Body of the first named section, or ``None`` when absent."""
-    spans = _section_spans(text, {name})
+    spans = section_spans(text, name)
     if not spans:
         return None
     start, end = spans[0]
     first_end = _line_end(text, start)
-    if first_end >= end:
-        return ""
-    return text[first_end:end]
+    return "" if first_end >= end else text[first_end:end]
 
 
 def strip_sections(text: str, *names: str) -> str:
     """Remove named sections while preserving every byte outside their spans."""
-    return _splice_out_spans(text, _section_spans(text, set(names), parse_frontmatter=True))
+    return _splice_out_spans(text, section_spans(text, *names))
 
 
 def authored_link_view(text: str) -> str:
-    """Authored link graph: generated backlinks and all code are excluded (single mask pass)."""
-    masked_comments = _context_mask(text, frontmatter="mask", mask_comments=True)
-    ref_spans = _section_spans_from_masked(masked_comments, {"Referenced by"})
-    masked_preserve = _context_mask(text, frontmatter="preserve", mask_comments=False)
-    return _splice_out_spans(masked_preserve, ref_spans).replace("\x00", " ")
-
-
-# Backwards-compatible alias for callers expecting status_review_view.
-status_review_view = authored_link_view
-
-
-def strip_code_spans(text: str) -> str:
-    """Mask fenced code blocks and inline code spans while preserving comments and frontmatter."""
-    return _context_mask(text, frontmatter="preserve", mask_comments=False).replace("\x00", " ")
+    """Authored link graph: frontmatter preserved; code, comments, and generated backlinks excluded."""
+    parts = _leading_frontmatter(text)
+    offset = parts.end if parts is not None else 0
+    masked = _context_mask(text, frontmatter="mask", mask_comments=True, body_offset=offset)
+    ref_spans = _spans_from_headings(_extract_headings(masked), len(masked), {"Referenced by"})
+    combined = text[:offset] + masked[offset:] if offset else masked
+    return _splice_out_spans(combined, ref_spans).replace("\x00", " ")
 
 
 def authored_body_view(text: str) -> str:
@@ -443,39 +452,49 @@ def authored_prose_view(text: str) -> str:
 
 
 def evidentiary_view(text: str) -> str:
-    """Authored evidence excluding metadata, link sections, code, and comments (single mask pass)."""
-    masked = _context_mask(text, frontmatter="mask", mask_comments=True)
-    spans = _section_spans_from_masked(masked, {"Referenced by", "Related pages"})
+    """Authored evidence excluding metadata, link sections, code, and comments."""
     parts = _leading_frontmatter(text)
-    body_start = parts.end if parts is not None else 0
-    spliced = _splice_out_spans(masked, [(max(s, body_start), max(e, body_start)) for s, e in spans])
-    return spliced[body_start:].replace("\x00", " ")
+    offset = parts.end if parts is not None else 0
+    masked = _context_mask(text, frontmatter="mask", mask_comments=True, body_offset=offset)
+    spans = _spans_from_headings(
+        _extract_headings(masked), len(masked), {"Referenced by", "Related pages"}
+    )
+    spliced = _splice_out_spans(masked, [(max(s, offset), max(e, offset)) for s, e in spans])
+    return spliced[offset:].replace("\x00", " ")
 
 
-def evidentiary_line_views(text: str) -> list[tuple[int, str, str]]:
-    """Return original and masked evidence lines with one-based positions (single mask pass)."""
-    masked_str = _context_mask(text, frontmatter="mask", mask_comments=True)
-    spans = _section_spans_from_masked(masked_str, {"Referenced by"})
-    if spans:
-        chars = list(masked_str)
-        for start, end in spans:
-            for index in range(start, end):
-                if chars[index] not in "\r\n":
-                    chars[index] = "\x00"
-        masked_str = "".join(chars)
+def _evidentiary_lines_from_masked(
+    text: str, masked_str: str, ref_spans: list[tuple[int, int]]
+) -> list[tuple[int, str, str]]:
+    if ref_spans:
+        chunks: list[str] = []
+        cursor = 0
+        for start, end in ref_spans:
+            chunks.append(masked_str[cursor:start])
+            chunks.append(_mask_chunk(masked_str[start:end]))
+            cursor = end
+        chunks.append(masked_str[cursor:])
+        masked_str = "".join(chunks)
     visible_lines = markdown_lines(masked_str)
     original_lines = markdown_lines(text)
     return [
-        (line_number, original_lines[line_number - 1], visible)
-        for line_number, visible in enumerate(visible_lines, start=1)
+        (idx, original_lines[idx - 1], visible)
+        for idx, visible in enumerate(visible_lines, start=1)
         if visible.strip("\x00\r\n ")
     ]
+
+
+def evidentiary_line_views(text: str) -> list[tuple[int, str, str]]:
+    """Return original and masked evidence lines with one-based positions."""
+    masked = _context_mask(text, frontmatter="mask", mask_comments=True)
+    ref_spans = _spans_from_headings(_extract_headings(masked), len(masked), {"Referenced by"})
+    return _evidentiary_lines_from_masked(text, masked, ref_spans)
 
 
 def canonical_authored_text(text: str) -> str:
     """Canonical authored content with generated backlink sections removed."""
     canonical = text
-    for start, end in reversed(_section_spans(canonical, {"Referenced by"})):
+    for start, end in reversed(section_spans(canonical, "Referenced by")):
         before, after = canonical[:start], canonical[end:]
         if before and after:
             canonical = before.rstrip("\r\n") + "\n\n" + after.lstrip("\r\n")
@@ -496,7 +515,7 @@ def dangling_slugs(text: str, valid_slugs: Collection[str]) -> list[str]:
 
 
 def get_entity_pages(wiki_root: Path) -> list[Path]:
-    """All entity pages under `wiki_root`: top-level non-meta pages + 1-level subfolders."""
+    """All entity pages under `wiki_root`: top-level non-meta pages + 1-level entity subfolders."""
     pages: list[Path] = []
     if not wiki_root.exists():
         return pages
@@ -504,9 +523,7 @@ def get_entity_pages(wiki_root: Path) -> list[Path]:
         parts = p.relative_to(wiki_root).parts
         if any(part.startswith("_") for part in parts[:-1]):
             continue
-        if len(parts) == 1 and p.stem not in META_PAGES:
-            pages.append(p)
-        elif len(parts) == 2:
+        if (len(parts) == 1 and p.stem not in META_PAGES) or len(parts) == 2:
             pages.append(p)
     return sorted(pages)
 
@@ -516,11 +533,9 @@ def split_quoted_csv(value: str) -> list[str]:
     if not value:
         return []
     value = value.strip()
-    if value.startswith("[") and value.endswith("]"):
-        value = value[1:-1]
-    elif value.startswith("["):
+    if value.startswith("["):
         value = value[1:]
-    elif value.endswith("]"):
+    if value.endswith("]"):
         value = value[:-1]
 
     raw_items: list[str] = []
@@ -546,8 +561,6 @@ def split_quoted_csv(value: str) -> list[str]:
             cur.append(ch)
             i += 1
             continue
-
-        # Only enter quote mode when the quote starts the current item!
         if ch in "\"'" and not "".join(cur).strip():
             quote = ch
             cur.clear()
@@ -560,7 +573,6 @@ def split_quoted_csv(value: str) -> list[str]:
             continue
         cur.append(ch)
         i += 1
-
     if cur or raw_items:
         raw_items.append("".join(cur))
 
@@ -571,6 +583,29 @@ def split_quoted_csv(value: str) -> list[str]:
             cleaned = cleaned[1:-1].strip()
         if cleaned:
             items.append(cleaned)
+    return items
+
+
+def source_items(fm_block: str) -> list[str]:
+    """Split top-level ``sources:`` values (inline or block list), stripping YAML comments."""
+    items: list[str] = []
+    lines = [_line_value(raw) for raw in markdown_lines(fm_block)]
+    for i, line in enumerate(lines):
+        m = _SOURCES_KEY_RE.match(line)
+        if not m:
+            continue
+        inline = strip_yaml_inline_comment(m.group(1))
+        if inline:
+            items.extend(split_quoted_csv(inline))
+            continue
+        for nxt in lines[i + 1 :]:
+            im = _BLOCK_LIST_ITEM_RE.match(nxt)
+            if im:
+                cleaned = strip_yaml_inline_comment(im.group(1)).strip("\"'").strip()
+                if cleaned:
+                    items.append(cleaned)
+            elif nxt and not nxt[0].isspace():
+                break
     return items
 
 
@@ -591,19 +626,18 @@ class ParsedPage:
     body: str = field(init=False, default="")
     _body_offset: int = field(init=False, default=0)
     _masked_comments: str | None = field(init=False, default=None, repr=False)
-    _masked_preserve: str | None = field(init=False, default=None, repr=False)
+    _headings: list[tuple[int, int, str]] | None = field(init=False, default=None, repr=False)
     _link_view: str | None = field(init=False, default=None, repr=False)
     _evidentiary_view: str | None = field(init=False, default=None, repr=False)
     _related_body: tuple[bool, str | None] = field(init=False, default=(False, None), repr=False)
+    _source_items_cache: list[str] | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self) -> None:
         try:
             parts = _leading_frontmatter(self.text)
             if parts is None:
                 self.fm = None
-                self.fm_block = ""
                 self.body = self.text
-                self._body_offset = 0
             else:
                 self.fm_block = parts.block
                 self.body = parts.body
@@ -612,28 +646,33 @@ class ParsedPage:
         except FrontmatterError as exc:
             self.fm = None
             self.fm_error = str(exc)
-            self.fm_block = ""
             self.body = self.text
-            self._body_offset = 0
 
     @property
     def masked_comments(self) -> str:
         if self._masked_comments is None:
             self._masked_comments = _context_mask(
-                self.text, frontmatter="mask", mask_comments=True
+                self.text,
+                frontmatter="none" if self.fm_error else "mask",
+                mask_comments=True,
+                body_offset=0 if self.fm_error else self._body_offset,
             )
         return self._masked_comments
 
     @property
-    def masked_preserve(self) -> str:
-        if self._masked_preserve is None:
-            self._masked_preserve = _context_mask(
-                self.text, frontmatter="preserve", mask_comments=False
-            )
-        return self._masked_preserve
+    def source_items(self) -> list[str]:
+        if self._source_items_cache is None:
+            self._source_items_cache = source_items(self.fm_block) if self.fm_block else []
+        return self._source_items_cache
+
+    @property
+    def headings(self) -> list[tuple[int, int, str]]:
+        if self._headings is None:
+            self._headings = _extract_headings(self.masked_comments)
+        return self._headings
 
     def section_spans(self, *names: str) -> list[tuple[int, int]]:
-        return _section_spans_from_masked(self.masked_comments, set(names))
+        return _spans_from_headings(self.headings, len(self.masked_comments), set(names))
 
     def section_body(self, name: str) -> str | None:
         if name == "Related pages" and self._related_body[0]:
@@ -649,50 +688,54 @@ class ParsedPage:
             self._related_body = (True, res)
         return res
 
+    def masked_section_bodies(self, name: str) -> list[str]:
+        """Return masked body strings for every matching H2 section."""
+        masked = self.masked_comments
+        bodies: list[str] = []
+        for start, end in self.section_spans(name):
+            first_end = _line_end(self.text, start)
+            bodies.append("" if first_end >= end else masked[first_end:end].replace("\x00", " "))
+        return bodies
+
     @property
     def authored_link_view(self) -> str:
         if self._link_view is None:
             ref_spans = self.section_spans("Referenced by")
-            self._link_view = _splice_out_spans(self.masked_preserve, ref_spans).replace("\x00", " ")
+            combined = (
+                self.text[: self._body_offset] + self.masked_comments[self._body_offset :]
+                if self._body_offset and not self.fm_error
+                else self.masked_comments
+            )
+            self._link_view = _splice_out_spans(combined, ref_spans).replace("\x00", " ")
         return self._link_view
 
     @property
     def evidentiary_view(self) -> str:
         if self._evidentiary_view is None:
             spans = self.section_spans("Referenced by", "Related pages")
-            offset = self._body_offset
+            offset = 0 if self.fm_error else self._body_offset
             spliced = _splice_out_spans(
-                self.masked_comments,
-                [(max(s, offset), max(e, offset)) for s, e in spans],
+                self.masked_comments, [(max(s, offset), max(e, offset)) for s, e in spans]
             )
             self._evidentiary_view = spliced[offset:].replace("\x00", " ")
         return self._evidentiary_view
 
     def evidentiary_line_views(self) -> list[tuple[int, str, str]]:
-        masked_str = self.masked_comments
-        spans = self.section_spans("Referenced by")
-        if spans:
-            chars = list(masked_str)
-            for start, end in spans:
-                for index in range(start, end):
-                    if chars[index] not in "\r\n":
-                        chars[index] = "\x00"
-            masked_str = "".join(chars)
-        visible_lines = markdown_lines(masked_str)
-        original_lines = markdown_lines(self.text)
-        return [
-            (line_number, original_lines[line_number - 1], visible)
-            for line_number, visible in enumerate(visible_lines, start=1)
-            if visible.strip("\x00\r\n ")
-        ]
+        return _evidentiary_lines_from_masked(
+            self.text, self.masked_comments, self.section_spans("Referenced by")
+        )
 
 
 __all__ = [
     "FACTORY_RULE_PAGES",
     "FrontmatterError",
+    "HEADING_RE",
     "LINK_RE",
+    "LOG_ENTRY_HEADER_RE",
     "META_PAGES",
     "ParsedPage",
+    "RAW_REPO_TOKEN_RE",
+    "WIKI_REPO_TOKEN_RE",
     "authored_body_view",
     "authored_link_view",
     "authored_prose_view",
@@ -708,9 +751,9 @@ __all__ = [
     "parse_log_entry_type",
     "section_body",
     "section_spans",
+    "source_items",
     "split_frontmatter",
     "split_quoted_csv",
-    "status_review_view",
-    "strip_code_spans",
     "strip_sections",
+    "strip_yaml_inline_comment",
 ]
