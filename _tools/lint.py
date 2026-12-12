@@ -65,7 +65,7 @@ WIKI_ROOT = Path("wiki")
 ADJUDICATIONS_PATH = state_relpath("lint-adjudications.json")
 ROOT_ALLOWED_FILES = frozenset({".gitignore", "AGENTS.md", "LICENSE", "README.md", "pyproject.toml"})
 ROOT_ALLOWED_DIRS = frozenset({
-    ".agents", ".git", ".github", "_meta", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
+    ".agents", ".git", ".github", "_meta", "_templates", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
 })
 WIKI_ALLOWED_FILES = frozenset(f"{n}.md" for n in META_PAGES)
 WIKI_INTERNAL_DIRS = INTERNAL_WIKI_DIRS
@@ -324,6 +324,8 @@ def _check_folder_structure(cwd: Path, folder_types: Mapping[str, str]) -> LintF
     for p in sorted(Path(".").iterdir()):
         if p.is_symlink() or (p.is_dir() and p.name not in ROOT_ALLOWED_DIRS) or (p.is_file() and p.name not in ROOT_ALLOWED_FILES):
             fails.append(("repo-structure", p.name, "unexpected top-level entry"))
+        elif p.is_dir() and p.name == "_templates":
+            fails.extend(("repo-structure", str(e), "unexpected _templates/ symlink") for e in sorted(p.rglob("*")) if e.is_symlink())
 
     wiki_dirs = frozenset(folder_types)
     if WIKI_ROOT.exists():

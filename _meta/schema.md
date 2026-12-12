@@ -69,37 +69,9 @@ Freshness defaults guide authoring; lint does not infer them. Note that `context
 | `predictive` | opt-in forward-looking `analyses/`, `decisions/`, or domain pages; requires `review_by` |
 | `deprecated` | no default; always explicit |
 
-Source page example (`raw-source` authority; `authority_freshness` stays omitted because `immutable-source` is the `sources/` type default):
+Copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md) when creating a new page; see those stamps for standard frontmatter (and a raw-source authority example in `_templates/source.md`).
 
-```yaml
-type: source
-source_type: notes
-sources: [raw/documents/architecture-walkthrough.md]
-authority_kind: raw-source
-authority_ref: raw/documents/architecture-walkthrough.md
-```
-
-Compiled page pointing at a source-page authority:
-
-```yaml
-type: concept
-sources: [architecture-walkthrough]
-authority_kind: source-page
-authority_ref: wiki/sources/architecture-walkthrough.md
-```
-
-Current-state owner example (using a domain type registered in `_meta/entity-catalog.json`, or a live `decision` / `concept` owner):
-
-```yaml
-type: decision
-authority_kind: mixed
-authority_ref: "source: raw operational records, source pages, and owner-verified status notes"
-authority_freshness: current-state
-verify_before_action: true
-last_verified: 2026-09-01
-```
-
-Followed by:
+Every page includes:
 
 1. **One-line summary** (used in `index.md` and in agent-retrieved snippets)
 2. **Body** — structured with headers, lists, and tables
@@ -119,7 +91,7 @@ Four provenance rules:
 
 ## Related Page Labels
 
-In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority, and [references.md](references.md) documents each label's meaning. Use plain `- [[page]]` only when a label would add noise; `_tools/wiki_ops.py sync` reads embedded `[[page]]` links either way.
+In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority for the labels and their meanings, and [references.md](references.md) documents formatting and reciprocal-link conventions. Use plain `- [[page]]` only when a label would add noise; `_tools/wiki_ops.py sync` reads embedded `[[page]]` links either way.
 
 **Live current-state:** Do not restate volatile specifics for a changing thread (target, price, status, dates, rates, stage, model state) across pages. Put those values on the owner page, and let other pages link the owner with stable pointer language. See [design-notes.md](design-notes.md) for the single-source current-state convention.
 

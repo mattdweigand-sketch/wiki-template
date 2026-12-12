@@ -11,7 +11,7 @@ Durable reasons for the live wiki design.
 
 ## Factory apart from product (ICM layout)
 
-`AGENTS.md` is the sole Layer-0 entry catalog and task router (retiring the duplicate root `CONTEXT.md`). Factory references and static JSON schemas live in `_meta/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and task contracts live in `workflows/`. Mutable corpus ledgers live inside the product under `wiki/_state/`, rotated log slices live under `wiki/_archive/`, and runtime locks/scratch stay in gitignored `tmp/`.
+`AGENTS.md` is the sole Layer-0 entry catalog and task router (retiring the duplicate root `CONTEXT.md`). Factory references and static JSON schemas live in `_meta/`, copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and task contracts live in `workflows/`. Mutable corpus ledgers live inside the product under `wiki/_state/`, rotated log slices live under `wiki/_archive/`, and runtime locks/scratch stay in gitignored `tmp/`.
 
 ## Ready-to-use clone
 

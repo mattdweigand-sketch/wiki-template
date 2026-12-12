@@ -26,7 +26,7 @@ MANIFEST_SCHEMA_VERSION = 4
 EXPORT_ZIP_REL = "tmp/wiki-export.zip"
 RAW_MANIFEST_REPO_PATH = "wiki/_state/raw-artifacts.json"
 DEFAULT_RECEIPT_REL = Path("tmp/backup-receipt.json")
-REQUIRED_FILES = frozenset({".gitignore", "AGENTS.md", "LICENSE", "README.md"})
+REQUIRED_FILES = frozenset({".gitignore", "AGENTS.md", "README.md"})
 REQUIRED_PREFIXES = (
     ".agents/skills/", ".github/workflows/", ".git/", "_meta/", "_tools/",
     "deliverables/", "raw/", "wiki/", "wiki/_archive/", "wiki/_state/", "workflows/",
