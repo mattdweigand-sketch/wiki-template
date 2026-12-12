@@ -11,10 +11,9 @@ Use this workflow when the user says "refresh sourcing queue". Re-prioritizes kn
 
 1. Read `wiki/sourcing-queue.md`.
 2. Re-prioritize based on what the latest ingests revealed.
-3. Whenever you state an entity-folder count in `wiki/sourcing-queue.md`, add or update the matching marker: `<!-- lint:entity-count folder=X count=N -->`.
-4. For each priority gap, name the source most likely to fill it (document, conversation, reflection, experiment, or export).
-5. Run `_tools/wiki-run python3 _tools/lint.py --tier1` — it validates the count markers this workflow writes.
-6. Append to `wiki/log.md`:
+3. For each priority gap, name the source most likely to fill it (document, conversation, reflection, experiment, or export).
+4. Run `_tools/wiki-run python3 _tools/lint.py --tier1`.
+5. Append to `wiki/log.md`:
 
 ```text
 ## [YYYY-MM-DD] refresh-sourcing-queue
@@ -22,4 +21,4 @@ Changes: ...
 Verification: lint.py --tier1
 ```
 
-7. Run `_tools/wiki-run python3 _tools/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.
+6. Run `_tools/wiki-run python3 _tools/lint.py --tier1` once more. This final run proves the logged tree, not the pre-log tree.

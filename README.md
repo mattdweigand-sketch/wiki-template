@@ -16,7 +16,7 @@ This wiki compiles stable, source-backed meaning so future work starts from an o
 
 ## Getting Started
 
-The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup verification works anywhere those requirements are met. Atomic restore requires macOS or Linux because it uses the operating system's no-replace directory rename.
+The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup export, verification, and restore work anywhere those requirements are met.
 
 1. Clone the repo and enable repository hooks once per clone with `git config core.hooksPath _tools/hooks`.
 2. Point a supported agent at the repo. Start at `AGENTS.md`, read `wiki/domain.md`, and follow the routed workflow in `workflows/`. For Claude Code, use v2.1.281 or later with its built-in `agents-md` plugin enabled so `AGENTS.md` loads directly.
@@ -66,7 +66,7 @@ The wiki runs one loop: preserve the evidence, turn it into pages, build durable
 2. **Turn sources into wiki pages.** Each important source gets a page in `wiki/sources/`. Other pages cite those source pages instead of relying on loose files, memory, or uncaptured links.
 3. **Build durable knowledge.** Wiki pages capture the domain using a governed entity catalog (`_meta/entity-catalog.json`), starting with four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and growing with domain-specific types as the wiki builds. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Entity folders are created on demand when their first page is written.
 4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `_tools/rebuild_index.py` synchronizes `wiki/index.md`.
-5. **Check and protect the corpus.** A layer of automated checks, commit proofs, and approval gates guards the result. The next section lists them.
+5. **Check and protect the corpus.** A layer of automated checks, pre-push guards, and approval gates guards the result. The next section lists them.
 
 ---
 
@@ -80,14 +80,14 @@ The main checks and guardrails that protect the corpus:
 | Route-first workflows | Point agents from `AGENTS.md` through `wiki/domain.md` directly to the right workflow, with bounded lookup via `_tools/wiki_lookup.py` (`index`, `content`, `glossary`). |
 | Sourcing queue & contradictions | `wiki/sourcing-queue.md` tracks evidence gaps; `wiki/contradictions.md` records conflicts instead of overwriting contested claims. |
 | Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates and Tier-2 ranked review signals (missing cross-links, unconsumed sources, volatile glossary terms, outcome reviews due, and compiled-page recompile candidates). |
-| Freshness and stale-text proof | Authority metadata identifies where live status lives, and ingests that change established facts record structured `_tools/stale_text_sweep.py` proof. |
+| Freshness and stale-text sweep | Authority metadata identifies where live status lives; when an ingest changes an established fact, sweep stale wording with `rg -n -i` across `wiki/` and note it in `wiki/log.md`. |
 | Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run sampled or exact-page citation checks through `_tools/wiki_evidence.py` with a hidden plant and independent verifiers. |
 | Raw provenance | `wiki/_state/raw-artifacts.json` binds each local raw file to one source page, size, hash, and capture date across live, staged, CI history, and restored views. |
-| Approval gate and ledger | `_tools/capture_gate.py` previews exact staged postimages before filing analyses, applying artifact promotions, or promoting synthesis, and installs targets plus `wiki/_state/capture-runs.jsonl` in one lock-guarded atomic batch. |
-| Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and approved applications use `O_NOFOLLOW` temp-file replacements and rollback-capable batches in `_tools/_durable_files.py`. |
-| Verified backup and restore | `tmp/wiki-export.zip` binds every file, hash, and file/directory mode in a v3 manifest. `_tools/restore_wiki.py` verifies before extraction, checks the staged tree, and installs only into an absent destination. |
-| Generated wrapper parity | `_meta/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically and enforces shortcut parity across `AGENTS.md` and `README.md`. |
-| Live evals and push proof | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/` and records commit-bound proof via `_tools/test_proof.py`, enforced before push by `_tools/hooks/pre-push`. |
+| Approval gate | New `wiki/analyses/` pages, artifact promotions, and synthesis promotions show the exact proposed diff/content in chat and wait for explicit `approve` before writing; Git commit history is the audit log. |
+| Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and metadata writes use same-directory temp-file `os.replace` via `_tools/_fs.py`. |
+| Verified backup and restore | `_tools/backup.py` (`export`, `verify`, `restore`, `status`) builds `tmp/wiki-export.zip` with a v4 manifest binding file/directory modes and SHA-256s, verifies before extraction, lints the staged tree, and installs into an absent destination. |
+| Generated wrapper parity | `_meta/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically via `_tools/render_wiki_wrappers.py`. |
+| Live evals and push guard | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/`, enforced on push by `_tools/hooks/pre-push` alongside `ruff`, `mypy`, and provenance checks in CI. |
 
 The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
 
@@ -132,7 +132,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
     |-- sourcing-queue.md      # Knowledge gaps
     |-- contradictions.md      # Open and resolved contradictions
     |-- synthesis.md           # Synthesis ledger and run history
-    |-- _state/                # Tracked corpus ledgers (raw-artifacts, capture-runs, adjudications, owners)
+    |-- _state/                # Tracked corpus ledgers (raw-artifacts, lint-adjudications)
     |-- _archive/              # Tracked rotated wiki logs; never a live workflow route
     `-- <entity folders>/      # Created on demand from _meta/entity-catalog.json (starts with analyses, concepts, decisions, sources)
 ```

@@ -29,12 +29,12 @@ Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rot
    _tools/wiki-run python3 _tools/rotate_log.py
    ```
 
-   The script preserves every original log entry exactly once, cuts only at recognized non-fenced entry headers, computes both outputs before mutation, and applies the archive plus live log through a lock-guarded atomic batch (`_tools/_durable_files.py`). It keeps at least the newest entry live and appends the maintenance entry itself.
+   The script preserves every original log entry exactly once, cuts only at recognized non-fenced entry headers, computes both outputs before mutation, and writes the archive and live log via atomic temp-file replacement (`_tools/_fs.py`). It keeps at least the newest entry live and appends the maintenance entry itself.
 
 4. Verify:
 
    ```bash
-   _tools/wiki-run python3 _tools/wiki_eval.py --suite rotate-log
+   _tools/wiki-run python3 _tools/wiki_eval.py --suite ops
    _tools/wiki-run python3 _tools/lint.py
    git diff --check
    ```
@@ -45,4 +45,4 @@ Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rot
 
 - The archive file has no frontmatter because `wiki/_archive/` is outside the wiki entity corpus.
 - Do not run `_tools/rebuild_referenced_by.py` for this task unless another changed file actually alters authored wiki links. `wiki/log.md` is a meta page, and archived logs are not wiki pages.
-- **Atomicity and rollback:** `_tools/rotate_log.py` validates preimages under a stable advisory lock and writes both archive and live log via `atomic_write_batch`, rolling back to recorded preimages if an installation step fails.
+- **Atomic writes:** `_tools/rotate_log.py` computes both outputs before mutation and installs the archive before atomically replacing `wiki/log.md` via `_tools/_fs.py`.

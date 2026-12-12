@@ -9,8 +9,8 @@ Use when the user asks to file an answer as an analysis or another workflow rout
 
 ## Contract
 
-1. Verify the candidate meets `_meta/capture-policy.json` thresholds (word count, synthesized page count, durable domain context value). If not, answer in chat only.
+1. Verify the candidate synthesizes 3+ pages, has durable domain context value, and is substantial enough to stand alone (~300+ words). If not, answer in chat only.
 2. Name the analysis for the question, not its presumed answer. Standard sections: `## Summary`, `## Question`, `## Key findings`, topic sections, `## Open questions and gaps`, `## Related pages`.
-3. Stage the new analysis, `wiki/index.md` row, and `wiki/log.md` entry (noting post-apply checks as pending) under `tmp/<run>/`.
-4. Follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) with `capture_boundary: "analysis-capture"`, actual `synthesized_pages`, `life_context: true`, `triggers: []`, and `reviewed_synthesis: false`. Only one new analysis may be included and it must be `primary_destination`.
-5. Include `wiki/log.md` as an approved target only when filing an analysis or recording a requested query; do not append after apply.
+3. Draft the exact proposed analysis, `wiki/index.md` update, and `wiki/log.md` entry.
+4. Follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract): show the exact proposal in chat and wait for explicit `approve` before writing files.
+5. After approval, write the approved files and run `_tools/rebuild_index.py`, `_tools/rebuild_referenced_by.py`, and `_tools/lint.py --tier1`.

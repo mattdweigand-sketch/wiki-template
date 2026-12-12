@@ -28,8 +28,11 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install ripgrep
-        run: command -v rg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install --yes ripgrep)
+      - name: Static lint and type check (ruff + mypy)
+        run: |
+          python3 -m pip install --quiet ruff mypy
+          ruff check _tools
+          mypy
 
       - name: Validate raw provenance
         env:

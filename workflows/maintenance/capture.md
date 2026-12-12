@@ -9,7 +9,7 @@ Use this workflow when the user says "capture decision [topic]" or "capture expe
 
 ## Capture Preflight
 
-Neither capture route requires `_tools/capture_gate.py` approval unless it is being applied as part of artifact promotion or analysis capture (the boundary statement lives in [Approval gate](../../AGENTS.md#approval-gate)). This workflow owns the quality of the record: which page owns it, what is worth preserving, and how it links.
+Neither capture route requires the approval gate unless it is being applied as part of artifact promotion or analysis capture (the boundary statement lives in [Approval gate](../../AGENTS.md#approval-gate)). This workflow owns the quality of the record: which page owns it, what is worth preserving, and how it links.
 
 ## Steps
 

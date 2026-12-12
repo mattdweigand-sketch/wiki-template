@@ -11,12 +11,12 @@ Artifact promotion routes useful work to its right durable home, or discards it.
 ## Modes & Triggering
 
 - **Audit only:** evaluate the artifact and recommend one primary route without editing files. Use when the user asks whether/how/where to promote.
-- **Apply:** stage postimages and apply through the approval gate. Use only when the user explicitly asks to promote, apply, save, file, or update.
+- **Apply:** show exact proposed changes in chat and apply after explicit `approve`. Use only when the user explicitly asks to promote, apply, save, file, or update.
 - **Stay in chat by default:** collaborative drafting ("work with me", "refine this", "help me think through") is not promotion intent. Ordinary ingest, research, and maintenance do not end with an automatic promotion audit. Use [Capture](capture.md) when the user directly records a decision or lived experience.
 
 ## Promotion Tests
 
-Promote only when a trigger in `_meta/capture-policy.json` applies. Discard when the artifact is only a conversational clarification, adds no durable value, duplicates an existing page, or would invent a new category for one item.
+Promote only when the artifact provides a durable, reusable distinction, framework, decision record, or workflow improvement. Discard when the artifact is only a conversational clarification, adds no durable value, duplicates an existing page, or would invent a new category for one item.
 
 ## Routing Spec
 
@@ -52,10 +52,10 @@ Do not promote because: <only if discarded>
 
 1. Locate the existing owner page via `wiki_lookup.py index`; prefer updating it over creating a duplicate.
 2. Follow `_meta/schema.md` and [`_meta/references.md`](../../_meta/references.md) for page authoring. When updating operating rules, keep canonical behavior in `AGENTS.md`/`workflows/`, record rationale + rejected alternative in `wiki/log.md` or a decision page, and prefer mechanical enforcement over prose warnings when stable.
-3. Stage all authored postimages (`wiki/` edits, `wiki/index.md`, and `wiki/log.md` with post-apply checks listed as pending) under `tmp/<run>/`.
-4. Follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract) with `capture_boundary: "artifact-promotion"`.
+3. Prepare the exact proposed edits (`wiki/` changes, `wiki/index.md`, and `wiki/log.md` entry).
+4. Follow [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract): show the exact proposal in chat, wait for explicit `approve`, then write files and verify.
 
-Staged `wiki/log.md` shape:
+`wiki/log.md` shape:
 
 ```text
 ## [YYYY-MM-DD] promotion | <artifact summary>
@@ -63,5 +63,5 @@ Artifact: <chat answer/source/draft/script/etc.>
 Promoted to: <path or discarded>
 Reason: <reuse value>
 Pages updated: ...
-Verification required after apply: capture_ledger.py, rebuild_referenced_by.py, lint.py --tier1
+Verification: rebuild_index.py, rebuild_referenced_by.py, lint.py --tier1
 ```

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read bounded catalog rows or entity-body excerpts for wiki navigation."""
+"""Search wiki index, entity bodies, or glossary with relevance ranking and bounded output."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import argparse
 import re
 from pathlib import Path
 
-from _repo_paths import resolve_repo_path, validate_repo_path_syntax
+from _fs import resolve_repo_path, validate_repo_path
 from _wiki_parse import (
     HEADING_RE,
     META_PAGES,
@@ -21,13 +21,13 @@ from _wiki_parse import (
 from wiki_registries import load_entity_catalog
 
 MAX_RESULTS = 12
-MAX_OUTPUT_CHARS = 12000
+MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
 _ROW_RE = re.compile(r"^\|.*?\]\(([^)]+\.md)\)")
 _TRAILING_HASH_RE = re.compile(r"[ \t]+#+[ \t]*$")
 
 
-def _bounded_lookup_text(lines: list[str]) -> str:
+def _bounded(lines: list[str]) -> str:
     text = "\n".join(lines) + "\n"
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
@@ -40,27 +40,13 @@ def _validate_bounds(limit: int, offset: int) -> None:
         raise ValueError(f"limit must be 1..{MAX_RESULTS} and offset must be nonnegative")
 
 
-def _lookup_folders(repo_root: Path, folder: str, limit: int, offset: int) -> dict[str, str]:
+def _folders(repo_root: Path, folder: str, limit: int, offset: int) -> dict[str, str]:
     _validate_bounds(limit, offset)
-    catalog_candidate = repo_root / "_meta/entity-catalog.json"
-    if catalog_candidate.exists() or catalog_candidate.is_symlink():
-        resolved = resolve_repo_path(
-            "_meta/entity-catalog.json",
-            repo_root=repo_root,
-            allowed_prefixes=("_meta",),
-            resolved_root=repo_root,
-        )
-        folders = load_entity_catalog(repo_root / resolved).folder_types
-    else:
-        folders = load_entity_catalog().folder_types
+    cpath = repo_root / "_meta/entity-catalog.json"
+    folders = load_entity_catalog(cpath if cpath.is_file() else None).folder_types
     if folder and folder not in folders:
         raise ValueError(f"unknown entity folder: {folder}")
     return folders
-
-
-def _catalog_text(root: Path) -> str:
-    rel = resolve_repo_path("wiki/index.md", repo_root=root, allowed_prefixes=("wiki",), resolved_root=root)
-    return (root / rel).read_text(encoding="utf-8")
 
 
 def _catalog_rows(
@@ -70,145 +56,175 @@ def _catalog_rows(
     masked_lines = [line.rstrip("\r\n") for line in markdown_lines(markdown_structure_view(catalog))]
     rows: list[tuple[int, str, str]] = []
     seen: set[str] = set()
-    scope_cache: dict[str, Path | None] = {}
-    for number, (raw_line, masked_line) in enumerate(zip(raw_lines, masked_lines), 1):
-        match = _ROW_RE.match(masked_line)
-        if not match:
+    for num, (raw_line, masked_line) in enumerate(zip(raw_lines, masked_lines, strict=True), 1):
+        m = _ROW_RE.match(masked_line)
+        if not m:
             continue
-        raw_match = _ROW_RE.match(raw_line)
-        relative = raw_match[1] if raw_match else match[1]
-        validate_repo_path_syntax("wiki/" + relative, allowed_prefixes=("wiki",))
-        parts = relative.split("/")
+        rm = _ROW_RE.match(raw_line)
+        rel = rm.group(1) if rm else m.group(1)
+        validate_repo_path("wiki/" + rel, allowed_prefixes=("wiki",))
+        parts = rel.split("/")
         entity = len(parts) > 1 and parts[0] in folders
-        meta = len(parts) == 1 and Path(relative).stem in META_PAGES
+        meta = len(parts) == 1 and Path(rel).stem in META_PAGES
         if not entity and not (include_meta and meta):
             continue
         if folder and (not entity or parts[0] != folder):
             continue
-        prefix = "wiki/" + parts[0] if entity else "wiki"
-        resolved = resolve_repo_path(
-            "wiki/" + relative, repo_root=root, allowed_prefixes=(prefix,),
-            resolved_root=root, scope_cache=scope_cache,
-        )
+        resolved = resolve_repo_path("wiki/" + rel, repo_root=root, allowed_prefixes=("wiki",))
         if resolved not in seen:
-            rows.append((number, raw_line, resolved))
+            rows.append((num, raw_line, resolved))
             seen.add(resolved)
     return rows
 
 
-def _result_header(label: str, count: int, offset: int, returned: int) -> str:
-    header = f"{label}: {count}; offset: {offset}; returned: {returned}."
-    if offset + returned < count:
-        header += f" Use --offset {offset + returned} for the next page."
-    return header
+def _header(label: str, count: int, offset: int, returned: int) -> str:
+    h = f"{label}: {count}; offset: {offset}; returned: {returned}."
+    return h + (f" Use --offset {offset + returned} for the next page." if offset + returned < count else "")
+
+
+def _matching_excerpt(line: str, words: list[str]) -> str:
+    if len(line) <= MAX_EXCERPT_CHARS:
+        return line
+    folded = line.casefold()
+    pos = min((folded.find(w) for w in words if w in folded), default=0)
+    start = max(0, min(pos - MAX_EXCERPT_CHARS // 4, len(line) - MAX_EXCERPT_CHARS))
+    end = start + MAX_EXCERPT_CHARS
+    return ("… " if start else "") + line[start:end] + (" …" if end < len(line) else "") + " [excerpt truncated]"
+
+
+def _entity_priority(rel: str, folder_filter: str) -> int:
+    """Rank non-source entity pages ahead of raw source summaries unless filtering sources/."""
+    if folder_filter:
+        return 0
+    return 1 if rel.startswith("wiki/sources/") else 0
 
 
 def lookup_wiki_index(
     repo_root: Path, query: str = "", folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0
 ) -> str:
-    """Return matching authored catalog rows, or headings when no filter is given."""
     root = repo_root.resolve()
-    folders = _lookup_folders(root, folder, limit, offset)
-    catalog = _catalog_text(root)
+    folders = _folders(root, folder, limit, offset)
+    catalog = (root / resolve_repo_path("wiki/index.md", repo_root=root, allowed_prefixes=("wiki",))).read_text("utf-8")
     words = query.casefold().split()
     if not words and not folder:
-        raw_lines = [l.rstrip("\r\n") for l in markdown_lines(catalog)]
-        masked_lines = [l.rstrip("\r\n") for l in markdown_lines(markdown_structure_view(catalog))]
+        raw_lines = [line.rstrip("\r\n") for line in markdown_lines(catalog)]
+        masked_lines = [line.rstrip("\r\n") for line in markdown_lines(markdown_structure_view(catalog))]
         matches = [
             f"wiki/index.md:{num}: {raw}"
-            for num, (raw, masked) in enumerate(zip(raw_lines, masked_lines), 1)
-            if masked.startswith("## ")
+            for num, (raw, m) in enumerate(zip(raw_lines, masked_lines, strict=True), 1)
+            if m.startswith("## ")
         ]
     else:
         rows = _catalog_rows(root, catalog, folders, folder, include_meta=True)
-        matches = [
-            f"wiki/index.md:{num}: {line}"
-            for num, line, _ in rows
-            if all(w in line.casefold() for w in words)
-        ]
+        scored: list[tuple[tuple[int, int, int, int], str]] = []
+        for idx, (num, line, rel) in enumerate(rows):
+            low = line.casefold()
+            hit_count = sum(1 for w in words if w in low)
+            if words and hit_count < len(words):
+                continue
+            stem_hits = sum(1 for w in words if w in Path(rel).stem.casefold())
+            scored.append(((_entity_priority(rel, folder), -stem_hits, -hit_count, idx), f"wiki/index.md:{num}: {line}"))
+        if not scored and len(words) > 1:
+            for idx, (num, line, rel) in enumerate(rows):
+                low = line.casefold()
+                hit_count = sum(1 for w in words if w in low)
+                if hit_count:
+                    stem_hits = sum(1 for w in words if w in Path(rel).stem.casefold())
+                    scored.append(((_entity_priority(rel, folder), -hit_count, -stem_hits, idx), f"wiki/index.md:{num}: {line}"))
+        scored.sort(key=lambda item: item[0])
+        matches = [text for _, text in scored]
     selected = matches[offset : offset + limit]
-    return _bounded_lookup_text([_result_header("Matches", len(matches), offset, len(selected)), *selected])
-
-
-def _matching_excerpt(line: str, words: list[str]) -> str:
-    """Keep an exact source window around the closest group of query matches."""
-    if len(line) <= MAX_EXCERPT_CHARS:
-        return line
-    folded = line.casefold()
-    offsets = [idx for idx, ch in enumerate(line) for _ in ch.casefold()]
-    terms = set(words)
-    hits = sorted(
-        (offsets[m.start()], offsets[m.start() + len(w) - 1] + 1, w)
-        for w in terms
-        for m in re.finditer(r"(?=" + re.escape(w) + r")", folded)
-    )
-    latest: dict[str, tuple[int, int]] = {}
-    best = (len(line) + 1, 0, len(line))
-    for start, end, w in hits:
-        latest[w] = (start, end)
-        if len(latest) == len(terms):
-            left = min(s[0] for s in latest.values())
-            right = max(s[1] for s in latest.values())
-            best = min(best, (right - left, left, right))
-    width, left, _ = best
-    padding = max(0, (MAX_EXCERPT_CHARS - width) // 2)
-    start = max(0, min(left - padding, len(line) - MAX_EXCERPT_CHARS))
-    end = start + MAX_EXCERPT_CHARS
-    excerpt = line[start:end]
-    missing = not all(w in excerpt.casefold() for w in terms)
-    return (
-        ("… " if start else "") + excerpt + (" …" if end < len(line) else "")
-        + " [excerpt truncated]"
-        + (" [some query terms omitted; open source line]" if missing else "")
-    )
+    return _bounded([_header("Matches", len(matches), offset, len(selected)), *selected])
 
 
 def lookup_wiki_content(
     repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0
 ) -> str:
-    """Search cataloged entity bodies and return bounded navigation excerpts."""
     words = query.casefold().split()
     if not words:
         raise ValueError("content lookup requires a nonempty query")
     root = repo_root.resolve()
-    folders = _lookup_folders(root, folder, limit, offset)
-    rows = _catalog_rows(root, _catalog_text(root), folders, folder)
-    matches: list[str] = []
-    for _, _, relative in rows:
-        path = root / relative
-        try:
-            text = path.read_text(encoding="utf-8")
-            metadata, body = split_frontmatter(text)
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"cannot search {relative}: {exc}") from exc
-        # Fast pre-filter: skip masking/section-scanning pages missing any query word.
-        folded_body = body.casefold()
-        if not all(w in folded_body for w in words):
+    folders = _folders(root, folder, limit, offset)
+    catalog = (root / resolve_repo_path("wiki/index.md", repo_root=root, allowed_prefixes=("wiki",))).read_text("utf-8")
+    rows = _catalog_rows(root, catalog, folders, folder)
+
+    exact: list[tuple[tuple[int, int, int], str]] = []
+    partial: list[tuple[tuple[int, int, int, int], str]] = []
+    for idx, (_, _, rel) in enumerate(rows):
+        path = root / rel
+        text = path.read_text(encoding="utf-8")
+        meta, body = split_frontmatter(text)
+        title = (meta or {}).get("title") or path.stem
+        coarse = f"{path.stem}\n{title}\n{body}".casefold()
+        if not any(w in coarse for w in words):
             continue
+
         excluded = section_spans(text, "Referenced by", "Related pages")
-        title = (metadata or {}).get("title") or path.stem
-        position = len(text) - len(body)
-        number = len(markdown_lines(text[:position])) + 1 if position else 1
+        pos = len(text) - len(body)
+        num = len(markdown_lines(text[:pos])) + 1 if pos else 1
         section = title
-        heading_lines = markdown_lines(authored_body_view(body))
-        prose_lines = markdown_lines(authored_prose_view(body))
-        for raw_line, h_line, p_line in zip(markdown_lines(body), heading_lines, prose_lines):
-            skip = any(s <= position < e for s, e in excluded)
-            h_match = HEADING_RE.match(h_line.rstrip("\r\n"))
-            if h_match and not skip:
-                p_match = HEADING_RE.match(p_line.rstrip("\r\n"))
-                section = _TRAILING_HASH_RE.sub("", (p_match or h_match).group(2)).strip()
-            if not skip and all(w in p_line.casefold() for w in words):
-                excerpt = _matching_excerpt(p_line.rstrip("\r\n"), words)
-                matches.append(f"{relative}:{number} | {title} | {section}\n  {excerpt}")
-                break
-            position += len(raw_line)
-            number += 1
-    selected = matches[offset : offset + limit]
-    return _bounded_lookup_text([
-        _result_header("Matching pages", len(matches), offset, len(selected)),
-        "Catalog order, not relevance rank. Excerpts are navigation aids. "
-        "Read page authority, confidence, qualifications, and evidence before answering.",
+        prose_entries: list[tuple[int, str, str]] = []
+        for raw_line, h_line, p_line in zip(
+            markdown_lines(body),
+            markdown_lines(authored_body_view(body)),
+            markdown_lines(authored_prose_view(body)),
+            strict=True,
+        ):
+            skip = any(s <= pos < e for s, e in excluded)
+            if not skip:
+                if hm := HEADING_RE.match(h_line.rstrip("\r\n")):
+                    pm = HEADING_RE.match(p_line.rstrip("\r\n"))
+                    section = _TRAILING_HASH_RE.sub("", (pm or hm).group(2)).strip()
+                prose_entries.append((num, section, p_line.rstrip("\r\n")))
+            pos += len(raw_line)
+            num += 1
+
+        title_blob = f"{path.stem}\n{title}".casefold()
+        prose_blob = "\n".join(line for _, _, line in prose_entries).casefold()
+        searchable = f"{title_blob}\n{prose_blob}"
+        matched_words = [w for w in words if w in searchable]
+        if not matched_words:
+            continue
+        is_exact = len(matched_words) == len(words)
+        if not is_exact and len(words) == 1:
+            continue
+
+        title_hit = int(all(w in title_blob for w in matched_words))
+        best_line: tuple[int, str, str, int] | None = None
+        first_prose: tuple[int, str, str] | None = None
+        for ln, sec, line in prose_entries:
+            if first_prose is None and line.strip() and not line.lstrip().startswith("#"):
+                first_prose = (ln, sec, line)
+            lc = sum(1 for w in matched_words if w in line.casefold())
+            if lc and (best_line is None or lc > best_line[3]):
+                best_line = (ln, sec, _matching_excerpt(line, matched_words), lc)
+                if lc == len(words):
+                    break
+
+        if best_line is not None:
+            ln, sec, exc, _ = best_line
+        elif title_hit:
+            ln, sec, exc = (first_prose[0], first_prose[1], _matching_excerpt(first_prose[2], matched_words)) if first_prose else (1, title, title)
+        else:
+            continue
+        entry = f"{rel}:{ln} | {title} | {sec}\n  {exc}"
+        prio = _entity_priority(rel, folder)
+        if is_exact:
+            exact.append(((prio, -title_hit, idx), entry))
+        else:
+            partial.append(((prio, -len(matched_words), -title_hit, idx), entry))
+
+    ranked = [e for _, e in sorted(exact, key=lambda x: x[0])]
+    fallback_note: list[str] = []
+    if not ranked and partial:
+        ranked = [e for _, e in sorted(partial, key=lambda x: x[0])]
+        fallback_note = ["No page matched all query terms; showing closest partial matches."]
+    selected = ranked[offset : offset + limit]
+    return _bounded([
+        _header("Matching pages", len(ranked), offset, len(selected)),
+        "Ranked with entity pages before source summaries and title matches prioritized. "
+        "Read page authority, confidence, and evidence before answering.",
+        *fallback_note,
         *selected,
     ])
 
@@ -216,11 +232,9 @@ def lookup_wiki_content(
 def lookup_wiki_glossary(
     repo_root: Path, query: str = "", *, limit: int = MAX_RESULTS, offset: int = 0
 ) -> str:
-    """Search headed glossary definitions without loading all of wiki/glossary.md."""
     _validate_bounds(limit, offset)
     root = repo_root.resolve()
-    rel = resolve_repo_path("wiki/glossary.md", repo_root=root, allowed_prefixes=("wiki",), resolved_root=root)
-    text = (root / rel).read_text(encoding="utf-8")
+    text = (root / resolve_repo_path("wiki/glossary.md", repo_root=root, allowed_prefixes=("wiki",))).read_text("utf-8")
     _, body = split_frontmatter(text)
     prefix_len = len(text) - len(body)
     line_offset = len(markdown_lines(text[:prefix_len])) + 1 if prefix_len else 1
@@ -235,40 +249,33 @@ def lookup_wiki_glossary(
             entries.append((cur[0], cur[1], cur[2], " ".join(s.strip() for s in cur[3] if s.strip())))
             cur = None
 
-    for idx, masked_line in enumerate(markdown_lines(authored_prose_view(body))):
-        stripped = masked_line.rstrip("\r\n")
-        h = HEADING_RE.match(stripped)
-        if h and len(h.group(1)) == 2:
-            flush()
-            section = _TRAILING_HASH_RE.sub("", h.group(2)).strip()
-        elif h and len(h.group(1)) == 3:
-            flush()
-            cur = (line_offset + idx, section, _TRAILING_HASH_RE.sub("", h.group(2)).strip(), [])
+    for idx, line in enumerate(markdown_lines(authored_prose_view(body))):
+        s = line.rstrip("\r\n")
+        if h := HEADING_RE.match(s):
+            if len(h.group(1)) == 2:
+                flush()
+                section = _TRAILING_HASH_RE.sub("", h.group(2)).strip()
+            elif len(h.group(1)) == 3:
+                flush()
+                cur = (line_offset + idx, section, _TRAILING_HASH_RE.sub("", h.group(2)).strip(), [])
         elif cur is not None:
-            if stripped.strip() == "---":
+            if s.strip() == "---":
                 flush()
             else:
-                cur[3].append(stripped)
+                cur[3].append(s)
     flush()
 
     words = query.casefold().split()
     if not words:
         matches = [f"wiki/glossary.md:{ln}: ### {term} ({sec})" for ln, sec, term, _ in entries]
     else:
-        matches = []
-        for ln, sec, term, masked_body in entries:
-            if all(w in f"{term}\n{masked_body}".casefold() for w in words):
-                folded_body = masked_body.casefold()
-                body_words = [w for w in words if w in folded_body]
-                if body_words:
-                    excerpt = _matching_excerpt(masked_body, body_words)
-                elif len(masked_body) > MAX_EXCERPT_CHARS:
-                    excerpt = masked_body[:MAX_EXCERPT_CHARS] + " … [excerpt truncated]"
-                else:
-                    excerpt = masked_body
-                matches.append(f"wiki/glossary.md:{ln} | {sec} | {term}\n  {excerpt}")
+        matches = [
+            f"wiki/glossary.md:{ln} | {sec} | {term}\n  {_matching_excerpt(mbody, [w for w in words if w in mbody.casefold()] or words)}"
+            for ln, sec, term, mbody in entries
+            if all(w in f"{term}\n{mbody}".casefold() for w in words)
+        ]
     selected = matches[offset : offset + limit]
-    return _bounded_lookup_text([_result_header("Glossary matches", len(matches), offset, len(selected)), *selected])
+    return _bounded([_header("Glossary matches", len(matches), offset, len(selected)), *selected])
 
 
 def main(argv: list[str] | None = None) -> int:

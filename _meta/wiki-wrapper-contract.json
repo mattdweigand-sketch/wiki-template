@@ -34,7 +34,7 @@
       "workflow_refs": [
         "workflows/maintenance/export.md"
       ],
-      "script_hint": "_tools/wiki-run python3 _tools/export_wiki.py --dry-run",
+      "script_hint": "_tools/wiki-run python3 _tools/backup.py export --dry-run",
       "codex_description": "Run the wiki export workflow. Use when the user says /wiki-export, wiki-export, export the wiki, back up the wiki, or wants a complete verified private backup.",
       "authorization": "none"
     },

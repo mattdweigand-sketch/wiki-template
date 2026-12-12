@@ -19,7 +19,7 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
    _tools/wiki-run python3 _tools/lint.py
    ```
 
-   **Tier 1** exits non-zero on any failure (`_tools/wiki_lint_checks.py` and `_tools/lint.py`). Fix Tier-1 failures; they are not judgment calls. **Tier 2** is a ranked worklist (`TIER2_SIGNALS` in `_tools/wiki_lint_signals.py`). Only categories governed by `read_adjudications` in `_tools/wiki_lint_core.py` accept adjudication suppressions; self-clearing signals (`sourcing_queue_count_drift`, `log_rotation_due`, `uncited`, `thin`, `review_due`, `synthesis_due`, `adjudication_dead`) clear when the underlying page or maintenance task is addressed.
+   **Tier 1** exits non-zero on any failure (`_tools/lint.py`). Fix Tier-1 failures; they are not judgment calls. **Tier 2** is a ranked worklist (`TIER2_SIGNALS` in `_tools/lint_signals.py`). Only categories governed by `read_adjudications` in `_tools/lint.py` accept adjudication suppressions; self-clearing signals (`log_rotation_due`, `uncited`, `thin`, `review_due`, `synthesis_due`, `adjudication_dead`) clear when the underlying page or maintenance task is addressed.
 
    Add links only when the relationship is editorially meaningful, whatever the score. Leave weak candidates unresolved and log them as reviewed/no-change.
 
@@ -37,7 +37,7 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 
    ### Glossary volatile-status candidates
 
-   `glossary_volatile_status` flags glossary entries with volatile status language (`VOLATILE_STATUS_RE` in `_tools/wiki_lint_core.py`). Rewrite as a **dated fact** or **delegate** to the owner page. Adjudicate under `reviewed_glossary_volatile` only for definitional usage.
+   `glossary_volatile_status` flags glossary entries with volatile status language (`VOLATILE_STATUS_RE` in `_tools/lint.py`). Rewrite as a **dated fact** or **delegate** to the owner page. Adjudicate under `reviewed_glossary_volatile` only for definitional usage.
 
    ### Outcome reviews
 

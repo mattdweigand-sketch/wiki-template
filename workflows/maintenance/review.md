@@ -9,7 +9,7 @@ Closes the loop the wiki's own thesis demands: a captured judgment is only worth
 
 ## When to Run
 
-On a recurring cadence (monthly is a sensible default) or whenever `_tools/review_due.py` reports pages due. `/wiki-eval` also surfaces the count each run. Reviewing is cheap; letting dated predictions stand un-graded is the failure mode this loop exists to prevent.
+On a recurring cadence (monthly is a sensible default) or whenever `_tools/review_due.py` or `/wiki-lint` reports pages due. Reviewing is cheap; letting dated predictions stand un-graded is the failure mode this loop exists to prevent.
 
 ## Steps
 

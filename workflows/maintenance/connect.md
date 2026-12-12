@@ -9,7 +9,7 @@ Use this workflow only when the user explicitly requests connection help or acce
 
 ## Load / Skip
 
-- **Load:** Git state through the commands below. For backup, also load [`export.md`](export.md) and `_tools/export_wiki.py` command help.
+- **Load:** Git state through the commands below. For backup, also load [`export.md`](export.md) and `_tools/backup.py export --help`.
 - **Skip:** wiki entity pages, raw source contents, unrelated workflows, and credential files.
 
 ## Authority and Privacy
@@ -39,7 +39,7 @@ Use this workflow only when the user explicitly requests connection help or acce
    - If no `origin` exists, propose `git remote add origin <URL>`.
    - If `origin` names the template or another repository and `upstream` is unused, preserve it by proposing `git remote rename origin upstream`, then `git remote add origin <URL>`.
    - If `upstream` already exists, stop and ask which unused name should preserve the old `origin`. Do not overwrite, delete, or repoint either remote silently.
-4. Before pushing a committed revision, record commit-bound check proof on a clean working tree with `_tools/wiki-run python3 _tools/wiki_eval.py` (enforced by `_tools/hooks/pre-push`). Show the exact remote mutation and push commands. After approval, run only those commands. Creating a repository with `gh repo create` requires separate approval of the exact account, name, and visibility.
+4. Before pushing a committed revision, verify a clean tree passes `_tools/wiki-run python3 _tools/wiki_eval.py` (`_tools/hooks/pre-push` runs provenance and eval checks automatically on push). Show the exact remote mutation and push commands. After approval, run only those commands. Creating a repository with `gh repo create` requires separate approval of the exact account, name, and visibility.
 5. After a push, verify the branch and all three commit identities:
 
    ```bash
@@ -56,7 +56,7 @@ Use this workflow only when the user explicitly requests connection help or acce
 2. Confirm that `rclone` is installed. A first Google Drive connection may use the repository's explicit initializer:
 
    ```bash
-   _tools/wiki-run python3 _tools/export_wiki.py \
+   _tools/wiki-run python3 _tools/backup.py export \
      --upload-target gdrive:wiki-exports/wiki-export.zip \
      --init-rclone-drive gdrive
    ```
@@ -66,11 +66,11 @@ Use this workflow only when the user explicitly requests connection help or acce
 4. For later backups, omit the initializer:
 
    ```bash
-   _tools/wiki-run python3 _tools/export_wiki.py \
+   _tools/wiki-run python3 _tools/backup.py export \
      --upload-target <remote>:<private-path>/wiki-export.zip
    ```
 
-5. Require the export command's remote size and checksum verification to pass. Then run `_tools/wiki-run python3 _tools/wiki_backup_receipt.py`. Report the archive path, exact approved target, receipt state, and any failure. A local archive without a verified receipt is not proof of an off-device backup.
+5. Require the export command's remote size and checksum verification to pass. Then run `_tools/wiki-run python3 _tools/backup.py status`. Report the archive path, exact approved target, receipt state, and any failure. A local archive without a verified receipt is not proof of an off-device backup.
 
 ## Report
 

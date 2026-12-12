@@ -41,58 +41,36 @@ Full folder ownership lives in [`README.md`](../README.md#repo-structure) and co
 
 | Surface | Authority & Boundary |
 |---|---|
-| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas/policies (`entity-catalog.json`, `schema-vocabularies.json`, `capture-policy.json`, `raw-buckets.json`, `document-reachability.json`, `wiki-wrapper-contract.json`). |
-| `wiki/_state/` | Tracked per-corpus ledgers: `raw-artifacts.json` (provenance), `capture-runs.jsonl` (append-only approval ledger replaced atomically under lock), and `lint-adjudications.json` (settled Tier-2 suppressions). |
-| `wiki/_archive/` | Rotated historical slices of `wiki/log.md` (`_tools/rotate_log.py`); never a live workflow route. |
-| `tmp/` | Gitignored scratch and runtime locks (`tmp/.capture-runs.lock`, `tmp/.wiki-index.lock`, `tmp/backup-receipt.json`, `tmp/evidence-check/<run-id>/`, `tmp/wiki-export.zip`). |
+| `_meta/` | Factory references ([`schema.md`](schema.md), [`design-notes.md`](design-notes.md), `references.md`) and static JSON schemas (`entity-catalog.json`, `schema-vocabularies.json`, `raw-buckets.json`, `wiki-wrapper-contract.json`). |
+| `wiki/_state/` | Tracked per-corpus ledgers: `raw-artifacts.json` (provenance) and `lint-adjudications.json` (settled Tier-2 suppressions). |
+| `wiki/_archive/` | Rotated historical slices of `wiki/log.md` (`_tools/rotate_log.py`) and archived historical records; never a live workflow route. |
+| `tmp/` | Gitignored scratch (`tmp/backup-receipt.json`, `tmp/evidence-check/<run-id>/`, `tmp/wiki-export.zip`, `tmp/.ruff_cache/`, `tmp/.mypy_cache/`). |
 
-Use `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>" --folder <entity-folder>` to select catalog rows under [the research contract](../workflows/research/CONTEXT.md), `content --query "<keywords>" [--folder <entity-folder>]` to search cataloged entity bodies, and `glossary --query "<keywords>"` to inspect headed definitions in `wiki/glossary.md` without loading the entire file. All three return at most 12 results per call, support `--offset N`, and cap stdout at 12,000 characters. Content returns one matching line per page in catalog order, with title, section, original one-based line, and an exact source window of up to 500 characters (`MAX_RESULTS`, `MAX_OUTPUT_CHARS`, and `MAX_EXCERPT_CHARS` in `_tools/wiki_lookup.py`).
+Use `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>" --folder <entity-folder>` to select catalog rows under [the research contract](../workflows/research/CONTEXT.md), `content --query "<keywords>" [--folder <entity-folder>]` to search cataloged entity bodies, and `glossary --query "<keywords>"` to inspect headed definitions in `wiki/glossary.md` without loading the entire file. All three return at most 12 results per call, support `--offset N`, and cap stdout at 12,000 characters. Content ranks entity pages ahead of `sources/`, prioritizes title matches, falls back to partial matches when multi-word AND returns nothing, and returns one matching line per page with title, section, original one-based line, and an exact source window of up to 500 characters (`MAX_RESULTS`, `MAX_OUTPUT_CHARS`, and `MAX_EXCERPT_CHARS` in `_tools/wiki_lookup.py`).
 
 Ellipses mark omitted edges. Truncation and omitted-query-term markers sit outside the source window. Narrow oversized output or open the indicated lines. Root pages, frontmatter, `Related pages`, `Referenced by`, code blocks, comments, and raw/log archives are excluded from body lookup. Named root pages remain direct navigation targets. Matches are navigation aids, not evidence verification: read the supporting page before answering.
 
 ## Approval Gate Contract
 
-Canonical contract for the three gated boundaries (`analysis-capture`, `artifact-promotion`, `synthesis-promotion`). Thresholds and trigger names live in `_meta/capture-policy.json`.
+Canonical contract for the three gated boundaries (`analysis-capture`, `artifact-promotion`, `synthesis-promotion`):
 
-Stage every authored postimage (including `wiki/index.md` and `wiki/log.md`, noting post-apply checks as pending) under `tmp/<run>/`. Write a preparation input JSON:
-
-```json
-{
-  "schema_version": 1,
-  "capture_boundary": "artifact-promotion",
-  "purpose": "Short reason",
-  "qualification": {
-    "synthesized_pages": 0,
-    "life_context": false,
-    "triggers": ["reusable_distinction"],
-    "reviewed_synthesis": false
-  },
-  "primary_destination": "wiki/concepts/example.md",
-  "targets": [
-    {"destination": "wiki/concepts/example.md", "staged_path": "tmp/run/example.md"}
-  ]
-}
-```
-
-Run prepare, show the full preview, stop for the user's exact approval of the displayed Authorization ID (content, modes, scope, qualification, preimages), then apply and verify:
+1. Prepare the exact proposed page content or unified diff (including `wiki/index.md` and `wiki/log.md` updates).
+2. Show the exact proposal in chat — listing every target file and why it qualifies — and wait for the user's explicit `approve`.
+3. After approval, write the exact approved files, then run post-apply verification:
 
 ```bash
-_tools/wiki-run python3 _tools/capture_gate.py --prepare tmp/run/proposal-input.json --output tmp/run/proposal.json
-_tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json --json
-# After the user approves the displayed Authorization ID:
-_tools/wiki-run python3 _tools/capture_gate.py --proposal tmp/run/proposal.json --approve-digest <authorization_digest> --json
-_tools/wiki-run python3 _tools/capture_ledger.py
+_tools/wiki-run python3 _tools/rebuild_index.py
 _tools/wiki-run python3 _tools/rebuild_referenced_by.py
 _tools/wiki-run python3 _tools/lint.py --tier1
 ```
 
-New `wiki/analyses/` pages may only be created via `analysis-capture` (one new analysis per proposal, as `primary_destination`). Existing analyses may be updated via `artifact-promotion` or `synthesis-promotion`. Do not hand-edit files after apply.
+New `wiki/analyses/` pages may only be created via `analysis-capture` (synthesizing 3+ pages with durable context value). Existing analyses may be updated via `artifact-promotion` or `synthesis-promotion`. Git commit history is the durable audit log.
 
 ---
 
-## Durable File & Capture Boundaries
+## Atomic File & Capture Boundaries
 
-`_tools/_durable_files.py` owns `O_NOFOLLOW` single-link regular-file checks, stable `flock` advisory locks, synced temp-file atomic replacements (`atomic_replace_bytes`), and multi-file atomic batches (`atomic_write_batch`) with preimage verification and rollback on failure. Capture application (`_tools/capture_gate.py`), log rotation (`_tools/rotate_log.py`), index rebuilds (`_tools/rebuild_index.py`), and backlink rebuilds (`_tools/rebuild_referenced_by.py`) share these primitives.
+`_tools/_fs.py` owns canonical repo-path containment (`validate_repo_path`, `resolve_repo_path`) and same-directory temp-file atomic writes (`atomic_write_bytes`). Log rotation (`_tools/rotate_log.py`), index rebuilds (`_tools/rebuild_index.py`), backlink rebuilds (`_tools/rebuild_referenced_by.py`), evidence runs (`_tools/wiki_evidence.py`), and backup receipts (`_tools/backup.py`) share these primitives.
 
 Compiled-page recompile review is handled through `/wiki-lint` and [`workflows/maintenance/lint.md`](../workflows/maintenance/lint.md) as a Tier-2 review prompt, not an automatic page rewrite.
 
