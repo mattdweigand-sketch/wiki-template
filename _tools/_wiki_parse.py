@@ -17,6 +17,7 @@ META_PAGES = frozenset({
     "sourcing-queue", "contradictions", "synthesis", "domain",
 })
 FACTORY_RULE_PAGES: dict[str, str] = {
+    "SCHEMA": "_meta/schema.md",
     "design-notes": "_meta/design-notes.md",
     "references": "_meta/references.md",
     "schema": "_meta/schema.md",

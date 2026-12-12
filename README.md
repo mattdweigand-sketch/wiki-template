@@ -104,10 +104,12 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
 |-- .github/workflows/         # Optional Python 3.13 portable CI
 |
 |-- _meta/                     # Factory references, schemas, and static governance contracts
-|   |-- schema.md              # Entity types and page templates
+|   |-- schema.md              # Entity types and page rules
 |   |-- references.md          # Cross-referencing rules, loading model, boundaries
 |   |-- design-notes.md        # Rationale for structural choices
 |   `-- *.json                 # Static factory schemas, policies, and manifests
+|
+|-- _templates/                # Factory copy-ready authoring stamps (entity.md, source.md)
 |
 |-- _tools/                    # Pure deterministic executables (zero corpus state)
 |   |-- wiki-run               # Checked Python 3.13 launcher

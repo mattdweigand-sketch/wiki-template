@@ -69,37 +69,9 @@ Freshness defaults guide authoring; lint does not infer them. Note that `context
 | `predictive` | opt-in forward-looking `analyses/`, `decisions/`, or domain pages; requires `review_by` |
 | `deprecated` | no default; always explicit |
 
-Source page example (`raw-source` authority; `authority_freshness` stays omitted because `immutable-source` is the `sources/` type default):
+Copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md) when creating a new page; see those stamps for standard frontmatter and authority examples.
 
-```yaml
-type: source
-source_type: notes
-sources: [raw/documents/architecture-walkthrough.md]
-authority_kind: raw-source
-authority_ref: raw/documents/architecture-walkthrough.md
-```
-
-Compiled page pointing at a source-page authority:
-
-```yaml
-type: concept
-sources: [architecture-walkthrough]
-authority_kind: source-page
-authority_ref: wiki/sources/architecture-walkthrough.md
-```
-
-Current-state owner example (using a domain type registered in `_meta/entity-catalog.json`, or a live `decision` / `concept` owner):
-
-```yaml
-type: decision
-authority_kind: mixed
-authority_ref: "source: raw operational records, source pages, and owner-verified status notes"
-authority_freshness: current-state
-verify_before_action: true
-last_verified: 2026-09-01
-```
-
-Followed by:
+Every page includes:
 
 1. **One-line summary** (used in `index.md` and in agent-retrieved snippets)
 2. **Body** — structured with headers, lists, and tables

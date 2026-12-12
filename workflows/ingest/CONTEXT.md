@@ -4,7 +4,7 @@ Use when the user drops a file in `raw/` and says "ingest" or "ingest [source]".
 
 ## Load / Skip
 
-- **Load:** [`_meta/schema.md`](../../_meta/schema.md), `wiki/domain.md`, the `raw/` source file(s), and only touched existing pages (via `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>"` and `glossary --query "<term>"`). Load [`transcript-evidence.md`](transcript-evidence.md) for speaker-labeled/timestamped transcripts, and [`_meta/references.md`](../../_meta/references.md) at Step 5.
+- **Load:** [`_meta/schema.md`](../../_meta/schema.md), `wiki/domain.md`, [`_templates/source.md`](../../_templates/source.md) / [`_templates/entity.md`](../../_templates/entity.md) when creating pages, the `raw/` source file(s), and only touched existing pages (via `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>"` and `glossary --query "<term>"`). Load [`transcript-evidence.md`](transcript-evidence.md) for speaker-labeled/timestamped transcripts, and [`_meta/references.md`](../../_meta/references.md) at Step 5.
 - **Skip:** full `wiki/index.md`/`wiki/glossary.md`, unrelated entity folders, other workspaces, and `wiki/contradictions.md` unless a clash surfaces.
 
 ## Step 0 — File handling (before reading)

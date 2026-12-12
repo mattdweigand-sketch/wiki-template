@@ -38,6 +38,7 @@ def _make_mini_wiki(root: Path) -> None:
     for reg in ("entity-catalog.json", "schema-vocabularies.json"):
         shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
     _write(root, "_meta/schema.md", "# Schema\n")
+    _write(root, "_templates/entity.md", "---\ntitle: Template\n---\n# Template\n")
     _write(root, "_meta/references.md", "# References\nSee [ingest](../workflows/ingest/CONTEXT.md#step-1--read).\n")
     _write(root, "_meta/raw-buckets.json", json.dumps({"description": "b", "buckets": {"notes": "n"}}))
     _write(root, "wiki/_state/lint-adjudications.json", json.dumps({"accepted_orphans": []}))
@@ -65,7 +66,7 @@ def _make_mini_wiki(root: Path) -> None:
         "title: Sample Source\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-06-10\n"
         "sources: [raw/notes/sample.md]\ntags: [test]\nconfidence: high\n---\n\n"
         "A detailed summary of the raw sample source file containing enough prose words to exceed the thin page threshold cleanly "
-        "while referencing the concept page [[alpha-concept]] and rule page [[schema]] so neither page is orphaned.\n"
+        "while referencing the concept page [[alpha-concept]] and rule pages [[schema]] and [[SCHEMA]] so neither page is orphaned.\n"
         + ("Extra factual context for testing. " * 15) + "\n",
     )
     _write(
