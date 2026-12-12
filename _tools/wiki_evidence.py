@@ -32,7 +32,7 @@ from wiki_provenance import MANIFEST_PATH, SourceProvenanceSnapshot, load_live_p
 
 VERDICTS = frozenset({"VERIFIED", "OVEREXTENDED", "CONFLATED", "MISMATCH", "NOT-FOUND"})
 RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-_SOURCE_SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+_SOURCE_SLUG = r"(?:[a-z0-9]+(?:-[a-z0-9]+)*|SCHEMA)"
 SLUG_RE = re.compile(_SOURCE_SLUG + r"\Z")
 _SOURCE_LINK = rf"\[\[({_SOURCE_SLUG})(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
 _EXPLICIT_CITATION_START_RE = re.compile(r"\(\s*(?:[^()]*?[;,]\s*)?sources?\s*:", re.IGNORECASE)

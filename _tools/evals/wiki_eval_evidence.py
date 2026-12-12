@@ -45,7 +45,7 @@ def _seed_repo(root: Path) -> None:
         "---\ntitle: C1\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
         "sources: [src-one]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n"
         "Alpha is 42 (source: [[src-one]]).\n"
-        "Beta follows convention (sources: [[src-one]], [[schema]]).\n\n"
+        "Beta follows convention (sources: [[src-one]], [[schema]], [[SCHEMA]]).\n\n"
         "## Related pages\n\n"
         "- Related: [[src-one]] (source: [[src-one]])\n",
         encoding="utf-8",
