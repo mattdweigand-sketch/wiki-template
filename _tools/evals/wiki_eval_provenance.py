@@ -21,6 +21,7 @@ from wiki_provenance import (
     resolve_restored_source_closure,
     validate_ci_provenance,
     validate_live_provenance,
+    validate_restored_provenance,
     validate_staged_provenance,
 )
 
@@ -617,6 +618,10 @@ class ProvenanceTests(EvalTestCase):
                 "live-rejects-retired-legacy-manifest",
                 any("retired legacy registry path" in issue for issue in validate_live_provenance(root)),
             )
+            _record(
+                "restored-rejects-retired-legacy-manifest",
+                any("retired legacy registry path" in issue for issue in validate_restored_provenance(root)),
+            )
             # Restore canonical manifest, then test dual and retired raw-buckets.json.
             (root / "scripts/raw-artifacts.json").unlink()
             _write_json(root / "wiki/_state/raw-artifacts.json", {"artifacts": [], "schema_version": 1})
@@ -629,6 +634,10 @@ class ProvenanceTests(EvalTestCase):
             _record(
                 "live-rejects-retired-legacy-raw-buckets",
                 any("retired legacy registry path" in issue for issue in validate_live_provenance(root)),
+            )
+            _record(
+                "restored-rejects-retired-legacy-raw-buckets",
+                any("retired legacy registry path" in issue for issue in validate_restored_provenance(root)),
             )
 
         with tempfile.TemporaryDirectory(prefix="wiki-prov-missing-base-") as td:

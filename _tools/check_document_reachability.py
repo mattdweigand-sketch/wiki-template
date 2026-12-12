@@ -14,7 +14,6 @@ from _strict_json import DuplicateJsonKeyError, load_strict_json
 from _wiki_parse import FrontmatterError, markdown_structure_view
 
 MANIFEST_PATH = Path("_meta/document-reachability.json")
-LEGACY_MANIFEST_PATH = Path("scripts/document-reachability.json")
 MANIFEST_FIELDS = {
     "schema_version",
     "description",
@@ -60,12 +59,7 @@ def load_reachability_manifest(
     repo_root: Path,
     path: Optional[Path] = None,
 ) -> ReachabilityManifest:
-    if path is None:
-        manifest_path = repo_root / MANIFEST_PATH
-        if not manifest_path.exists() and (repo_root / LEGACY_MANIFEST_PATH).exists():
-            manifest_path = repo_root / LEGACY_MANIFEST_PATH
-    else:
-        manifest_path = path
+    manifest_path = repo_root / MANIFEST_PATH if path is None else path
     try:
         raw = load_strict_json(manifest_path)
     except DuplicateJsonKeyError as exc:
@@ -171,7 +165,7 @@ def document_reachability_problems(repo_root: Path) -> list[str]:
         problems.extend(link_problems)
         queue.extend(path for path in linked if path not in reachable)
 
-    # Validate outbound links inside standalone documents (such as wiki/SCHEMA.md)
+    # Validate outbound links inside standalone documents (such as _meta/schema.md)
     # without letting them satisfy operational routing reachability from roots.
     for standalone in manifest.standalone_documents:
         _linked, link_problems = _linked_markdown_paths(repo_root, repo_root / standalone)

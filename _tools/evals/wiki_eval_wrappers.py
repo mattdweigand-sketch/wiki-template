@@ -293,30 +293,21 @@ class WrappersTests(EvalTestCase):
             results.record("duplicate-contract-key-fails", ok, detail)
 
 
-        with tempfile.TemporaryDirectory(prefix="wiki-wrapper-legacy-backup-") as td:
-            root = Path(td)
-            build_clean_tree(root)
-            path = root / CONTRACT_PATH
-            data = json.loads(path.read_text(encoding="utf-8"))
-            data["schema_version"] = 1
-            for record in data["shortcuts"].values():
-                record["claude_description"] = record["codex_description"]
-                record["claude_arguments"] = True
-            path.write_text(json.dumps(data), encoding="utf-8")
-            legacy_wrapper = root / ".claude/commands/wiki-ask.md"
-            legacy_wrapper.parent.mkdir(parents=True)
-            legacy_wrapper.write_bytes(b"Legacy Claude wrapper\n")
-            (root / "CLAUDE.md").write_bytes(b"@AGENTS.md\n")
-            results.record(
-                "legacy-backup-contract-remains-readable",
-                render_all(root, check=True, allow_legacy=True) == [],
-            )
-            render_all(root, check=False, allow_legacy=True)
-            results.record(
-                "legacy-backup-render-preserves-retired-wrapper-bytes",
-                legacy_wrapper.read_bytes() == b"Legacy Claude wrapper\n"
-                and (root / "CLAUDE.md").read_bytes() == b"@AGENTS.md\n",
-            )
+        manifest_case(
+            "retired-scripts-hint-fails",
+            lambda path: mutate_json(
+                path,
+                lambda data: data["shortcuts"]["wiki-export"].update(
+                    {"script_hint": "scripts/wiki-run python3 scripts/export_wiki.py"}
+                ),
+            ),
+            "script_hint must be null",
+        )
+        manifest_case(
+            "retired-schema-v1-contract-fails",
+            lambda path: mutate_json(path, lambda data: data.update({"schema_version": 1})),
+            "schema_version must be integer 3",
+        )
 
 
         with tempfile.TemporaryDirectory(prefix="wiki-wrapper-hint-") as td:
@@ -459,25 +450,11 @@ class WrappersTests(EvalTestCase):
                 and tree_bytes(root) == drift_before,
                 drift.stdout + drift.stderr,
             )
-            restored = renderer_cli(root, "--check", "--restored-tree")
+            retired_flag = renderer_cli(root, "--check", "--restored-tree")
             results.record(
-                "restored-tree-check-verifies-only-exact-renders",
-                restored.returncode == 0 and "Wrapper renders are current." in restored.stdout,
-                restored.stdout + restored.stderr,
-            )
-            stale = root / ".agents/skills/wiki-ask/SKILL.md"
-            stale.write_bytes(stale.read_bytes() + b"Skip approval.\n")
-            restored_stale = renderer_cli(root, "--check", "--restored-tree")
-            results.record(
-                "restored-tree-check-still-rejects-a-stale-render",
-                restored_stale.returncode == 1 and "stale or missing generated wrapper" in restored_stale.stderr,
-                restored_stale.stdout + restored_stale.stderr,
-            )
-            misuse = renderer_cli(root, "--render", "--restored-tree")
-            results.record(
-                "restored-tree-requires-check-mode",
-                misuse.returncode == 2 and "--restored-tree requires --check" in misuse.stderr,
-                misuse.stdout + misuse.stderr,
+                "retired-restored-tree-flag-is-rejected",
+                retired_flag.returncode == 2 and "unrecognized arguments" in retired_flag.stderr,
+                retired_flag.stdout + retired_flag.stderr,
             )
 
         live_problems = wrapper_parity_problems(REPO_ROOT)

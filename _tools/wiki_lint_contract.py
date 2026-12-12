@@ -39,25 +39,13 @@ ROOT_ALLOWED_DIRS = {
     ".agents", ".git", ".github", "_meta", "_tools", "deliverables", "raw",
     "tmp", "wiki", "workflows",
 }
-# Retired layout surfaces remain accepted only when validating restored legacy backups.
-LEGACY_RESTORED_ROOT_FILES = {
-    "CLAUDE.md", "CONTEXT.md", "GEMINI.md", "REFERENCES.md",
-}
-LEGACY_RESTORED_ROOT_DIRS = {
-    ".claude", "archive", "scripts",
-}
 WIKI_ALLOWED_FILES = {f"{name}.md" for name in META_PAGES}
-LEGACY_RESTORED_WIKI_FILES = {"SCHEMA.md", "design-notes.md"}
 WIKI_ALLOWED_DIRS = set(FOLDER_TYPE)
 WIKI_INTERNAL_DIRS = {"_archive", "_state"}
 WIKI_STATE_ALLOWED_FILES = {
     "capture-runs.jsonl",
     "lint-adjudications.json",
     "raw-artifacts.json",
-}
-LEGACY_RESTORED_WIKI_STATE_FILES = {
-    "current-state-owners.json",
-    "home-records.json",
 }
 RAW_ALLOWED_FILES = {".gitkeep", "README.md"}
 VALID_CONFIDENCE = set(SCHEMA_VOCABULARIES.confidence)
@@ -115,7 +103,7 @@ class PageContext:
 
     __slots__ = ("path", "rel", "stem", "folder", "text", "parsed", "fm",
                  "fm_block", "frontmatter_error", "valid_slugs", "source_slugs",
-                 "restored_tree", "folder_types")
+                 "folder_types")
 
     path: Path
     rel: str
@@ -128,7 +116,6 @@ class PageContext:
     frontmatter_error: str | None
     valid_slugs: Collection[str]
     source_slugs: Collection[str]
-    restored_tree: bool
     folder_types: Mapping[str, str]
 
     def __init__(
@@ -139,7 +126,6 @@ class PageContext:
         source_slugs: Collection[str],
         *,
         parsed: ParsedPage | None = None,
-        restored_tree: bool = False,
         folder_types: Mapping[str, str] | None = None,
     ) -> None:
         self.path = path
@@ -153,7 +139,6 @@ class PageContext:
         self.frontmatter_error = self.parsed.fm_error
         self.valid_slugs = valid_slugs
         self.source_slugs = source_slugs
-        self.restored_tree = restored_tree
         self.folder_types = FOLDER_TYPE if folder_types is None else folder_types
 
 
@@ -171,10 +156,6 @@ __all__ = [
     "ENTITY_CATALOG",
     "FOLDER_TYPE",
     "KEBAB_RE",
-    "LEGACY_RESTORED_ROOT_DIRS",
-    "LEGACY_RESTORED_ROOT_FILES",
-    "LEGACY_RESTORED_WIKI_FILES",
-    "LEGACY_RESTORED_WIKI_STATE_FILES",
     "LintFailure",
     "LintFailures",
     "LOG_ROTATION_WARN_BYTES",

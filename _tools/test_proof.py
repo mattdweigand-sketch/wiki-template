@@ -17,7 +17,6 @@ from _durable_files import atomic_replace_bytes
 SCHEMA_VERSION = 1
 PROOF_NAME = "wiki-test-proof.json"
 MANIFEST = "wiki/_state/raw-artifacts.json"
-LEGACY_MANIFEST = "scripts/raw-artifacts.json"
 MAX_RECORDS = 50
 ZERO_SHA = "0" * 40
 
@@ -45,14 +44,13 @@ def python_version() -> str:
 
 
 def manifest_sha256_at(repo: Path, commit: str) -> str | None:
-    for rel in (MANIFEST, LEGACY_MANIFEST):
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "show", f"{commit}:{rel}"],
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return hashlib.sha256(proc.stdout).hexdigest()
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "show", f"{commit}:{MANIFEST}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return hashlib.sha256(proc.stdout).hexdigest()
     return None
 
 

@@ -323,75 +323,6 @@ class ExportTests(EvalTestCase):
                 repr(nested_errors),
             )
 
-            def write_archive_with_extra_member(
-                source_zip: Path, destination_zip: Path, rel_path: str, payload: bytes
-            ) -> None:
-                with zipfile.ZipFile(source_zip) as original, zipfile.ZipFile(
-                    destination_zip, "w", compression=zipfile.ZIP_DEFLATED
-                ) as rewritten:
-                    for info in original.infolist():
-                        content = original.read(info.filename)
-                        if info.filename == export_wiki.BACKUP_MANIFEST_NAME:
-                            updated = json.loads(content)
-                            parent_dir = Path(rel_path).parent.as_posix()
-                            if parent_dir != "." and not any(
-                                d.get("path") == parent_dir for d in updated["directories"]
-                            ):
-                                updated["directories"].append({"path": parent_dir, "mode": 0o755})
-                            updated["members"].append(
-                                {
-                                    "path": rel_path,
-                                    "size": len(payload),
-                                    "sha256": hashlib.sha256(payload).hexdigest(),
-                                    "mode": 0o644,
-                                }
-                            )
-                            content = (
-                                json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n"
-                            ).encode("utf-8")
-                        rewritten.writestr(info, content)
-                    extra_info = zipfile.ZipInfo(rel_path)
-                    extra_info.external_attr = (stat.S_IFREG | 0o644) << 16
-                    rewritten.writestr(extra_info, payload)
-
-            dual_manifest_zip = root / "dual-manifest.zip"
-            write_archive_with_extra_member(
-                zip_path,
-                dual_manifest_zip,
-                "scripts/raw-artifacts.json",
-                b'{"artifacts":[],"schema_version":1}\n',
-            )
-            dual_manifest_res, dual_manifest_errors = export_wiki.verify_backup_archive(dual_manifest_zip)
-            results.record(
-                "verify-rejects-dual-raw-artifact-manifests",
-                dual_manifest_res is None
-                and any(
-                    "archive must not contain both wiki/_state/raw-artifacts.json and legacy scripts/raw-artifacts.json"
-                    in err
-                    for err in dual_manifest_errors
-                ),
-                repr(dual_manifest_errors),
-            )
-
-            dual_buckets_zip = root / "dual-buckets.zip"
-            write_archive_with_extra_member(
-                zip_path,
-                dual_buckets_zip,
-                "scripts/raw-buckets.json",
-                b'{"buckets":[],"schema_version":1}\n',
-            )
-            dual_buckets_res, dual_buckets_errors = export_wiki.verify_backup_archive(dual_buckets_zip)
-            results.record(
-                "verify-rejects-dual-raw-buckets",
-                dual_buckets_res is None
-                and any(
-                    "archive must not contain both _meta/raw-buckets.json and legacy scripts/raw-buckets.json"
-                    in err
-                    for err in dual_buckets_errors
-                ),
-                repr(dual_buckets_errors),
-            )
-
             # Verify CLI subcommand `restore_wiki.py verify` works directly on synthetic archive.
             verify_cli = subprocess.run(
                 [sys.executable, str(RESTORE), "verify", str(zip_path)],
@@ -413,17 +344,17 @@ class ExportTests(EvalTestCase):
                 restore_wiki.restore_backup_archive(legacy_archive, legacy_dest)
             except restore_wiki.RestoreError as exc:
                 legacy_rejected = (
-                    "requires backup manifest schema version 3" in str(exc)
+                    "schema_version must be integer 3" in str(exc)
                     and not legacy_dest.exists()
                 )
             else:
                 legacy_rejected = False
             results.record(
-                "version-1-backup-verifies-but-cannot-claim-exact-restore",
-                legacy_manifest is not None
-                and not legacy_errors
-                and legacy_manifest["schema_version"] == 1
+                "non-v3-backup-manifest-rejected-by-verify-and-restore",
+                legacy_manifest is None
+                and any("schema_version must be integer 3" in err for err in legacy_errors)
                 and legacy_rejected,
+                repr(legacy_errors),
             )
 
             existing_dest = root / "existing-dest"
@@ -673,175 +604,6 @@ class ExportTests(EvalTestCase):
             (root / "tmp").rmdir()
             code, _stdout, _stderr = run_export_main(root, "--dry-run")
             results.record("dry-run-does-not-create-output-directory", code == 0 and not (root / "tmp").exists())
-
-        with tempfile.TemporaryDirectory(prefix="wiki-restore-legacy-layout-") as td:
-            import rebuild_index
-            import render_wiki_wrappers
-
-            root = Path(td).resolve()
-            legacy_src = root / "legacy-source"
-            legacy_src.mkdir()
-            for top in ("AGENTS.md", "README.md", "LICENSE", ".gitignore"):
-                shutil.copy2(REPO_ROOT / top, legacy_src / top)
-            for folder in (".agents", ".github", "workflows"):
-                shutil.copytree(REPO_ROOT / folder, legacy_src / folder)
-            for raw_file in list((REPO_ROOT / "raw").rglob(".gitkeep")) + [REPO_ROOT / "raw" / "README.md"]:
-                if raw_file.exists():
-                    dest_raw = legacy_src / raw_file.relative_to(REPO_ROOT)
-                    dest_raw.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(raw_file, dest_raw)
-            shutil.copytree(
-                REPO_ROOT / "wiki",
-                legacy_src / "wiki",
-                ignore=shutil.ignore_patterns("_state", "_archive", "__pycache__"),
-            )
-            shutil.copytree(REPO_ROOT / "wiki" / "_archive", legacy_src / "archive")
-            (legacy_src / "scripts").mkdir()
-            for item in (REPO_ROOT / "_tools").iterdir():
-                if item.name in {"__pycache__", "evals"}:
-                    continue
-                dest = legacy_src / "scripts" / item.name
-                if item.is_dir():
-                    shutil.copytree(item, dest, ignore=shutil.ignore_patterns("__pycache__"))
-                else:
-                    shutil.copy2(item, dest)
-            for item in (REPO_ROOT / "_meta").glob("*.json"):
-                shutil.copy2(item, legacy_src / "scripts" / item.name)
-            for item in (REPO_ROOT / "wiki" / "_state").iterdir():
-                shutil.copy2(item, legacy_src / "scripts" / item.name)
-            ref_text = (REPO_ROOT / "_meta" / "references.md").read_text(encoding="utf-8")
-            for src_tok, dst_tok in (
-                ("(../", "("),
-                ("(design-notes.md", "(wiki/design-notes.md"),
-                ("(schema.md", "(wiki/SCHEMA.md"),
-            ):
-                ref_text = ref_text.replace(src_tok, dst_tok)
-            write(legacy_src / "REFERENCES.md", ref_text)
-            schema_text = (REPO_ROOT / "_meta" / "schema.md").read_text(encoding="utf-8").replace(
-                "(references.md", "(../REFERENCES.md"
-            )
-            write(legacy_src / "wiki" / "SCHEMA.md", schema_text)
-            design_text = (REPO_ROOT / "_meta" / "design-notes.md").read_text(encoding="utf-8").replace(
-                "(references.md", "(../REFERENCES.md"
-            )
-            write(legacy_src / "wiki" / "design-notes.md", design_text)
-            write(
-                legacy_src / "CONTEXT.md",
-                "# Context\n\n"
-                "- [AGENTS](AGENTS.md)\n"
-                "- [Schema](wiki/SCHEMA.md)\n"
-                "- [Design notes](wiki/design-notes.md)\n"
-                "- [Domain](wiki/domain.md)\n"
-                "- [Index](wiki/index.md)\n"
-                "- [Overview](wiki/overview.md)\n"
-                "- [Glossary](wiki/glossary.md)\n"
-                "- [Primer](wiki/primer.md)\n"
-                "- [Log](wiki/log.md)\n"
-                "- [Sourcing queue](wiki/sourcing-queue.md)\n"
-                "- [Contradictions](wiki/contradictions.md)\n"
-                "- [Synthesis](wiki/synthesis.md)\n",
-            )
-            legacy_rewrites = (
-                ("../../_meta/references.md", "../../REFERENCES.md"),
-                ("../../_meta/schema.md", "../../wiki/SCHEMA.md"),
-                ("../../_meta/design-notes.md", "../../wiki/design-notes.md"),
-                ("../_meta/references.md", "../REFERENCES.md"),
-                ("../_meta/schema.md", "../wiki/SCHEMA.md"),
-                ("../_meta/design-notes.md", "../wiki/design-notes.md"),
-                ("_meta/references.md", "REFERENCES.md"),
-                ("_meta/schema.md", "wiki/SCHEMA.md"),
-                ("_meta/design-notes.md", "wiki/design-notes.md"),
-                ("_tools/", "scripts/"),
-                ("wiki/_state/", "scripts/"),
-                ("_meta/", "scripts/"),
-                ("wiki/_archive/", "archive/"),
-            )
-            for text_path in (
-                list(legacy_src.glob("*.md"))
-                + list((legacy_src / "wiki").rglob("*.md"))
-                + list((legacy_src / "workflows").rglob("*.md"))
-                + list((legacy_src / "scripts").glob("*.json"))
-            ):
-                content = text_path.read_text(encoding="utf-8")
-                for new_token, old_token in legacy_rewrites:
-                    content = content.replace(new_token, old_token)
-                text_path.write_text(content, encoding="utf-8")
-            legacy_contract = render_wiki_wrappers.load_contract(
-                legacy_src, Path("scripts/wiki-wrapper-contract.json")
-            )
-            for rel_wrap, wrap_bytes in render_wiki_wrappers.expected_wrappers(
-                legacy_contract,
-                contract_rel="scripts/wiki-wrapper-contract.json",
-                legacy=True,
-            ).items():
-                render_wiki_wrappers.atomic_write(legacy_src / rel_wrap, wrap_bytes)
-            reach_path = legacy_src / "scripts" / "document-reachability.json"
-            reach_data = json.loads(reach_path.read_text(encoding="utf-8"))
-            reach_data["roots"] = ["AGENTS.md", "CONTEXT.md", "README.md"]
-            reach_data["operational_directories"] = ["workflows", "wiki"]
-            reach_data["excluded_directories"] = ["archive"]
-            reach_data["standalone_documents"] = ["REFERENCES.md"]
-            reach_path.write_text(json.dumps(reach_data, indent=2) + "\n", encoding="utf-8")
-            legacy_adj_path = legacy_src / "scripts" / "lint-adjudications.json"
-            legacy_adj = json.loads(legacy_adj_path.read_text(encoding="utf-8"))
-            legacy_adj["reviewed_status_drift"] = [
-                {
-                    "pair": ["concepts/legacy-rule-note.md", "sources/legacy.md"],
-                    "date": "2026-08-22",
-                    "reason": "legacy status drift suppression",
-                }
-            ]
-            legacy_adj["reviewed_home_record_isolation"] = [
-                {
-                    "page": "concepts/legacy-rule-note.md",
-                    "date": "2026-08-22",
-                    "reason": "legacy home record suppression",
-                }
-            ]
-            legacy_adj["reviewed_authority_missing"] = [
-                {
-                    "page": "concepts/legacy-rule-note.md",
-                    "date": "2026-08-22",
-                    "reason": "legacy authority missing suppression",
-                }
-            ]
-            legacy_adj_path.write_text(json.dumps(legacy_adj, indent=2) + "\n", encoding="utf-8")
-            write(
-                legacy_src / "wiki" / "concepts" / "legacy-rule-note.md",
-                "---\n"
-                "title: Legacy Rule Note\n"
-                "type: concept\n"
-                "created: 2026-08-22\n"
-                "updated: 2026-08-22\n"
-                "sources: []\n"
-                "tags: [rules]\n"
-                "confidence: high\n"
-                "agent_use_cases: [rules]\n"
-                "authority_kind: local-resource\n"
-                "authority_ref: scripts/capture-policy.json\n"
-                "authority_freshness: stable-meaning\n"
-                "verify_before_action: false\n"
-                "last_verified: 2026-08-22\n"
-                "---\n\n"
-                "Repository pages use typed frontmatter and capture admission gates. (source: [[SCHEMA]])\n\n"
-                "## Open questions / gaps\n\n"
-                "- None.\n",
-            )
-            rendered_index, *_ = rebuild_index.build_index_markdown(legacy_src)
-            write(legacy_src / "wiki" / "index.md", rendered_index)
-            legacy_zip = root / "legacy-layout-v3.zip"
-            legacy_files = export_wiki.export_files(legacy_src, legacy_zip)
-            export_wiki.build_zip(legacy_src, legacy_zip, legacy_files)
-            legacy_restored = root / "legacy-layout-restored"
-            restore_wiki.restore_backup_archive(legacy_zip, legacy_restored)
-            results.record(
-                "legacy-v3-pre-icm-layout-backup-restores-cleanly",
-                (legacy_restored / "wiki" / "SCHEMA.md").is_file()
-                and (legacy_restored / "wiki" / "design-notes.md").is_file()
-                and (legacy_restored / "wiki" / "concepts" / "legacy-rule-note.md").is_file()
-                and (legacy_restored / "scripts" / "raw-artifacts.json").is_file()
-                and (legacy_restored / "REFERENCES.md").is_file(),
-            )
 
         if PROFILE == "portable":
             results.record("portable-profile-excludes-private-corpus-restore", True)
