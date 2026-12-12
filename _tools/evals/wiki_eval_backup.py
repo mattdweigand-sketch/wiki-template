@@ -121,6 +121,7 @@ class BackupTests(unittest.TestCase):
             src = base / "repo"
             src.mkdir()
             _seed_exportable_repo(src)
+            (src / "LICENSE").unlink()
             cat = json.loads((src / "_meta/entity-catalog.json").read_text("utf-8"))
             cat["types"].append({"folder": "labs", "type": "lab"})
             (src / "_meta/entity-catalog.json").write_text(json.dumps(cat), encoding="utf-8")

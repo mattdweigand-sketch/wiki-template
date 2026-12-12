@@ -324,13 +324,8 @@ def _check_folder_structure(cwd: Path, folder_types: Mapping[str, str]) -> LintF
     for p in sorted(Path(".").iterdir()):
         if p.is_symlink() or (p.is_dir() and p.name not in ROOT_ALLOWED_DIRS) or (p.is_file() and p.name not in ROOT_ALLOWED_FILES):
             fails.append(("repo-structure", p.name, "unexpected top-level entry"))
-
-    if Path("_templates").is_dir():
-        fails.extend(
-            ("repo-structure", str(e), "unexpected _templates/ symlink")
-            for e in sorted(Path("_templates").rglob("*"))
-            if e.is_symlink()
-        )
+        elif p.is_dir() and p.name == "_templates":
+            fails.extend(("repo-structure", str(e), "unexpected _templates/ symlink") for e in sorted(p.rglob("*")) if e.is_symlink())
 
     wiki_dirs = frozenset(folder_types)
     if WIKI_ROOT.exists():

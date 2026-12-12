@@ -120,6 +120,7 @@ class LintTests(unittest.TestCase):
             _make_mini_wiki(root)
             _write(root, "wiki/domain.md", "---\nstatus: template\n---\n# Domain\n")
             _write(root, "CLAUDE.md", "forbidden root file\n")
+            (root / "_templates/bad-link.md").symlink_to(root / "_templates/entity.md")
             _write(root, "AGENTS.md", "# Agents\nBroken [a](workflows/ingest/CONTEXT.md#missing-anchor) and [b](workflows/missing.md).\n")
             _write(root, ".agents/skills/wiki-ingest/SKILL.md", "---\nname: unclosed\nno closing fence\n")
             p = root / "wiki/concepts/alpha-concept.md"
@@ -139,6 +140,7 @@ class LintTests(unittest.TestCase):
                 "dangling-link", "citation-tag", "authority-ref-required", "predictive-review-enrollment",
             ):
                 self.assertIn(expected, checks)
+            self.assertTrue(any(p == "_templates/bad-link.md" and "symlink" in d for c, p, d in t1 if c == "repo-structure"))
 
     def test_source_repo_references_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
