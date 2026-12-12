@@ -320,7 +320,7 @@ def _normalize_create_parents(root: Path, repo_root: Path, create_parents: Itera
     for raw_parent in create_parents:
         candidate = Path(os.path.abspath(raw_parent))
         rel_path: Path | None = None
-        for base in (repo_root, raw_root):
+        for base in (raw_root, repo_root):
             try:
                 rel_path = candidate.relative_to(base)
                 break

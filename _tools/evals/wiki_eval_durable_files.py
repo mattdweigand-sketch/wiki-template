@@ -103,11 +103,16 @@ class DurableFilesTests(unittest.TestCase):
             self.assertFalse(new_dir.exists())
             self.assertFalse((root / "z.txt").exists())
 
-            # On-demand parent creation succeeds (including via unresolved symlinked root) and rejects outside root.
-            root_alias = Path(tmp) / "root-link"
-            os.symlink(root, root_alias)
-            df.atomic_write_batch(root_alias, {"newdir/ok.txt": b"hello"}, create_parents=[root_alias / "newdir"])
-            self.assertEqual((new_dir / "ok.txt").read_bytes(), b"hello")
+            # On-demand parent creation succeeds via sibling or nested unresolved symlinked root, and rejects outside root.
+            with tempfile.TemporaryDirectory(prefix="wiki-dfb-alias-") as alias_tmp:
+                root_alias = Path(alias_tmp) / "root-link"
+                os.symlink(root, root_alias)
+                df.atomic_write_batch(root_alias, {"newdir/ok.txt": b"hello"}, create_parents=[root_alias / "newdir"])
+                self.assertEqual((new_dir / "ok.txt").read_bytes(), b"hello")
+            nested_alias = root / "self-link"
+            os.symlink(root, nested_alias)
+            df.atomic_write_batch(nested_alias, {"newdir2/ok.txt": b"hello2"}, create_parents=[nested_alias / "newdir2"])
+            self.assertEqual((root / "newdir2/ok.txt").read_bytes(), b"hello2")
             with self.assertRaises(df.DurableFileError):
                 df.atomic_write_batch(root, {"a.txt": b"x"}, create_parents=[root.parent / "outside"])
 
