@@ -24,7 +24,7 @@ def _render_skill(name: str, spec: dict[str, Any], contract_rel: str) -> bytes:
         f"---\nname: {name}\ndescription: {desc}\n---\n\n",
         f"# {title}\n\n",
         f"Run `{name}` through the canonical wiki workflow for this repo. ",
-        f"Read `AGENTS.md`, then {routed}, and follow the routed Load / Skip list exactly.\n",
+        f"Read `AGENTS.md`, then `wiki/domain.md`, then {routed}, and follow the routed Load / Skip list exactly.\n",
     ]
     if hint := spec.get("script_hint"):
         lines.append(f"Command hint: `{hint}`.\n")

@@ -4,16 +4,17 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
+from eval_lib import REPO_ROOT, init_git_repo, run_unittest
+from _fs import sha256_bytes
 import backup
 import render_wiki_wrappers
-from _fs import sha256_bytes
-from eval_lib import REPO_ROOT, init_git_repo, run_unittest
 
 
 def _seed_exportable_repo(root: Path) -> None:
@@ -139,6 +140,11 @@ class BackupTests(unittest.TestCase):
             (src / "deliverables/linked-dir").symlink_to(outside)
             with self.assertRaises(backup.BackupError):
                 backup.build_export(src)
+            (src / "deliverables/linked-dir").unlink()
+
+            os.mkfifo(src / "deliverables/test.fifo")
+            with self.assertRaises(backup.BackupError):
+                backup.build_export(src)
 
     def test_rejects_corrupted_member_incomplete_archive_bad_mode_zip_slip_and_bad_rclone_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -167,6 +173,10 @@ class BackupTests(unittest.TestCase):
                 backup.main(["export", "--dry-run", "--upload-target", "other:x.zip", "--init-rclone-drive", "gdrive"]),
                 1,
             )
+            bad_receipt = base / "bad-receipt.json"
+            bad_receipt.write_text("[]\n", encoding="utf-8")
+            kind, _ = backup.receipt_status(bad_receipt)
+            self.assertEqual(kind, "invalid")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ This wiki compiles stable, source-backed meaning so future work starts from an o
 
 ## Getting Started
 
-The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup verification works anywhere those requirements are met. Atomic restore requires macOS or Linux because it uses the operating system's no-replace directory rename.
+The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup export, verification, and restore work anywhere those requirements are met.
 
 1. Clone the repo and enable repository hooks once per clone with `git config core.hooksPath _tools/hooks`.
 2. Point a supported agent at the repo. Start at `AGENTS.md`, read `wiki/domain.md`, and follow the routed workflow in `workflows/`. For Claude Code, use v2.1.281 or later with its built-in `agents-md` plugin enabled so `AGENTS.md` loads directly.
@@ -66,7 +66,7 @@ The wiki runs one loop: preserve the evidence, turn it into pages, build durable
 2. **Turn sources into wiki pages.** Each important source gets a page in `wiki/sources/`. Other pages cite those source pages instead of relying on loose files, memory, or uncaptured links.
 3. **Build durable knowledge.** Wiki pages capture the domain using a governed entity catalog (`_meta/entity-catalog.json`), starting with four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and growing with domain-specific types as the wiki builds. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Entity folders are created on demand when their first page is written.
 4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `_tools/rebuild_index.py` synchronizes `wiki/index.md`.
-5. **Check and protect the corpus.** A layer of automated checks, commit proofs, and approval gates guards the result. The next section lists them.
+5. **Check and protect the corpus.** A layer of automated checks, pre-push guards, and approval gates guards the result. The next section lists them.
 
 ---
 

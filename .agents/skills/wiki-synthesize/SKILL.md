@@ -5,5 +5,5 @@ description: "Run the wiki synthesis workflow. Use when the user says /wiki-synt
 
 # Wiki Synthesize
 
-Run `wiki-synthesize` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `workflows/maintenance/synthesize.md`, and follow the routed Load / Skip list exactly.
+Run `wiki-synthesize` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/synthesize.md`, and follow the routed Load / Skip list exactly.
 This wrapper is generated from `_meta/wiki-wrapper-contract.json`; canonical behavior lives in `workflows/`.

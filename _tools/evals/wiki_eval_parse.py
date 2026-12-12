@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from eval_lib import run_unittest
 from _fs import RepoPathError, atomic_write_bytes, resolve_repo_path, sha256_file, validate_repo_path
 from _wiki_parse import (
     LINK_RE,
@@ -18,7 +19,6 @@ from _wiki_parse import (
     markdown_lines,
     split_frontmatter,
 )
-from eval_lib import run_unittest
 
 
 class ParseAndFsTests(unittest.TestCase):

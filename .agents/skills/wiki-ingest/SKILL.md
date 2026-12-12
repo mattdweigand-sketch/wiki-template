@@ -5,5 +5,5 @@ description: "Run the wiki ingest workflow. Use when the user says /wiki-ingest,
 
 # Wiki Ingest
 
-Run `wiki-ingest` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `workflows/ingest/CONTEXT.md`, and follow the routed Load / Skip list exactly.
+Run `wiki-ingest` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`, and follow the routed Load / Skip list exactly.
 This wrapper is generated from `_meta/wiki-wrapper-contract.json`; canonical behavior lives in `workflows/`.

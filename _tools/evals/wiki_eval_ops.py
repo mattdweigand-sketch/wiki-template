@@ -9,13 +9,13 @@ import unittest
 from datetime import date
 from pathlib import Path
 
+from eval_lib import REPO_ROOT, run_unittest
 import rebuild_index
 import rebuild_referenced_by
 import render_wiki_wrappers
 import review_due
 import rotate_log
 import wiki_lookup
-from eval_lib import REPO_ROOT, run_unittest
 
 
 class OpsTests(unittest.TestCase):

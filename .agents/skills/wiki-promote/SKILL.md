@@ -5,5 +5,5 @@ description: "Run the wiki artifact-promotion router. Use when the user says /wi
 
 # Wiki Promote
 
-Run `wiki-promote` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `workflows/maintenance/artifact-promotion.md`, and follow the routed Load / Skip list exactly.
+Run `wiki-promote` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/artifact-promotion.md`, and follow the routed Load / Skip list exactly.
 This wrapper is generated from `_meta/wiki-wrapper-contract.json`; canonical behavior lives in `workflows/`.

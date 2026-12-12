@@ -92,6 +92,8 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
                 continue
             if p.is_file():
                 files.append((rel, p))
+            else:
+                raise BackupError(f"tree contains special file: {rel}")
     return sorted(files), sorted(dirs)
 
 
@@ -380,12 +382,14 @@ def receipt_status(receipt_path: Path, max_age_days: int = 30) -> tuple[str, str
         return "not-configured", "no verified remote-backup receipt found"
     try:
         data = load_json(receipt_path)
+        if not isinstance(data, dict):
+            raise ValueError("receipt must be a JSON object")
         ts = str(data["verified_at"])
         sha = str(data["content_sha256"])
         if not SHA256_RE.fullmatch(sha):
             raise ValueError("invalid content_sha256")
         verified = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return "invalid", f"invalid backup receipt: {exc}"
     now = datetime.now(UTC)
     if verified > now:

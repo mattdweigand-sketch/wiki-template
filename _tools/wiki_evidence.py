@@ -17,7 +17,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from _fs import RepoPathError, atomic_write_bytes, load_json, sha256_bytes, sha256_file, validate_repo_path
+from _fs import (
+    RepoPathError,
+    atomic_write_bytes,
+    load_json,
+    resolve_repo_path,
+    sha256_bytes,
+    sha256_file,
+    validate_repo_path,
+)
 from _wiki_parse import FACTORY_RULE_PAGES, ParsedPage, get_entity_pages, markdown_lines
 from wiki_provenance import SourceProvenanceSnapshot, load_live_provenance_snapshot
 
@@ -91,6 +99,7 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def _safe_run_dir(repo_root: Path, run_dir_str: str, *, create: bool = False) -> Path:
+    root = repo_root.resolve()
     try:
         rel = validate_repo_path(run_dir_str, allowed_prefixes=("tmp/evidence-check",))
     except RepoPathError as exc:
@@ -98,9 +107,24 @@ def _safe_run_dir(repo_root: Path, run_dir_str: str, *, create: bool = False) ->
     parts = Path(rel).parts
     if len(parts) != 3 or not RUN_ID_RE.fullmatch(parts[-1]):
         raise EvidenceError("run dir must be tmp/evidence-check/<run-id>")
-    target = repo_root / rel
+    for ancestor in (root / "tmp", root / "tmp/evidence-check"):
+        if ancestor.is_symlink():
+            raise EvidenceError(f"symlink not permitted in run dir ancestry: {ancestor.relative_to(root).as_posix()}")
+    try:
+        resolve_repo_path(
+            rel,
+            repo_root=root,
+            allowed_prefixes=("tmp/evidence-check",),
+            must_exist=not create,
+            require_file=False,
+        )
+    except RepoPathError as exc:
+        raise EvidenceError(f"run dir failed containment check: {exc}") from exc
+    target = root / rel
     if create:
         target.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink() or not target.is_dir() or not target.resolve(strict=True).is_relative_to((root / "tmp/evidence-check").resolve()):
+            raise EvidenceError(f"run dir is not a safe directory: {rel}")
     elif not target.is_dir():
         raise EvidenceError(f"run dir does not exist: {rel}")
     return target
@@ -379,21 +403,24 @@ def _check_snapshot(repo_root: Path, sample: dict[str, Any]) -> list[str]:
         if prov.manifest_sha256 != sample["raw_manifest_sha256"]:
             return ["STALE SNAPSHOT: raw artifact manifest changed"]
         for c in sample["claims"]:
-            p = repo_root / c["path"]
+            cpath = resolve_repo_path(c["path"], repo_root=repo_root, allowed_prefixes=("wiki",))
+            p = repo_root / cpath
             data = p.read_bytes()
             if sha256_bytes(data) != c["file_sha256"]:
-                return [f"STALE SNAPSHOT: file changed: {c['path']}"]
+                return [f"STALE SNAPSHOT: file changed: {cpath}"]
             lines = markdown_lines(data.decode("utf-8"))
             if c["line_number"] > len(lines) or lines[c["line_number"] - 1] != c["line_text"]:
-                return [f"STALE SNAPSHOT: line changed: {c['path']}:{c['line_number']}"]
+                return [f"STALE SNAPSHOT: line changed: {cpath}:{c['line_number']}"]
             for sc in c["source_closure"]:
-                if sha256_file(repo_root / sc["source_path"]) != sc["source_sha256"]:
-                    return [f"STALE SNAPSHOT: source page changed: {sc['source_path']}"]
+                spath = resolve_repo_path(sc["source_path"], repo_root=repo_root, allowed_prefixes=("wiki", "_meta"))
+                if sha256_file(repo_root / spath) != sc["source_sha256"]:
+                    return [f"STALE SNAPSHOT: source page changed: {spath}"]
                 for m in sc["files"]:
-                    mp = repo_root / m["path"]
+                    mpath = resolve_repo_path(m["path"], repo_root=repo_root, allowed_prefixes=("raw", "wiki", "_meta"))
+                    mp = repo_root / mpath
                     if mp.stat().st_size != m["size"] or sha256_file(mp) != m["sha256"]:
-                        return [f"STALE SNAPSHOT: evidence file changed: {m['path']}"]
-    except (OSError, ValueError, KeyError) as exc:
+                        return [f"STALE SNAPSHOT: evidence file changed: {mpath}"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"STALE SNAPSHOT: {exc}"]
     return []
 

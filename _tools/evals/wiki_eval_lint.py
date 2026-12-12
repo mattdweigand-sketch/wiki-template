@@ -10,9 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from eval_lib import REPO_ROOT, run_unittest
 import lint
 import lint_signals
-from eval_lib import REPO_ROOT, run_unittest
 
 
 def _write(root: Path, rel: str, text: str) -> Path:

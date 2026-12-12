@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import wiki_provenance as wp
-from _fs import sha256_bytes
 from eval_lib import git_run, init_git_repo, run_unittest
+from _fs import sha256_bytes
+import wiki_provenance as wp
 
 
 def _seed(root: Path) -> str:

@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import wiki_evidence as we
-from _fs import sha256_bytes
 from eval_lib import init_git_repo, run_unittest
+from _fs import sha256_bytes
+import wiki_evidence as we
 
 
 def _seed_repo(root: Path) -> None:
@@ -147,6 +147,35 @@ class EvidenceTests(unittest.TestCase):
             (root / "wiki/concepts/c1.md").write_text("mutated\n", encoding="utf-8")
             res_stale = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res_stale.status, "STALE SNAPSHOT")
+
+    def test_rejects_symlink_run_dir_and_path_traversal_in_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            root = base / "repo"
+            root.mkdir()
+            _seed_repo(root)
+            outside = base / "outside"
+            outside.mkdir()
+            secret = outside / "secret.txt"
+            secret.write_bytes(b"secret\n")
+            (root / "tmp/evidence-check").mkdir(parents=True)
+            (root / "tmp/evidence-check/linked-run").symlink_to(outside)
+            with self.assertRaises(we.EvidenceError):
+                we.validate_evidence_run(root, Path("tmp/evidence-check/linked-run"))
+
+            prov = we.load_live_provenance_snapshot(root)
+            fake_sample = {
+                "raw_manifest_sha256": prov.manifest_sha256,
+                "claims": [{
+                    "path": "../outside/secret.txt",
+                    "file_sha256": sha256_bytes(b"secret\n"),
+                    "line_number": 1,
+                    "line_text": "secret\n",
+                    "source_closure": [],
+                }],
+            }
+            stale = we._check_snapshot(root, fake_sample)
+            self.assertTrue(any("STALE SNAPSHOT" in s for s in stale))
 
 
 if __name__ == "__main__":
