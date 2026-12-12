@@ -1,59 +1,23 @@
 #!/bin/sh
-# Run one wiki command with a checked Python 3.13 interpreter.
-if [ "$#" -eq 0 ]; then
-  echo "usage: _tools/wiki-run python3 _tools/<tool>.py [args...]" >&2
-  exit 2
-fi
+# Run one wiki command with a verified Python 3.13 interpreter.
+[ "$#" -gt 0 ] || { echo "usage: _tools/wiki-run python3 _tools/<tool>.py [args...]" >&2; exit 2; }
 
 if [ "$(uname -s)" = "Darwin" ]; then
-  for d in /usr/local/bin /usr/local/opt/python@3.13/libexec/bin /opt/homebrew/bin /opt/homebrew/opt/python@3.13/libexec/bin; do
-    if [ -d "$d" ]; then
-      case "$PATH" in
-        "$d"|"$d:"*) ;;
-        *) PATH="$d:$PATH" ;;
-      esac
-    fi
-  done
+  PATH="/opt/homebrew/opt/python@3.13/libexec/bin:/opt/homebrew/bin:/usr/local/opt/python@3.13/libexec/bin:/usr/local/bin:$PATH"
   export PATH
 fi
 
-wiki_run_python=""
-p313=$(command -v python3.13 2>/dev/null || true)
-case "$p313" in
-  /opt/homebrew/*python*3.13*|/usr/local/*python*3.13*|/usr/bin/python3.13)
-    [ -x "$p313" ] && wiki_run_python=$p313 ;;
-esac
+py=""
+for cand in python3.13 python3; do
+  p=$(command -v "$cand" 2>/dev/null) || continue
+  case "$p" in /*) ;; *) continue ;; esac
+  if [ "$cand" = "python3.13" ] || "$p" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 13) else 1)' >/dev/null 2>&1; then
+    py=$p
+    break
+  fi
+done
 
-if [ -z "$wiki_run_python" ]; then
-  for cand in python3.13 python3; do
-    p=$(command -v "$cand" 2>/dev/null) || continue
-    case "$p" in /*) ;; *) continue ;; esac
-    if "$p" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 13) else 1)' >/dev/null 2>&1; then
-      wiki_run_python=$p
-      break
-    fi
-  done
-fi
-
-if [ -z "$wiki_run_python" ]; then
-  echo "wiki-run: no Python 3.13 interpreter found; refusing to run: $*" >&2
-  echo "wiki-run: install Python 3.13 (Homebrew python@3.13 on macOS)." >&2
-  exit 127
-fi
-
-pydir=$(dirname "$wiki_run_python")
-case "$wiki_run_python" in
-  /opt/homebrew/*) [ -d /opt/homebrew/opt/python@3.13/libexec/bin ] && pydir=/opt/homebrew/opt/python@3.13/libexec/bin ;;
-  /usr/local/*) [ -d /usr/local/opt/python@3.13/libexec/bin ] && pydir=/usr/local/opt/python@3.13/libexec/bin ;;
-esac
-case "$PATH" in
-  "$pydir"|"$pydir:"*) ;;
-  *) PATH="$pydir:$PATH"; export PATH ;;
-esac
-
-WIKI_RUN_PYTHON=$wiki_run_python
-export WIKI_RUN_PYTHON
-case "$1" in
-  python|python3|python3.13) shift; exec "$wiki_run_python" "$@" ;;
-esac
+[ -n "$py" ] || { echo "wiki-run: Python 3.13 not found (install Homebrew python@3.13 on macOS)." >&2; exit 127; }
+export WIKI_RUN_PYTHON="$py"
+case "$1" in python|python3|python3.13) shift; exec "$py" "$@" ;; esac
 exec "$@"

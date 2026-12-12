@@ -8,8 +8,6 @@ Reference spec for entity types, page format, and source-type summary guidance. 
 
 The starter catalog ships four universal core types; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them here and in `AGENTS.md`) as the wiki grows. Entity folders under `wiki/` are created on demand when their first page is written.
 
-<!-- parity:catalog key=entity-catalog -->
-<!-- parity:enum key=entity-table-folders -->
 | Type | Location | Purpose | Review date | Authority freshness | Verification |
 |---|---|---|---|---|---|
 | **Analysis** | `wiki/analyses/` | A synthesized answer, comparison, brief, or other durable output. | optional | contextual | when-authority-requires |
@@ -23,12 +21,9 @@ The starter catalog ships four universal core types; add domain-specific entity 
 
 Every entity page (any page inside a `wiki/<entity-type>/` folder) must have this YAML frontmatter. Meta pages at the `wiki/` root (domain, index, log, overview, glossary, primer, sourcing-queue, contradictions, synthesis) and factory references under `_meta/` (`schema.md`, `references.md`, `design-notes.md`) are exempt from this frontmatter contract and may carry their own lightweight frontmatter, with a descriptive `type` outside the entity enum (for example `domain`, `meta`, or `primer`). `_tools/lint.py` enforces the per-page frontmatter contract on entity pages only, while `wiki/` meta pages still receive meta-level checks (dangling links, stray tags, status-note parsing).
 
-The parity-marker comments shown in this reference are doc-tooling markers, not page template content. Omit them when authoring page frontmatter.
-
 ```yaml
 ---
 title: <page title>
-<!-- parity:enum key=entity-type -->
 type: analysis | concept | decision | source
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
@@ -48,8 +43,8 @@ agent_use_cases:
 
 Optional fields:
 
-- `summary: <one-line catalog summary>` overrides the `wiki/index.md` summary row when `_tools/rebuild_index.py` runs (when omitted, existing curated summaries in `wiki/index.md` are preserved and new pages default to their first prose paragraph).
-- `review_by: YYYY-MM-DD` opts a page into outcome review. Ordinary decisions, analyses, and other types enroll by judgment under `_meta/entity-catalog.json`. An explicitly predictive page must have a review date. `_tools/review_due.py` and lint's `review_due` signal list dates due today or earlier. The [review workflow](../workflows/maintenance/review.md) records outcomes and advances or clears the date. After a prediction resolves, choose an appropriate existing nonpredictive freshness value before removing its date. Preserve the authority kind and reference unless new evidence requires a change.
+- `summary: <one-line catalog summary>` overrides the `wiki/index.md` summary row when `_tools/wiki_ops.py sync` (or `index`) runs (when omitted, existing curated summaries in `wiki/index.md` are preserved and new pages default to their first prose paragraph).
+- `review_by: YYYY-MM-DD` opts a page into outcome review. Ordinary decisions, analyses, and other types enroll by judgment under `_meta/entity-catalog.json`. An explicitly predictive page must have a review date. `_tools/wiki_ops.py review-due` and lint's `review_due` signal list dates due today or earlier. The [review workflow](../workflows/maintenance/review.md) records outcomes and advances or clears the date. After a prediction resolves, choose an appropriate existing nonpredictive freshness value before removing its date. Preserve the authority kind and reference unless new evidence requires a change.
 
 Optional authority metadata:
 
@@ -124,7 +119,7 @@ Four provenance rules:
 
 ## Related Page Labels
 
-In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority, and [references.md](references.md) documents each label's meaning. Use plain `- [[page]]` only when a label would add noise; `_tools/rebuild_referenced_by.py` reads embedded `[[page]]` links either way.
+In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority, and [references.md](references.md) documents each label's meaning. Use plain `- [[page]]` only when a label would add noise; `_tools/wiki_ops.py sync` reads embedded `[[page]]` links either way.
 
 **Live current-state:** Do not restate volatile specifics for a changing thread (target, price, status, dates, rates, stage, model state) across pages. Put those values on the owner page, and let other pages link the owner with stable pointer language. See [design-notes.md](design-notes.md) for the single-source current-state convention.
 

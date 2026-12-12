@@ -4,16 +4,16 @@ Closes the loop the wiki's own thesis demands: a captured judgment is only worth
 
 ## Load / Skip
 
-- **Load:** the output of `_tools/wiki-run python3 _tools/review_due.py`, and only the specific pages it names plus the sources they cite.
+- **Load:** the output of `_tools/wiki-run python3 _tools/wiki_ops.py review-due`, and only the specific pages it names plus the sources they cite.
 - **Skip:** the rest of the wiki and the other workspaces.
 
 ## When to Run
 
-On a recurring cadence (monthly is a sensible default) or whenever `_tools/review_due.py` or `/wiki-lint` reports pages due. Reviewing is cheap; letting dated predictions stand un-graded is the failure mode this loop exists to prevent.
+On a recurring cadence (monthly is a sensible default) or whenever `_tools/wiki_ops.py review-due` or `/wiki-lint` reports pages due. Reviewing is cheap; letting dated predictions stand un-graded is the failure mode this loop exists to prevent.
 
 ## Steps
 
-1. Run `_tools/wiki-run python3 _tools/review_due.py` to list pages whose `review_by` has passed, most overdue first.
+1. Run `_tools/wiki-run python3 _tools/wiki_ops.py review-due` to list pages whose `review_by` has passed, most overdue first.
 2. For each due page, gather what actually happened from the cited sources, newer ingests, and the user. Do not invent an outcome; if the result is not yet knowable, that is itself the finding and the page's `review_by` simply moves forward.
 3. Record the outcome on the page in a dated `## Review log` entry: what was predicted or decided, what actually happened, and the resulting confidence change. Keep it to a few lines; the durable signal is the dated outcome, not prose.
 4. Adjust `confidence:` to match the realized outcome — a prediction that converted earns `high`; one that missed drops, or flips to `contested` with the reason logged in `wiki/contradictions.md`. This is the one place confidence moves from self-assessment toward evidence. It is an outcome-driven change, distinct from the synthesis-draft confidence flips that use an exact `synthesis-promotion` proposal through the approval gate, so this outcome-driven change does not use the gate.

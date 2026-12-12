@@ -1,3 +1,0 @@
-## Related pages
-
-- Related: [[alpha]]

@@ -65,7 +65,7 @@ The wiki runs one loop: preserve the evidence, turn it into pages, build durable
 1. **Preserve the evidence.** Original files, notes, transcripts, and exported source files live in `raw/`. Once added, they are read-only. Raw bytes stay local and Git ignores them; Git tracks their exact paths, sizes, hashes, and matching source pages.
 2. **Turn sources into wiki pages.** Each important source gets a page in `wiki/sources/`. Other pages cite those source pages instead of relying on loose files, memory, or uncaptured links.
 3. **Build durable knowledge.** Wiki pages capture the domain using a governed entity catalog (`_meta/entity-catalog.json`), starting with four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and growing with domain-specific types as the wiki builds. Pages use a shared schema, citations, and a `confidence` value of `high`, `medium`, `low`, or `contested`, so agents know how far to trust each claim. Entity folders are created on demand when their first page is written.
-4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/rebuild_referenced_by.py` rebuilds incoming `## Referenced by` lists and `_tools/rebuild_index.py` synchronizes `wiki/index.md`.
+4. **Connect related context.** Pages link to each other with `[[wiki-links]]`. Agents choose meaningful outgoing links; `_tools/wiki_ops.py sync` rebuilds incoming `## Referenced by` lists and synchronizes `wiki/index.md` in one pass.
 5. **Check and protect the corpus.** A layer of automated checks, pre-push guards, and approval gates guards the result. The next section lists them.
 
 ---
@@ -86,7 +86,7 @@ The main checks and guardrails that protect the corpus:
 | Approval gate | New `wiki/analyses/` pages, artifact promotions, and synthesis promotions show the exact proposed diff/content in chat and wait for explicit `approve` before writing; Git commit history is the audit log. |
 | Atomic file updates | Log rotation, index rebuilds, backlink rebuilds, and metadata writes use same-directory temp-file `os.replace` via `_tools/_fs.py`. |
 | Verified backup and restore | `_tools/backup.py` (`export`, `verify`, `restore`, `status`) builds `tmp/wiki-export.zip` with a v4 manifest binding file/directory modes and SHA-256s, verifies before extraction, lints the staged tree, and installs into an absent destination. |
-| Generated wrapper parity | `_meta/wiki-wrapper-contract.json` renders `.agents/skills/wiki-*/SKILL.md` deterministically via `_tools/render_wiki_wrappers.py`. |
+| Skill wrapper verification | `_tools/lint.py` verifies frontmatter, `wiki/domain.md` routing, and workflow targets on `.agents/skills/wiki-*/SKILL.md` alongside Markdown links and `#anchor` fragments. |
 | Live evals and push guard | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/`, enforced on push by `_tools/hooks/pre-push` alongside `ruff`, `mypy`, and provenance checks in CI. |
 
 The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
@@ -100,7 +100,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
 |-- AGENTS.md                  # Layer-0 agent entry catalog and sole root task router
 |-- README.md                  # Human onboarding and architecture guide
 |
-|-- .agents/skills/            # Repo-local generated shortcut skill wrappers
+|-- .agents/skills/            # Repo-local shortcut skill wrappers
 |-- .github/workflows/         # Optional Python 3.13 portable CI
 |
 |-- _meta/                     # Factory references, schemas, and static governance contracts
@@ -113,7 +113,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
 |   |-- wiki-run               # Checked Python 3.13 launcher
 |   |-- *.py                   # Gates, lint, export/restore, index/link helpers
 |   |-- hooks/                 # Git pre-commit and pre-push hooks
-|   `-- evals/                 # Parallel evaluation suites and fixtures
+|   `-- evals/                 # Parallel evaluation suites
 |
 |-- workflows/                 # Vendor-neutral workflow contracts
 |   |-- ingest/                # raw source -> wiki pages

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Behavior tests for _tools/backup.py (export, verify, restore, status, rclone flags)."""
+"""Behavior tests for _tools/backup.py (export, verify, restore, upload, receipt status)."""
 
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 import zipfile
@@ -14,7 +15,6 @@ from pathlib import Path
 from eval_lib import REPO_ROOT, init_git_repo, run_unittest
 from _fs import sha256_bytes
 import backup
-import render_wiki_wrappers
 
 
 def _seed_exportable_repo(root: Path) -> None:
@@ -30,29 +30,17 @@ def _seed_exportable_repo(root: Path) -> None:
     (root / "_tools/.gitkeep").write_text("", encoding="utf-8")
     (root / "workflows/ingest").mkdir(parents=True)
     (root / "workflows/ingest/CONTEXT.md").write_text("# Ingest\n", encoding="utf-8")
+    (root / ".agents/skills/wiki-ingest").mkdir(parents=True)
+    (root / ".agents/skills/wiki-ingest/SKILL.md").write_text(
+        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nRead `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`.\n',
+        encoding="utf-8",
+    )
     (root / "_meta").mkdir(parents=True)
     for reg in ("entity-catalog.json", "schema-vocabularies.json"):
         shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
     (root / "_meta/raw-buckets.json").write_text(
         json.dumps({"description": "b", "buckets": {"notes": "n"}}), encoding="utf-8"
     )
-    (root / "_meta/wiki-wrapper-contract.json").write_text(
-        json.dumps({
-            "schema_version": 3,
-            "description": "wrappers",
-            "shortcuts": {
-                "wiki-ingest": {
-                    "name": "wiki-ingest",
-                    "workflow_refs": ["workflows/ingest/CONTEXT.md"],
-                    "script_hint": None,
-                    "codex_description": "Ingest",
-                    "authorization": "none",
-                }
-            },
-        }),
-        encoding="utf-8",
-    )
-    render_wiki_wrappers.sync_wrappers(root, check=False)
     (root / "raw/notes").mkdir(parents=True)
     (root / "raw/notes/.gitkeep").write_text("", encoding="utf-8")
     raw_bytes = b"private raw note\n"
@@ -87,14 +75,14 @@ def _seed_exportable_repo(root: Path) -> None:
 
 
 class BackupTests(unittest.TestCase):
-    def test_export_verify_restore_roundtrip_and_receipt(self) -> None:
+    def test_export_verify_restore_roundtrip_upload_and_receipt_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()
             src = base / "repo"
             src.mkdir()
             _seed_exportable_repo(src)
 
-            zip_file, nbytes, sha, _md5 = backup.build_export(src)
+            zip_file, nbytes, sha, md5 = backup.build_export(src)
             self.assertTrue(zip_file.is_file())
             manifest, errs = backup.verify_archive(zip_file)
             self.assertEqual(errs, [])
@@ -106,22 +94,55 @@ class BackupTests(unittest.TestCase):
             with self.assertRaises(backup.BackupError):
                 backup.restore_archive(zip_file, dest)
 
-            rpath = base / "receipt.json"
-            backup.write_receipt(rpath, nbytes, sha, "gdrive:wiki-exports/wiki-export.zip")
-            kind, _ = backup.receipt_status(rpath)
-            self.assertEqual(kind, "fresh")
+            fake_rclone = base / "fake-rclone"
+            fake_rclone.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                "  listremotes) echo \"gdrive:\" ;;\n"
+                "  copyto) exit 0 ;;\n"
+                f'  lsl) echo "{nbytes} 2026-12-12 00:00:00.000000000 wiki-export.zip" ;;\n'
+                f'  md5sum) echo "{md5}  wiki-export.zip" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_rclone.chmod(stat.S_IRWXU)
+            target = "gdrive:wiki-exports/wiki-export.zip"
+            backup.upload_and_verify(zip_file, target, nbytes, md5, str(fake_rclone), init_drive_remote="gdrive")
+            with self.assertRaises(backup.BackupError):
+                backup.upload_and_verify(zip_file, target, nbytes + 1, md5, str(fake_rclone))
 
-    def test_empty_dirs_preserved_v3_root_compat_and_symlink_dir_rejected(self) -> None:
+            rpath = base / "receipt.json"
+            backup.write_receipt(rpath, nbytes, sha, target)
+            self.assertEqual(backup.receipt_status(rpath)[0], "fresh")
+
+    def test_empty_dirs_v3_dot_restored_registries_and_symlink_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()
             src = base / "repo"
             src.mkdir()
             _seed_exportable_repo(src)
+            cat = json.loads((src / "_meta/entity-catalog.json").read_text("utf-8"))
+            cat["types"].append({"folder": "labs", "type": "lab"})
+            (src / "_meta/entity-catalog.json").write_text(json.dumps(cat), encoding="utf-8")
+            (src / "wiki/labs").mkdir()
+            (src / "wiki/labs/exp-one.md").write_text(
+                "---\ntitle: Exp\ntype: lab\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [note-src]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n"
+                "Body.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            (src / "wiki/index.md").write_text(
+                "# Index\n\n| File | Summary |\n|---|---|\n"
+                "| [note-src.md](sources/note-src.md) | Note |\n"
+                "| [exp-one.md](labs/exp-one.md) | Exp |\n",
+                encoding="utf-8",
+            )
             (src / "_meta/raw-buckets.json").write_text(
                 json.dumps({"description": "b", "buckets": {"notes": "n", "empty-bucket": "e"}}), encoding="utf-8"
             )
             (src / "raw/empty-bucket").mkdir()
             zip_file, _, _, _ = backup.build_export(src)
+
             v3_zip = base / "v3.zip"
             with zipfile.ZipFile(zip_file, "r") as zin, zipfile.ZipFile(v3_zip, "w") as zout:
                 for info in zin.infolist():
@@ -134,6 +155,7 @@ class BackupTests(unittest.TestCase):
             dest = base / "restored"
             backup.restore_archive(v3_zip, dest)
             self.assertTrue((dest / "raw/empty-bucket").is_dir())
+            self.assertTrue((dest / "wiki/labs/exp-one.md").is_file())
 
             outside = base / "outside"
             outside.mkdir()
@@ -146,7 +168,7 @@ class BackupTests(unittest.TestCase):
             with self.assertRaises(backup.BackupError):
                 backup.build_export(src)
 
-    def test_rejects_corrupted_member_incomplete_archive_bad_mode_zip_slip_and_bad_rclone_flags(self) -> None:
+    def test_rejects_corrupted_member_zip_slip_bad_mode_rclone_flags_and_bad_receipts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()
             bad_zip = base / "bad.zip"
@@ -173,10 +195,17 @@ class BackupTests(unittest.TestCase):
                 backup.main(["export", "--dry-run", "--upload-target", "other:x.zip", "--init-rclone-drive", "gdrive"]),
                 1,
             )
-            bad_receipt = base / "bad-receipt.json"
-            bad_receipt.write_text("[]\n", encoding="utf-8")
-            kind, _ = backup.receipt_status(bad_receipt)
-            self.assertEqual(kind, "invalid")
+
+            rp = base / "bad-receipt.json"
+            for bad_payload in (
+                "[]\n",
+                json.dumps({"schema_version": True, "verified_at": "2026-12-12T00:00:00Z", "content_sha256": "a" * 64, "byte_count": 10, "destination": "sha256:" + "b" * 64}),
+                json.dumps({"schema_version": 999, "verified_at": "2026-12-12T00:00:00Z", "content_sha256": "a" * 64, "byte_count": 10, "destination": "sha256:" + "b" * 64}),
+                json.dumps({"schema_version": 1, "verified_at": "2026-12-12T00:00:00Z", "content_sha256": "a" * 64, "byte_count": -5, "destination": "sha256:" + "b" * 64}),
+                json.dumps({"schema_version": 1, "verified_at": "2026-12-12T00:00:00Z", "content_sha256": "a" * 64, "byte_count": 5}),
+            ):
+                rp.write_text(bad_payload, encoding="utf-8")
+                self.assertEqual(backup.receipt_status(rp)[0], "invalid")
 
 
 if __name__ == "__main__":

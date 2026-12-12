@@ -19,7 +19,7 @@ A fresh clone is operational immediately with `status: configured` in [`wiki/dom
 
 ## Governed entity catalog
 
-`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/wiki_registries.py` validates and exposes it.
+`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/_fs.py` loads and validates it.
 
 The template starts with a clean slate: four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and zero pre-created empty entity folders in `wiki/` (aligned with ICM's no-empty-folders rule). Entity folders are created on demand when their first page is added, and domain-specific entity types are proposed and registered in `_meta/entity-catalog.json` (plus schema parity docs) as the wiki grows.
 
@@ -41,7 +41,7 @@ Statuses, dates, prices, targets, rates, and other volatile values for an evolvi
 
 ## Catalog and backlinks are synchronized deterministically
 
-Agents write `## Related pages`. `_tools/rebuild_referenced_by.py` owns `## Referenced by`, and `_tools/rebuild_index.py` synchronizes `wiki/index.md` while preserving curated row order and summaries.
+Agents write `## Related pages`. `_tools/wiki_ops.py sync` owns `## Referenced by` and synchronizes `wiki/index.md` in one pass while preserving curated row order and summaries.
 
 ## Minimal atomic writes and chat approval gate
 
@@ -49,4 +49,4 @@ Agents write `## Related pages`. `_tools/rebuild_referenced_by.py` owns `## Refe
 
 ## Bounded navigation and live evals
 
-`_tools/wiki_lookup.py` (`index`, `content`, `glossary`) provides relevance-ranked, bounded catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push` and `_tools/wiki_eval.py` directly on push.
+`_tools/wiki_lookup.py` (`index`, `content`, `glossary`) provides relevance-ranked, bounded catalog, entity-body excerpt, and glossary retrieval without an external index or cache. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only` and `_tools/wiki_eval.py` directly on push.

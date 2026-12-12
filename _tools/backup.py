@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from _fs import SHA256_RE, atomic_write_bytes, is_strict_int, load_json, sha256_bytes, sha256_file, validate_repo_path
+from _fs import SHA256_RE, atomic_write_bytes, is_strict_int, load_json, sha256_bytes, validate_repo_path
 
 BACKUP_MANIFEST_NAME = "BACKUP-MANIFEST.json"
 MANIFEST_SCHEMA_VERSION = 4
@@ -74,10 +74,9 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             rel = dp.relative_to(repo_root).as_posix()
             if dp.is_symlink():
                 raise BackupError(f"tree contains symlink: {rel}")
-            if d in SKIP_DIRS:
-                continue
-            dirs.append((rel, stat.S_IMODE(dp.lstat().st_mode) & 0o777))
-            kept.append(d)
+            if d not in SKIP_DIRS:
+                dirs.append((rel, stat.S_IMODE(dp.lstat().st_mode) & 0o777))
+                kept.append(d)
         dirnames[:] = kept
         for name in sorted(filenames):
             p = cur / name
@@ -90,98 +89,103 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
                 or (rel.startswith("tmp/.wiki-export.") and rel.endswith(".tmp"))
             ):
                 continue
-            if p.is_file():
-                files.append((rel, p))
-            else:
+            if not p.is_file():
                 raise BackupError(f"tree contains special file: {rel}")
+            files.append((rel, p))
     return sorted(files), sorted(dirs)
 
 
 def _check_coverage(names: list[str]) -> list[str]:
     name_set = set(names)
-    errs = [f"archive missing {req}" for req in sorted(REQUIRED_FILES) if req not in name_set]
-    errs.extend(f"archive missing {pre}" for pre in REQUIRED_PREFIXES if not any(n.startswith(pre) for n in names))
-    return errs
+    return [
+        *(f"archive missing {req}" for req in sorted(REQUIRED_FILES) if req not in name_set),
+        *(f"archive missing {pre}" for pre in REQUIRED_PREFIXES if not any(n.startswith(pre) for n in names)),
+    ]
+
+
+def _validate_structure(zf: zipfile.ZipFile) -> tuple[dict[str, Any], list[str], set[str]]:
+    errors: list[str] = []
+    infos = zf.infolist()
+    names = [i.filename for i in infos]
+    name_set = set(names)
+    if len(names) != len(name_set):
+        errors.append("duplicate archive member names")
+    if len({n.casefold() for n in names}) != len(names):
+        errors.append("archive contains case-colliding member names")
+    for info in infos:
+        try:
+            validate_repo_path(info.filename)
+        except ValueError:
+            errors.append(f"unsafe archive member path: {info.filename!r}")
+        if ((info.external_attr >> 16) & 0o170000) not in {0, 0o100000}:
+            errors.append(f"symlink or special member not allowed: {info.filename}")
+    if names.count(BACKUP_MANIFEST_NAME) != 1:
+        return {}, [*errors, f"missing {BACKUP_MANIFEST_NAME}"], name_set
+    manifest = json.loads(zf.read(BACKUP_MANIFEST_NAME).decode("utf-8"))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("members"), list):
+        return {}, [*errors, "manifest must be a JSON object with members list"], name_set
+    errors.extend(_check_coverage([n for n in names if n != BACKUP_MANIFEST_NAME]))
+
+    expected: list[str] = []
+    for idx, m in enumerate(manifest["members"]):
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("path"), str)
+            or not is_strict_int(m.get("size"))
+            or m["size"] < 0
+            or not isinstance(m.get("sha256"), str)
+            or not SHA256_RE.fullmatch(m["sha256"])
+        ):
+            errors.append(f"members[{idx}] has invalid path/size/sha256")
+            continue
+        if "mode" in m and (not is_strict_int(m["mode"]) or not 0 <= m["mode"] <= 0o777):
+            errors.append(f"members[{idx}] has invalid mode: {m['mode']!r}")
+        expected.append(m["path"])
+        if m["path"] not in name_set:
+            errors.append(f"member missing from archive: {m['path']}")
+    if sorted(n for n in names if n != BACKUP_MANIFEST_NAME) != sorted(expected):
+        errors.append("archive members do not match manifest")
+
+    if (dirs := manifest.get("directories")) is not None:
+        if not isinstance(dirs, list):
+            errors.append("manifest directories must be a list")
+        else:
+            for idx, d in enumerate(dirs):
+                if not isinstance(d, dict) or not isinstance(d.get("path"), str):
+                    errors.append(f"directories[{idx}] must be an object with path")
+                    continue
+                if d["path"] != ".":
+                    try:
+                        validate_repo_path(d["path"])
+                    except ValueError:
+                        errors.append(f"unsafe directory path: {d['path']!r}")
+                if "mode" in d and (not is_strict_int(d["mode"]) or not 0 <= d["mode"] <= 0o777):
+                    errors.append(f"directories[{idx}] has invalid mode: {d['mode']!r}")
+    return manifest, errors, name_set
 
 
 def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
     """Verify zip safety, required coverage, manifest shape, modes, and every member's SHA-256."""
-    errors: list[str] = []
     try:
         with zipfile.ZipFile(archive) as zf:
-            infos = zf.infolist()
-            names = [i.filename for i in infos]
-            if len(names) != len(set(names)):
-                errors.append("duplicate archive member names")
-            if len({n.casefold() for n in names}) != len(names):
-                errors.append("archive contains case-colliding member names")
-            for info in infos:
-                try:
-                    validate_repo_path(info.filename)
-                except ValueError:
-                    errors.append(f"unsafe archive member path: {info.filename!r}")
-                mode = (info.external_attr >> 16) & 0xFFFF
-                if (mode & 0o170000) not in {0, 0o100000}:
-                    errors.append(f"symlink or special member not allowed: {info.filename}")
-            if names.count(BACKUP_MANIFEST_NAME) != 1:
-                return {}, [*errors, f"missing {BACKUP_MANIFEST_NAME}"]
-            manifest = json.loads(zf.read(BACKUP_MANIFEST_NAME).decode("utf-8"))
-            if not isinstance(manifest, dict):
-                return {}, [*errors, "manifest must be a JSON object"]
-            members = manifest.get("members")
-            if not isinstance(members, list):
-                return {}, [*errors, "manifest missing members list"]
-            errors.extend(_check_coverage([n for n in names if n != BACKUP_MANIFEST_NAME]))
-
-            expected_paths: list[str] = []
-            for idx, m in enumerate(members):
-                if not isinstance(m, dict):
-                    errors.append(f"members[{idx}] must be an object")
-                    continue
-                rel, size, digest = m.get("path"), m.get("size"), m.get("sha256")
-                if not isinstance(rel, str) or not is_strict_int(size) or size < 0 or not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
-                    errors.append(f"members[{idx}] has invalid path/size/sha256")
-                    continue
-                if "mode" in m and (not is_strict_int(m["mode"]) or not 0 <= m["mode"] <= 0o777):
-                    errors.append(f"members[{idx}] has invalid mode: {m['mode']!r}")
-                expected_paths.append(rel)
-                if rel not in names:
-                    errors.append(f"member missing from archive: {rel}")
+            manifest, errors, name_set = _validate_structure(zf)
+            for m in manifest.get("members", ()):
+                if not isinstance(m, dict) or not isinstance(m.get("path"), str) or m["path"] not in name_set or not is_strict_int(m.get("size")) or not isinstance(m.get("sha256"), str):
                     continue
                 count, md = 0, hashlib.sha256()
-                with zf.open(rel) as f:
+                with zf.open(m["path"]) as f:
                     while chunk := f.read(1024 * 1024):
                         count += len(chunk)
                         md.update(chunk)
-                if count != size or md.hexdigest() != digest:
-                    errors.append(f"member hash/size mismatch: {rel}")
-            if sorted(n for n in names if n != BACKUP_MANIFEST_NAME) != sorted(expected_paths):
-                errors.append("archive members do not match manifest")
-
-            dirs = manifest.get("directories")
-            if dirs is not None:
-                if not isinstance(dirs, list):
-                    errors.append("manifest directories must be a list")
-                else:
-                    for idx, d in enumerate(dirs):
-                        if not isinstance(d, dict) or not isinstance(d.get("path"), str):
-                            errors.append(f"directories[{idx}] must be an object with path")
-                            continue
-                        if d["path"] != ".":
-                            try:
-                                validate_repo_path(d["path"])
-                            except ValueError:
-                                errors.append(f"unsafe directory path: {d['path']!r}")
-                        if "mode" in d and (not is_strict_int(d["mode"]) or not 0 <= d["mode"] <= 0o777):
-                            errors.append(f"directories[{idx}] has invalid mode: {d['mode']!r}")
+                if count != m["size"] or md.hexdigest() != m["sha256"]:
+                    errors.append(f"member hash/size mismatch: {m['path']}")
             return manifest, errors
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         return {}, [f"cannot verify archive: {exc}"]
 
 
 def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool = False) -> tuple[Path, int, str, str]:
-    root = repo_root.resolve()
-    out = (output or (root / EXPORT_ZIP_REL)).resolve()
+    root, out = repo_root.resolve(), (output or (repo_root.resolve() / EXPORT_ZIP_REL)).resolve()
     items, dirs = _inventory(root, out)
     if errs := _check_coverage([rel for rel, _ in items]):
         raise BackupError("; ".join(errs))
@@ -197,31 +201,27 @@ def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool =
         members: list[dict[str, Any]] = []
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for rel, src in items:
-                ext = PurePosixPath(rel).suffix.lower()
                 zinfo = zipfile.ZipInfo(rel)
-                zinfo.compress_type = zipfile.ZIP_STORED if ext in SKIP_COMPRESS_EXTS else zipfile.ZIP_DEFLATED
+                zinfo.compress_type = zipfile.ZIP_STORED if PurePosixPath(rel).suffix.lower() in SKIP_COMPRESS_EXTS else zipfile.ZIP_DEFLATED
                 mode = stat.S_IMODE(src.stat().st_mode) & 0o777
                 zinfo.external_attr = (stat.S_IFREG | mode) << 16
-                digest = hashlib.sha256()
-                size = 0
+                digest, size = hashlib.sha256(), 0
                 with src.open("rb") as f_in, zf.open(zinfo, "w", force_zip64=True) as f_out:
                     while chunk := f_in.read(1024 * 1024):
                         f_out.write(chunk)
                         digest.update(chunk)
                         size += len(chunk)
                 members.append({"path": rel, "size": size, "sha256": digest.hexdigest(), "mode": mode})
-            raw_sha = next((m["sha256"] for m in members if m["path"] == RAW_MANIFEST_REPO_PATH), None)
             manifest = {
                 "schema_version": MANIFEST_SCHEMA_VERSION,
                 "created_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-                "raw_artifact_manifest_sha256": raw_sha,
+                "raw_artifact_manifest_sha256": next((m["sha256"] for m in members if m["path"] == RAW_MANIFEST_REPO_PATH), None),
                 "directories": [{"path": rel, "mode": mode} for rel, mode in dirs],
                 "members": members,
             }
             zf.writestr(BACKUP_MANIFEST_NAME, json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
 
-        _, errs = verify_archive(tmp_path)
-        if errs:
+        if errs := verify_archive(tmp_path)[1]:
             raise BackupError("post-build verification failed: " + "; ".join(errs))
         sha, md5, nbytes = hashlib.sha256(), hashlib.md5(), 0
         with tmp_path.open("rb") as f:
@@ -280,26 +280,16 @@ def upload_and_verify(
         raise BackupError(f"--init-rclone-drive {init_drive_remote!r} does not match --upload-target remote {remote!r}")
     if init_drive_remote:
         ensure_google_drive_remote(init_drive_remote, rclone_bin)
-
     _run_rclone(rclone_bin, "copyto", str(archive), target)
-    size_out = _run_rclone(rclone_bin, "lsl", target).splitlines()
-    if len(size_out) != 1 or int(size_out[0].split()[0]) != expected_size:
+    if len(sz := _run_rclone(rclone_bin, "lsl", target).splitlines()) != 1 or int(sz[0].split()[0]) != expected_size:
         raise BackupError("remote size did not match local archive")
-    md5_out = _run_rclone(rclone_bin, "md5sum", target).splitlines()
-    if len(md5_out) != 1 or md5_out[0].split()[0].lower() != expected_md5:
+    if len(md := _run_rclone(rclone_bin, "md5sum", target).splitlines()) != 1 or md[0].split()[0].lower() != expected_md5:
         raise BackupError("remote MD5 did not match local archive")
 
 
 def write_receipt(receipt_path: Path, nbytes: int, content_sha256: str, destination: str) -> BackupReceipt:
-    receipt = BackupReceipt(
-        schema_version=1,
-        verified_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        content_sha256=content_sha256,
-        byte_count=nbytes,
-        destination="sha256:" + sha256_bytes(destination.encode("utf-8")),
-    )
-    payload = (json.dumps(asdict(receipt), indent=2, sort_keys=True) + "\n").encode("utf-8")
-    atomic_write_bytes(receipt_path, payload, mode=0o600)
+    receipt = BackupReceipt(1, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), content_sha256, nbytes, "sha256:" + sha256_bytes(destination.encode("utf-8")))
+    atomic_write_bytes(receipt_path, (json.dumps(asdict(receipt), indent=2, sort_keys=True) + "\n").encode("utf-8"), mode=0o600)
     return receipt
 
 
@@ -312,62 +302,62 @@ def _rmtree_writable(root: Path) -> None:
 
 
 def restore_archive(archive: Path, destination: Path) -> None:
+    """Verify structure, stream-extract + SHA-256 verify in one pass, run restored Tier-1 lint, then commit."""
     dest = destination.absolute()
     if dest.exists() or dest.is_symlink():
         raise BackupError(f"restore destination must be absent: {dest}")
     if not dest.parent.is_dir():
         raise BackupError(f"restore parent directory does not exist: {dest.parent}")
-    manifest, errs = verify_archive(archive)
-    if errs:
-        raise BackupError("archive verification failed: " + "; ".join(errs))
+    try:
+        zf = zipfile.ZipFile(archive)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise BackupError(f"cannot open archive: {exc}") from exc
 
     staged = Path(tempfile.mkdtemp(prefix=f".{dest.name}.restore-", dir=dest.parent))
     try:
-        dirs = manifest.get("directories") or []
-        for d in dirs:
-            if d["path"] == ".":
-                continue
-            rel_d = validate_repo_path(d["path"])
-            staged.joinpath(*rel_d.split("/")).mkdir(parents=True, exist_ok=True)
-
-        verified_raw: dict[str, tuple[int, str]] = {}
-        file_modes: list[tuple[Path, int]] = []
-        with zipfile.ZipFile(archive) as zf:
+        with zf:
+            manifest, errs, _ = _validate_structure(zf)
+            if errs:
+                raise BackupError("archive verification failed: " + "; ".join(errs))
+            dirs = manifest.get("directories") or []
+            for d in dirs:
+                if d["path"] != ".":
+                    staged.joinpath(*validate_repo_path(d["path"]).split("/")).mkdir(parents=True, exist_ok=True)
+            verified_raw: dict[str, tuple[int, str]] = {}
+            file_modes: list[tuple[Path, int]] = []
             for m in manifest["members"]:
                 rel = validate_repo_path(m["path"])
                 target = staged.joinpath(*rel.split("/"))
                 target.parent.mkdir(parents=True, exist_ok=True)
+                digest, actual_size = hashlib.sha256(), 0
                 with zf.open(rel) as src, target.open("wb") as out:
-                    shutil.copyfileobj(src, out, length=1024 * 1024)
-                actual_sha = sha256_file(target)
-                actual_size = target.stat().st_size
+                    while chunk := src.read(1024 * 1024):
+                        out.write(chunk)
+                        digest.update(chunk)
+                        actual_size += len(chunk)
+                actual_sha = digest.hexdigest()
                 if actual_size != m["size"] or actual_sha != m["sha256"]:
                     raise BackupError(f"extracted member mismatch: {rel}")
-                if rel.startswith("raw/") and not rel.endswith("/.gitkeep") and rel != "raw/README.md":
+                low = rel.casefold()
+                if low.startswith("raw/") and not low.endswith("/.gitkeep") and low != "raw/readme.md":
                     verified_raw[rel] = (actual_size, actual_sha)
                 file_modes.append((target, int(m.get("mode", 0o644)) & 0o777))
 
         import lint
-        from render_wiki_wrappers import sync_wrappers
 
         old_cwd = Path.cwd()
         try:
             os.chdir(staged)
-            t1, _, _ = lint.run_tier1_lint(provenance_view="restored", preverified_raw_digests=verified_raw)
+            t1 = lint.run_tier1_lint(provenance_view="restored", preverified_raw_digests=verified_raw)[0]
         finally:
             os.chdir(old_cwd)
         if t1:
             raise BackupError("restored Tier-1 lint failed: " + "; ".join(f"[{k}] {r}: {msg}" for k, r, msg in t1[:5]))
-        if w_errs := sync_wrappers(staged, check=True):
-            raise BackupError("restored wrapper check failed: " + "; ".join(w_errs[:5]))
-
         for target, mode in file_modes:
             os.chmod(target, mode)
         for d in sorted(dirs, key=lambda x: 0 if x["path"] == "." else len(x["path"].split("/")), reverse=True):
             if "mode" in d:
-                target_d = staged if d["path"] == "." else staged.joinpath(*d["path"].split("/"))
-                os.chmod(target_d, int(d["mode"]) & 0o777)
-
+                os.chmod(staged if d["path"] == "." else staged.joinpath(*d["path"].split("/")), int(d["mode"]) & 0o777)
         if dest.exists() or dest.is_symlink():
             raise BackupError(f"restore destination appeared concurrently: {dest}")
         os.rename(staged, dest)
@@ -382,10 +372,14 @@ def receipt_status(receipt_path: Path, max_age_days: int = 30) -> tuple[str, str
         return "not-configured", "no verified remote-backup receipt found"
     try:
         data = load_json(receipt_path)
-        if not isinstance(data, dict):
-            raise ValueError("receipt must be a JSON object")
-        ts = str(data["verified_at"])
-        sha = str(data["content_sha256"])
+        if not isinstance(data, dict) or not is_strict_int(data.get("schema_version")) or data["schema_version"] != 1:
+            raise ValueError("invalid receipt object or schema_version")
+        if not is_strict_int(data.get("byte_count")) or data["byte_count"] < 0:
+            raise ValueError("invalid byte_count")
+        dest_id = data.get("destination_id") or data.get("destination")
+        if not isinstance(dest_id, str) or not dest_id.startswith("sha256:") or not SHA256_RE.fullmatch(dest_id[7:]):
+            raise ValueError("invalid destination")
+        ts, sha = str(data["verified_at"]), str(data["content_sha256"])
         if not SHA256_RE.fullmatch(sha):
             raise ValueError("invalid content_sha256")
         verified = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
@@ -394,8 +388,7 @@ def receipt_status(receipt_path: Path, max_age_days: int = 30) -> tuple[str, str
     now = datetime.now(UTC)
     if verified > now:
         return "future", f"backup receipt is future-dated ({ts})"
-    age = now - verified
-    if age > timedelta(days=max_age_days):
+    if (age := now - verified) > timedelta(days=max_age_days):
         return "stale", f"last verified backup is {age.days} day(s) old (threshold {max_age_days})"
     return "fresh", f"last verified remote backup: {ts}"
 
@@ -403,7 +396,6 @@ def receipt_status(receipt_path: Path, max_age_days: int = 30) -> tuple[str, str
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
-
     ex = sub.add_parser("export", help="Build, verify, and optionally upload tmp/wiki-export.zip.")
     ex.add_argument("--repo-root", type=Path, default=Path("."))
     ex.add_argument("--dry-run", action="store_true")
@@ -412,14 +404,10 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--init-rclone-drive", default="", help="Initialize Google Drive rclone remote before upload.")
     ex.add_argument("--rclone-bin", default="rclone")
     ex.add_argument("--receipt-path", type=Path, default=DEFAULT_RECEIPT_REL)
-
-    vr = sub.add_parser("verify", help="Verify backup archive integrity.")
-    vr.add_argument("archive", type=Path)
-
+    sub.add_parser("verify", help="Verify backup archive integrity.").add_argument("archive", type=Path)
     rs = sub.add_parser("restore", help="Verify and restore archive into an absent directory.")
     rs.add_argument("archive", type=Path)
     rs.add_argument("destination", type=Path)
-
     st = sub.add_parser("status", help="Report freshness of the last verified remote backup.")
     st.add_argument("--receipt", "--receipt-path", dest="receipt", type=Path, default=DEFAULT_RECEIPT_REL)
     st.add_argument("--max-age-days", type=int, default=30)
@@ -434,10 +422,7 @@ def main(argv: list[str] | None = None) -> int:
                 if parsed is None:
                     raise BackupError("--upload-target must be an rclone path like remote:path/file.zip")
                 if args.init_rclone_drive and args.init_rclone_drive != parsed[0]:
-                    raise BackupError(
-                        f"--init-rclone-drive {args.init_rclone_drive!r} does not match "
-                        f"--upload-target remote {parsed[0]!r}"
-                    )
+                    raise BackupError(f"--init-rclone-drive {args.init_rclone_drive!r} does not match --upload-target remote {parsed[0]!r}")
             root = args.repo_root.resolve()
             out, count_or_bytes, sha, md5 = build_export(root, dry_run=args.dry_run)
             if args.dry_run:
@@ -447,30 +432,21 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             print(f"Wiki export created: {out}\nSize bytes: {count_or_bytes}\nSHA-256: {sha}")
             if args.upload_target and not args.skip_upload:
-                upload_and_verify(
-                    out,
-                    args.upload_target,
-                    count_or_bytes,
-                    md5,
-                    args.rclone_bin,
-                    init_drive_remote=args.init_rclone_drive or None,
-                )
+                upload_and_verify(out, args.upload_target, count_or_bytes, md5, args.rclone_bin, init_drive_remote=args.init_rclone_drive or None)
                 rpath = args.receipt_path if args.receipt_path.is_absolute() else root / args.receipt_path
                 rec = write_receipt(rpath, count_or_bytes, sha, args.upload_target)
                 print(f"Private backup verified: {args.upload_target}\nVerified at: {rec.verified_at}")
-            return 0
-        if args.command == "verify":
+        elif args.command == "verify":
             manifest, errs = verify_archive(args.archive)
             if errs:
                 raise BackupError("; ".join(errs))
             print(f"Backup verified: {args.archive}\nMembers: {len(manifest['members'])}")
-            return 0
-        if args.command == "restore":
+        elif args.command == "restore":
             restore_archive(args.archive, args.destination)
             print(f"Wiki restored: {args.destination}")
-            return 0
-        kind, msg = receipt_status(args.receipt, args.max_age_days)
-        print(f"Backup state: {kind}\n{msg}")
+        else:
+            kind, msg = receipt_status(args.receipt, args.max_age_days)
+            print(f"Backup state: {kind}\n{msg}")
         return 0
     except (BackupError, OSError, ValueError) as exc:
         print(f"backup.py: {exc}", file=sys.stderr)

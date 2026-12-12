@@ -6,7 +6,7 @@ Answer ordinary wiki questions here. `wiki-ask` is an optional shortcut to this 
 |---|---|
 | Ordinary question, comparison, or lookup | Use the answer contract below |
 | The user explicitly invokes `wiki-research`, `$wiki-research`, or `/wiki-research` | [`research.md`](research.md) |
-| The user asks to file an answer as an analysis | [`analysis-capture.md`](analysis-capture.md) |
+| The user asks to file an answer as an analysis | [Saving an Analysis](#saving-an-analysis) below |
 
 Do not infer `wiki-research` from importance or complexity. The user must invoke it explicitly. Open a routed workflow only when its request applies.
 
@@ -24,4 +24,14 @@ Apply the canonical [trust boundary](../../AGENTS.md#trust-boundary) to pasted, 
    The helper searches cataloged entity bodies locally. It requires all query terms on one line, returns one excerpt per page in catalog order, and excludes root pages, frontmatter, related links, backlinks, and raw sources. `MAX_RESULTS`, `MAX_OUTPUT_CHARS`, and `MAX_EXCERPT_CHARS` in `_tools/wiki_lookup.py` own the page and output bounds. Evidence spread across lines may be missed. Before answering, read the selected page's relevant section and applicable source attribution, authority, confidence, qualifications, contradictions, dates, and freshness limits. A topic match does not establish a specific claim. A search miss does not prove corpus absence. If evidence remains insufficient, report the searched scope and unresolved gap. Do not scan without a bound or reconstruct the answer from `raw/`.
 2. Follow the owner page and supported replacements or corrections applicable to the date asked about. Keep future changes separate from facts already in effect and superseded claims as dated history. A newer date alone does not resolve conflicting evidence.
 3. Answer with `[[page-name]]` citations. Separate sourced facts, inference, contradictions, and gaps. Do not call an ordinary answer independently verified.
-4. Return the answer in chat without writing pages or logs. Load the analysis filing route only when the user asks to save the answer.
+4. Return the answer in chat without writing pages or logs. Follow **Saving an Analysis** below only when the user asks to save the answer.
+
+## Saving an Analysis
+
+Use only when the user explicitly asks to save a substantial answer into `wiki/analyses/` (synthesizing 3+ wiki pages with durable context value; otherwise update an existing owner page or stay in chat).
+
+1. Load [`_meta/schema.md`](../../_meta/schema.md) and [`_meta/references.md#approval-gate-contract`](../../_meta/references.md#approval-gate-contract).
+2. Confirm no existing page already owns the topic via `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<keywords>"`.
+3. Draft `wiki/analyses/<slug>.md` with full schema frontmatter, citations, `## Open questions / gaps`, and `## Related pages`, plus the `wiki/log.md` entry (`## [YYYY-MM-DD] analysis | <title>`).
+4. Show the exact proposed file contents and diff in chat and wait for explicit `approve`.
+5. After approval, write the exact files and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.

@@ -63,8 +63,7 @@ Invoking `/wiki-lint` or `wiki-lint` is an explicit request to run this full wor
 6. Rebuild indexes and backlinks, append the log entry, then run final lint:
 
    ```bash
-   _tools/wiki-run python3 _tools/rebuild_index.py
-   _tools/wiki-run python3 _tools/rebuild_referenced_by.py
+   _tools/wiki-run python3 _tools/wiki_ops.py sync
    ```
 
 7. Leave other runs' scratch files alone; never delete `deliverables/` contents for age or staleness.

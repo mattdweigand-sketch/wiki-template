@@ -1,10 +1,10 @@
 # Rotate Log
 
-Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rotation_due`. Lint detects the oversized log; `_tools/rotate_log.py` performs the file surgery. Do not put rotation in a git hook, cron job, or autonomous commit path.
+Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rotation_due`. Lint detects the oversized log; `_tools/wiki_ops.py rotate-log` performs the file surgery. Do not put rotation in a git hook, cron job, or autonomous commit path.
 
 ## Load / Skip
 
-- **Load:** `wiki/log.md`, `_tools/rotate_log.py`, and the `log_rotation_due` portion of `_tools/wiki-run python3 _tools/lint.py` output.
+- **Load:** `wiki/log.md`, `_tools/wiki_ops.py`, and the `log_rotation_due` portion of `_tools/wiki-run python3 _tools/lint.py` output.
 - **Skip:** wiki entity pages, raw sources, backlink rebuilds, and evidence checks. Log rotation does not change the authored entity graph.
 
 ## Steps
@@ -18,7 +18,7 @@ Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rot
 2. Preview the cut:
 
    ```bash
-   _tools/wiki-run python3 _tools/rotate_log.py --dry-run
+   _tools/wiki-run python3 _tools/wiki_ops.py rotate-log --dry-run
    ```
 
    The default target is intentionally below the lint threshold so the signal clears with headroom. Use `--target-lines N` only when there is a concrete reason to keep more or less recent history live.
@@ -26,7 +26,7 @@ Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rot
 3. Rotate:
 
    ```bash
-   _tools/wiki-run python3 _tools/rotate_log.py
+   _tools/wiki-run python3 _tools/wiki_ops.py rotate-log
    ```
 
    The script preserves every original log entry exactly once, cuts only at recognized non-fenced entry headers, computes both outputs before mutation, and writes the archive and live log via atomic temp-file replacement (`_tools/_fs.py`). It keeps at least the newest entry live and appends the maintenance entry itself.
@@ -44,5 +44,5 @@ Use this workflow when `_tools/wiki-run python3 _tools/lint.py` reports `log_rot
 ## Notes
 
 - The archive file has no frontmatter because `wiki/_archive/` is outside the wiki entity corpus.
-- Do not run `_tools/rebuild_referenced_by.py` for this task unless another changed file actually alters authored wiki links. `wiki/log.md` is a meta page, and archived logs are not wiki pages.
-- **Atomic writes:** `_tools/rotate_log.py` computes both outputs before mutation and installs the archive before atomically replacing `wiki/log.md` via `_tools/_fs.py`.
+- Do not run `_tools/wiki_ops.py backlinks` (or `sync`) for this task unless another changed file actually alters authored wiki links. `wiki/log.md` is a meta page, and archived logs are not wiki pages.
+- **Atomic writes:** `_tools/wiki_ops.py rotate-log` computes both outputs before mutation and installs the archive before atomically replacing `wiki/log.md` via `_tools/_fs.py`.
