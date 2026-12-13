@@ -1,0 +1,4 @@
+{
+  "description": "Bidirectional synonym and entity-alias groups used by _tools/wiki_lookup.py for query expansion.",
+  "groups": []
+}

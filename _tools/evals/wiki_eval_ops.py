@@ -16,14 +16,14 @@ import wiki_ops
 
 
 class OpsTests(unittest.TestCase):
-    def test_rebuild_backlinks_idempotent_and_no_phantom_edges(self) -> None:
+    def test_strip_referenced_by_and_log_append(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            wiki = Path(td) / "wiki"
+            root = Path(td).resolve()
+            wiki = root / "wiki"
             (wiki / "concepts").mkdir(parents=True)
             (wiki / "sources").mkdir(parents=True)
             (wiki / "concepts/alpha.md").write_text(
-                "---\ntitle: Alpha\ntype: concept\n---\nLinks [[beta]] and `[[ghost]]`.\n"
-                "```md\n[[fenced]]\n```\n\n## Related pages\n\n- Related: [[gamma]]\n",
+                "---\ntitle: Alpha\ntype: concept\n---\nLinks [[beta]] and `[[ghost]]`.\n\n## Related pages\n\n- Related: [[gamma]]\n",
                 encoding="utf-8",
             )
             (wiki / "concepts/beta.md").write_text(
@@ -32,13 +32,26 @@ class OpsTests(unittest.TestCase):
             )
             (wiki / "sources/gamma.md").write_text("---\ntitle: Gamma\ntype: source\n---\nSummary.\n", encoding="utf-8")
 
-            changed, counts = wiki_ops.rebuild_backlinks(wiki)
+            changed, total = wiki_ops.strip_referenced_by(wiki)
+            self.assertEqual(total, 3)
+            self.assertEqual(set(changed), {wiki / "concepts/beta.md"})
             for page, text in changed.items():
                 page.write_text(text, encoding="utf-8")
-            self.assertEqual(counts[wiki / "concepts/beta.md"], 1)
-            self.assertNotIn("stale", (wiki / "concepts/beta.md").read_text("utf-8"))
-            self.assertIn("[[alpha]]", (wiki / "concepts/beta.md").read_text("utf-8"))
-            self.assertEqual(wiki_ops.rebuild_backlinks(wiki)[0], {})
+            self.assertNotIn("## Referenced by", (wiki / "concepts/beta.md").read_text("utf-8"))
+            self.assertEqual(wiki_ops.strip_referenced_by(wiki)[0], {})
+
+            (wiki / "log.md").write_text("# Wiki Log\n", encoding="utf-8")
+            entry = wiki_ops.append_log_entry(
+                root,
+                entry_type="capture",
+                title="Test decision",
+                fields=["Page updated: wiki/concepts/beta.md", "Verification: wiki_ops.py sync --lint"],
+                entry_date="2026-12-12",
+            )
+            self.assertIn("## [2026-12-12] capture | Test decision", entry)
+            self.assertIn("Page updated: wiki/concepts/beta.md", (wiki / "log.md").read_text("utf-8"))
+            with self.assertRaises(wiki_ops.OpsError):
+                wiki_ops.append_log_entry(root, entry_type="capture", title="Bad", fields=["## injected"], entry_date="2026-12-12")
 
     def test_sync_and_lookup_index_content_glossary_precision_and_resilience(self) -> None:
         with tempfile.TemporaryDirectory() as td:

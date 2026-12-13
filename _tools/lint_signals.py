@@ -24,6 +24,7 @@ from lint import (
 )
 
 SYNTHESIS_BURST_THRESHOLD = 8
+BLOATED_ENTITY_BYTES = 18_000
 QUOTED_CITATION_RE = re.compile(
     r'["“]((?:(?!\n[ \t]*\n)[^"“”]){20,}?)["”]\s*\((?:own[^)]*?, )?source[sd]?:?\s*([^)]*\[\[[^)]*)\)',
     re.IGNORECASE,
@@ -296,12 +297,31 @@ def _sig_synthesis_due(ctx: Tier2Context) -> SignalResult:
     return ([f"{ingests} ingests since last synthesis (threshold {SYNTHESIS_BURST_THRESHOLD})"], 0) if ingests >= SYNTHESIS_BURST_THRESHOLD else ([], 0)
 
 
+def _sig_bloated_entities(ctx: Tier2Context) -> SignalResult:
+    out: list[Tier2Item] = []
+    sup = 0
+    for p in sorted(ctx.pages):
+        if p.parent.name in {"sources", "properties"}:
+            continue
+        if ctx.data[p]["fm"].get("authority_freshness", "").strip() == "deprecated":
+            continue
+        size = len(ctx.parsed_pages[p].evidentiary_view.encode("utf-8"))
+        if size > BLOATED_ENTITY_BYTES:
+            rel = str(p.relative_to(WIKI_ROOT))
+            if ctx.suppress("bloated_entities", rel):
+                sup += 1
+            else:
+                out.append(f"{rel} ({size} B authored body; distill instead of appending)")
+    return out, sup
+
+
 def _sig_adjudication_dead(ctx: Tier2Context) -> SignalResult:
     names = {
         "orphans": "accepted_orphans", "pairs": "skipped_crossref_pairs", "confidence": "reviewed_confidence_low",
         "duplicates": "reviewed_near_duplicates", "quotes": "reviewed_quotes", "recompile": "reviewed_recompile_candidates",
         "recompile_inactive": "reviewed_recompile_candidates (outdated digests)",
         "glossary_volatile": "reviewed_glossary_volatile", "unconsumed_sources": "reviewed_unconsumed_sources",
+        "bloated_entities": "reviewed_bloated_entities",
     }
     out: list[Tier2Item] = []
     for key, cat in names.items():
@@ -325,6 +345,7 @@ TIER2_SIGNALS: tuple[tuple[str, str, Callable[[Tier2Context], SignalResult]], ..
     ("glossary_volatile_status", "glossary entries restating volatile status", _sig_glossary_volatile),
     ("review_due", "outcome reviews due (review_by passed)", _sig_review_due),
     ("synthesis_due", "ingest burst with no synthesis pass following", _sig_synthesis_due),
+    ("bloated_entities", "oversized entity pages (>18 KB authored body; distill)", _sig_bloated_entities),
     ("adjudication_dead", "adjudication entries suppressing nothing this run", _sig_adjudication_dead),
 )
 

@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Behavior tests and optional repo-local live retrieval benchmark for _tools/wiki_lookup.py."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import statistics
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from eval_lib import REPO_ROOT, run_unittest
+import wiki_lookup
+import wiki_ops
+
+BENCHMARK_REL = "_meta/lookup-benchmark.json"
+
+
+def load_live_benchmark_queries(
+    repo_root: Path = REPO_ROOT, bench_path: Path | None = None
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Load (mode, query, expected) rows from _meta/lookup-benchmark.json (or bench_path)."""
+    path = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
+    if not path.is_file():
+        if bench_path is not None:
+            raise ValueError(f"benchmark file not found: {path}")
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    rows = raw.get("queries") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: expected JSON object with 'queries' list")
+    out: list[tuple[str, str, tuple[str, ...]]] = []
+    for idx, item in enumerate(rows):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}: query #{idx} must be an object")
+        mode = item.get("mode", "query")
+        query = item.get("query")
+        expected = item.get("expected")
+        if mode not in {"query", "glossary"} or not isinstance(query, str) or not query.strip():
+            raise ValueError(f"{path}: query #{idx} has invalid mode or query")
+        if not isinstance(expected, list) or not expected or not all(isinstance(e, str) and e.strip() for e in expected):
+            raise ValueError(f"{path}: query #{idx} must have nonempty string list 'expected'")
+        out.append((mode, query, tuple(expected)))
+    return out
+
+
+def _extract_ranked_paths(mode: str, output: str) -> list[str]:
+    paths: list[str] = []
+    for line in output.splitlines():
+        s = line.strip()
+        if mode == "glossary":
+            if s.startswith("wiki/glossary.md:") and "|" in s:
+                parts = [p.strip() for p in s.split("|")]
+                if len(parts) >= 3:
+                    paths.append(parts[2])
+        else:
+            if s.startswith("wiki/") and ":" in s and not s.startswith("wiki/index.md:"):
+                paths.append(s.split(":", 1)[0])
+            elif s.startswith("wiki/index.md:") and "](" in s:
+                frag = s.split("](", 1)[1].split(")", 1)[0]
+                paths.append("wiki/" + frag)
+    return paths
+
+
+def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = None) -> dict[str, float]:
+    queries = load_live_benchmark_queries(repo_root, bench_path=bench_path)
+    if not queries:
+        target = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
+        print(f"Live benchmark skipped: no queries configured at {target}")
+        return {"queries": 0.0, "top1": 0.0, "top3": 0.0, "mrr": 0.0, "p50_ms": 0.0, "p90_ms": 0.0, "max_ms": 0.0}
+
+    has_query = hasattr(wiki_lookup, "lookup_wiki_query")
+    top1 = 0
+    top3 = 0
+    mrr_sum = 0.0
+    latencies_ms: list[float] = []
+    misses: list[tuple[str, str, list[str]]] = []
+
+    # Warm once so latency reflects steady-state SQLite query performance
+    warm_q = queries[0][1]
+    if has_query:
+        wiki_lookup.lookup_wiki_query(repo_root, warm_q, limit=5)
+    else:
+        wiki_lookup.lookup_wiki_content(repo_root, warm_q, limit=5)
+
+    for mode, q, expected in queries:
+        t0 = time.perf_counter()
+        if mode == "glossary":
+            out = wiki_lookup.lookup_wiki_glossary(repo_root, q, limit=5)
+        elif has_query:
+            out = wiki_lookup.lookup_wiki_query(repo_root, q, limit=5)
+        else:
+            out = wiki_lookup.lookup_wiki_content(repo_root, q, limit=5)
+        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+        ranked = _extract_ranked_paths(mode, out)
+        rank = next((i + 1 for i, item in enumerate(ranked) if item in expected), None)
+        if rank == 1:
+            top1 += 1
+        if rank is not None and rank <= 3:
+            top3 += 1
+        if rank is not None:
+            mrr_sum += 1.0 / rank
+        else:
+            misses.append((mode, q, ranked[:3]))
+
+    total = len(queries)
+    sorted_lat = sorted(latencies_ms)
+    p90_idx = min(len(sorted_lat) - 1, int(0.9 * len(sorted_lat)))
+    stats = {
+        "queries": float(total),
+        "top1": top1 / total,
+        "top3": top3 / total,
+        "mrr": mrr_sum / total,
+        "p50_ms": statistics.median(latencies_ms),
+        "p90_ms": sorted_lat[p90_idx],
+        "max_ms": max(latencies_ms),
+    }
+    print(
+        f"Live benchmark ({total} queries, engine={'fts5-query' if has_query else 'legacy-content'}): "
+        f"Top-1={top1}/{total} ({100 * stats['top1']:.1f}%) | "
+        f"Top-3={top3}/{total} ({100 * stats['top3']:.1f}%) | "
+        f"MRR={stats['mrr']:.3f} | "
+        f"p50={stats['p50_ms']:.1f} ms | p90={stats['p90_ms']:.1f} ms | max={stats['max_ms']:.1f} ms"
+    )
+    if misses:
+        print(f"Misses ({len(misses)}):")
+        for mode, q, got in misses[:12]:
+            print(f"  [{mode}] {q!r} -> got {got}")
+    return stats
+
+
+def _build_fixture(root: Path) -> None:
+    """Build a domain-neutral mini wiki using only the 4 universal core folders."""
+    (root / "_meta").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / "_meta/entity-catalog.json", root / "_meta/entity-catalog.json")
+    (root / "_meta/aliases.json").write_text(
+        json.dumps({
+            "groups": [
+                ["car", "auto", "vehicle", "sedan"],
+                ["house", "home", "dwelling"],
+                ["ops", "operations"],
+            ]
+        }),
+        encoding="utf-8",
+    )
+    for folder in ("analyses", "concepts", "decisions", "sources"):
+        (root / "wiki" / folder).mkdir(parents=True, exist_ok=True)
+
+    (root / "wiki/overview.md").write_text(
+        "---\ntitle: Overview\ntype: overview\n---\n# Overview\n\n## Current Chapter\n\nFocusing on durable systems.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/contradictions.md").write_text(
+        "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n## Open\n\nPolicy clause conflict.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/concepts/agent-harness.md").write_text(
+        "---\ntitle: The Agent Harness\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [src-one]\ntags: [harness, runtime]\nconfidence: high\n"
+        "agent_use_cases:\n  - evaluating agent harness architecture\n---\n"
+        "The system around the model weights.\n\n## Core Loop\n\nRuntime, tools, and memory.\n\n## Related pages\n\n- [[src-one]]\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/decisions/alpha-unrelated-harness.md").write_text(
+        "---\ntitle: Alpha Unrelated Choice\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [experience: self]\ntags: [misc]\nconfidence: high\n"
+        "agent_use_cases:\n  - misc decision\n---\n"
+        "Mentions agent and harness once in passing while discussing something else.\n\n## Related pages\n\n- [[agent-harness]]\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/concepts/fleet-vehicles.md").write_text(
+        "---\ntitle: Fleet Vehicle Maintenance\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [experience: self]\ntags: [vehicles]\nauthority_freshness: current-state\nconfidence: high\n"
+        "agent_use_cases:\n  - fleet vehicle repairs\n---\n"
+        "## Fleet Vehicles\n\nBlue sedan windshield replaced at Acme Glass.\nCarrier auto insurance policy active.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/analyses/old-pricing-draft.md").write_text(
+        "---\ntitle: Old Pricing Draft\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [experience: self]\ntags: [acme]\nauthority_kind: none\nauthority_freshness: deprecated\nconfidence: high\n"
+        "agent_use_cases:\n  - historical draft\n---\n"
+        "Acme pricing model and discount draft from ended proposal.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/analyses/acme-pricing-scenarios.md").write_text(
+        "---\ntitle: Acme Pricing Scenarios\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [experience: self]\ntags: [acme, pricing]\nauthority_freshness: current-state\nconfidence: high\n"
+        "agent_use_cases:\n  - evaluating Acme pricing outcomes\n---\n"
+        "## Outcome\n\nStandard annual tier selected.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/sources/src-one.md").write_text(
+        "---\ntitle: Harness Source Note\ntype: source\nsource_type: article\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+        "sources: [web: https://example.com]\ntags: [harness]\nconfidence: high\n---\n"
+        "A source summary mentioning agent harness and operations planning.\n",
+        encoding="utf-8",
+    )
+    (root / "wiki/glossary.md").write_text(
+        "# Glossary\n\n## Wiki Conventions\n\n### Route Policy\nMentions harness in body text.\n\n"
+        "## Core Terms\n\n### Agent Harness\nThe runtime, tools, and memory loop around a model.\n",
+        encoding="utf-8",
+    )
+    rendered, _, _, _, _ = wiki_ops.build_index_markdown(root)
+    (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
+
+
+class LookupTests(unittest.TestCase):
+    def test_normalization_stemming_aliases_bm25_meta_and_deprecation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+
+            # Punctuation & possessive stripping + deprecated demotion
+            out_pr = wiki_lookup.lookup_wiki_query(root, "Acme's pricing?")
+            paths_pr = _extract_ranked_paths("query", out_pr)
+            self.assertEqual(paths_pr[0], "wiki/analyses/acme-pricing-scenarios.md")
+
+            # Title/stem field weight beats earlier alphabetical mention
+            out_ah = wiki_lookup.lookup_wiki_query(root, "agent harness")
+            paths_ah = _extract_ranked_paths("query", out_ah)
+            self.assertEqual(paths_ah[0], "wiki/concepts/agent-harness.md")
+
+            # Plural stemming + alias expansion (car -> sedan/auto) + punctuation
+            out_ws = wiki_lookup.lookup_wiki_query(root, "car windshields, Carrier?")
+            paths_ws = _extract_ranked_paths("query", out_ws)
+            self.assertEqual(paths_ws[0], "wiki/concepts/fleet-vehicles.md")
+            self.assertIn("Fleet Vehicles", out_ws)
+            self.assertRegex(out_ws, r"wiki/concepts/fleet-vehicles\.md:\d+-\d+")
+
+            # Meta pages searchable (overview, contradictions)
+            out_ch = wiki_lookup.lookup_wiki_query(root, "what is my current chapter?")
+            self.assertEqual(_extract_ranked_paths("query", out_ch)[0], "wiki/overview.md")
+            out_ct = wiki_lookup.lookup_wiki_query(root, "open contradictions")
+            self.assertEqual(_extract_ranked_paths("query", out_ct)[0], "wiki/contradictions.md")
+
+            # Glossary ranks heading match above body mention and strips punctuation
+            out_gl = wiki_lookup.lookup_wiki_glossary(root, "harness?")
+            gl_terms = _extract_ranked_paths("glossary", out_gl)
+            self.assertEqual(gl_terms[0], "Agent Harness")
+
+            # Index lookup searches tags & agent_use_cases
+            out_idx = wiki_lookup.lookup_wiki_index(root, "fleet vehicle repairs")
+            self.assertIn("concepts/fleet-vehicles.md", out_idx)
+
+            # Instant backlinks lookup
+            out_bl = wiki_lookup.lookup_wiki_backlinks(root, "agent-harness")
+            self.assertIn("[[alpha-unrelated-harness]]", out_bl)
+            self.assertNotIn("[[src-one]]", out_bl)
+
+    def test_cache_invalidates_on_file_edit_and_handles_percent_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = (Path(td) / "repo%20space").resolve()
+            root.mkdir()
+            _build_fixture(root)
+            self.assertNotIn("zirconium", wiki_lookup.lookup_wiki_query(root, "zirconium"))
+            p = root / "wiki/concepts/fleet-vehicles.md"
+            p.write_text(p.read_text("utf-8") + "\nInstalled zirconium spark plugs.\n", encoding="utf-8")
+            os.utime(p, (time.time() + 2, time.time() + 2))
+            self.assertIn("wiki/concepts/fleet-vehicles.md", wiki_lookup.lookup_wiki_query(root, "zirconium"))
+
+    def test_live_benchmark_loader_and_absent_file_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+
+            # Absent default benchmark file returns empty list and skips cleanly
+            self.assertEqual(load_live_benchmark_queries(root), [])
+            stats_empty = run_live_benchmark(root)
+            self.assertEqual(stats_empty["queries"], 0.0)
+
+            # Populated benchmark file runs end-to-end
+            (root / BENCHMARK_REL).write_text(
+                json.dumps({
+                    "queries": [
+                        {"mode": "query", "query": "Acme's pricing?", "expected": ["wiki/analyses/acme-pricing-scenarios.md"]},
+                        {"mode": "glossary", "query": "harness?", "expected": ["Agent Harness"]},
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            stats = run_live_benchmark(root)
+            self.assertEqual(stats["queries"], 2.0)
+            self.assertEqual(stats["top1"], 1.0)
+
+            # Malformed benchmark file raises ValueError
+            bad = root / "bad.json"
+            bad.write_text('{"queries": [{"mode": "bad", "query": "x", "expected": ["a"]}]}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_live_benchmark_queries(root, bench_path=bad)
+
+            # CLI flag parsing: --bench-file=<missing> returns non-zero; --bench-file without --live-bench errors
+            self.assertEqual(main(["--live-bench", f"--bench-file={root / 'missing.json'}"]), 2)
+            with self.assertRaises(SystemExit) as cm:
+                main([f"--bench-file={bad}"])
+            self.assertEqual(cm.exception.code, 2)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Behavior tests and optional live benchmark for wiki_lookup.py")
+    ap.add_argument("--live-bench", action="store_true", help="Run repo-local live retrieval benchmark")
+    ap.add_argument("--bench-file", type=Path, default=None, help="Explicit benchmark JSON path (requires --live-bench)")
+    args, rest = ap.parse_known_args(argv)
+    if args.bench_file is not None and not args.live_bench:
+        ap.error("--bench-file requires --live-bench")
+    if args.live_bench:
+        if rest:
+            ap.error(f"unrecognized arguments: {' '.join(rest)}")
+        try:
+            run_live_benchmark(bench_path=args.bench_file)
+        except (OSError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    return run_unittest(__name__)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -2,7 +2,7 @@
 title: Primer for Downstream Agents
 type: primer
 created: 2026-05-17
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 # Primer
@@ -22,14 +22,14 @@ Routing into the wiki by question type. When an agent gets a question, this page
 
 | Question type | Start with |
 |---|---|
-| "What is `<entity>`?" | `wiki/<entity-type>/<slug>.md` directly, or `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<topic>"` |
+| "What is `<entity>`?" | `wiki/<entity-type>/<slug>.md` directly, or `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<topic>"` |
 | "How does X compare to Y?" | Both entity pages; then check `wiki/analyses/` for an existing comparison |
-| "What's our position on X?" | `wiki/decisions/`, then `_tools/wiki-run python3 _tools/wiki_lookup.py index --query "<topic>"` for related concepts, analyses, or domain pages |
-| "What sources support X?" | `wiki/sources/`, then `_tools/wiki-run python3 _tools/wiki_lookup.py content --query "<topic>"` |
+| "What's our position on X?" | `wiki/decisions/`, then `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<topic>"` for related concepts, analyses, or domain pages |
+| "What sources support X?" | `wiki/sources/`, then `_tools/wiki-run python3 _tools/wiki_lookup.py backlinks <slug>` or `query --query "<topic>" --folder sources` |
 | "What does `<term>` mean here?" | `_tools/wiki-run python3 _tools/wiki_lookup.py glossary --query "<term>"` (canonical definitions in [`glossary.md`](glossary.md)) |
 
 Add domain-specific routing rows below as the wiki grows.
 
 ## Canonical Agent Contracts
 
-Do not restate repository rules here: [`AGENTS.md`](../AGENTS.md) owns permanent boundaries, `raw/` immutability, and write gates, and [`workflows/research/CONTEXT.md`](../workflows/research/CONTEXT.md) owns bounded query lookup and citation rules.
+Do not restate repository rules here: [`AGENTS.md`](../AGENTS.md) owns permanent boundaries, `raw/` immutability, and write gates, and [`workflows/ask.md`](../workflows/ask.md) owns bounded query lookup and citation rules.

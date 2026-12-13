@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified wiki maintenance operations: sync, index, backlinks, rotate-log, review-due."""
+"""Unified wiki maintenance operations: sync, index, backlinks, log-append, rotate-log, review-due."""
 
 from __future__ import annotations
 
@@ -7,8 +7,7 @@ import argparse
 import os
 import re
 import sys
-from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -24,7 +23,6 @@ from _fs import (
     resolve_repo_path,
 )
 from _wiki_parse import (
-    LINK_RE,
     META_PAGES,
     ParsedPage,
     authored_body_view,
@@ -32,7 +30,6 @@ from _wiki_parse import (
     get_entity_pages,
     markdown_lines,
     parse_log_entry_date,
-    section_spans,
 )
 
 DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str], ...] = (
@@ -48,43 +45,17 @@ DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str], ...] = (
 ENTITY_ROW_RE = re.compile(r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|\s*(.*?)\s*\|$")
 SECTION_HEADING_RE = re.compile(r"^##\s+([a-z0-9-]+)/\s*$")
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
+_LOG_TYPE_RE = re.compile(r"^[A-Za-z][\w-]*$")
 
 DEFAULT_TARGET_LINES = 350
 MIN_HEADROOM = 25
+AUTO_SUMMARY_MAX_CHARS = 140
 LOG_PATH = Path("wiki/log.md")
 ARCHIVE_DIR = Path("wiki/_archive/wiki-log")
 
 
 class OpsError(ValueError):
     """A controlled wiki maintenance operation failure."""
-
-
-def build_referenced_by_block(refs: dict[str, list[str]]) -> str:
-    if not refs:
-        return "## Referenced by\n\n_No inbound links yet._\n"
-    lines = ["## Referenced by\n"]
-    for label in sorted(refs):
-        hdr = "**wiki/**" if label == "wiki root" else f"**{label}/**"
-        lines.append(f"\n{hdr}  {', '.join(sorted(refs[label]))}\n")
-    return "\n".join(lines) + "\n"
-
-
-def render_backlinks_page(authored: str, new_block: str, *, parsed: ParsedPage | None = None) -> str:
-    block = new_block.rstrip("\n") + "\n"
-    if generated := (parsed.section_spans("Referenced by") if parsed else section_spans(authored, "Referenced by")):
-        parts: list[str] = []
-        last = 0
-        for idx, (s, e) in enumerate(generated):
-            parts.append(authored[last:s])
-            if idx == 0:
-                parts.append(block)
-            last = e
-        rendered = "".join((*parts, authored[last:]))
-        return rendered if rendered.endswith("\n") else rendered + "\n"
-    if related := (parsed.section_spans("Related pages") if parsed else section_spans(authored, "Related pages")):
-        rs = related[0][0]
-        return block + authored if rs == 0 else authored[:rs].rstrip("\n") + "\n\n" + block + authored[rs:]
-    return authored.rstrip("\n") + "\n\n" + block
 
 
 def _load_parsed_pages(wiki_root: Path, parsed_map: dict[Path, ParsedPage] | None = None) -> dict[Path, ParsedPage]:
@@ -99,34 +70,63 @@ def _load_parsed_pages(wiki_root: Path, parsed_map: dict[Path, ParsedPage] | Non
     return out
 
 
-def rebuild_backlinks(
+def strip_referenced_by(
     wiki_root: Path, *, parsed_map: dict[Path, ParsedPage] | None = None
-) -> tuple[dict[Path, str], dict[Path, int]]:
+) -> tuple[dict[Path, str], int]:
+    """Remove generated '## Referenced by' blocks from entity pages (backlinks served via wiki_lookup.py)."""
     pages = _load_parsed_pages(wiki_root, parsed_map)
-    reverse_index: dict[str, dict[str, list[Path]]] = {}
+    changed: dict[Path, str] = {}
     for page, parsed in pages.items():
         if parsed.fm_error:
             raise OpsError(f"malformed frontmatter in {page}: {parsed.fm_error}")
-        parts = page.relative_to(wiki_root).parts
-        label = parts[0] if len(parts) > 1 else "wiki root"
-        for slug in set(LINK_RE.findall(parsed.authored_link_view)):
-            reverse_index.setdefault(slug, {}).setdefault(label, []).append(page)
-
-    changed: dict[Path, str] = {}
-    inbound_counts: dict[Path, int] = {}
-    for page, parsed in pages.items():
-        refs_dd: defaultdict[str, list[str]] = defaultdict(list)
-        for label, srcs in reverse_index.get(page.stem, {}).items():
-            refs_dd[label].extend(f"[[{s.stem}]]" for s in srcs if s != page)
-        refs = {k: v for k, v in refs_dd.items() if v}
-        inbound_counts[page] = sum(len(v) for v in refs.values())
-        rendered = render_backlinks_page(parsed.text, build_referenced_by_block(refs), parsed=parsed)
-        if rendered == parsed.text:
+        if not parsed.section_spans("Referenced by"):
             continue
-        if len(section_spans(rendered, "Referenced by")) != 1 or canonical_authored_text(rendered) != canonical_authored_text(parsed.text):
-            raise OpsError(f"backlink render invariant failed for {page}")
-        changed[page] = rendered
-    return changed, inbound_counts
+        cleaned = canonical_authored_text(parsed.text)
+        if cleaned != parsed.text:
+            changed[page] = cleaned
+    return changed, len(pages)
+
+
+def append_log_entry(
+    repo_root: Path,
+    *,
+    entry_type: str,
+    title: str,
+    fields: Sequence[str] = (),
+    entry_date: str | None = None,
+) -> str:
+    """Validate and atomically append one canonical entry to wiki/log.md."""
+    clean_type = entry_type.strip().lower()
+    if not _LOG_TYPE_RE.fullmatch(clean_type):
+        raise OpsError(f"invalid log entry type: {entry_type!r}")
+    clean_title = " ".join(title.splitlines()).strip()
+    if not clean_title:
+        raise OpsError("log entry title must be nonempty")
+    iso_date = (entry_date or date.today().isoformat()).strip()
+    if parse_iso_date(iso_date) is None:
+        raise OpsError(f"invalid log date (expected YYYY-MM-DD): {iso_date!r}")
+    header = f"## [{iso_date}] {clean_type} | {clean_title}"
+    if parse_log_entry_date(header) != iso_date:
+        raise OpsError(f"generated log header failed validation: {header!r}")
+
+    body_lines: list[str] = []
+    for raw_field in fields:
+        for line in raw_field.splitlines():
+            s = line.rstrip()
+            if s.lstrip().startswith("## "):
+                raise OpsError(f"log body line cannot start with '## ': {s!r}")
+            if s:
+                body_lines.append(s)
+
+    root = repo_root.resolve()
+    canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=root, allowed_prefixes=("wiki",), must_exist=False)
+    log_file = root / canon_log
+    existing = log_file.read_text(encoding="utf-8") if log_file.is_file() else "# Wiki Log\n"
+    sep = "\n\n" if existing.strip() else ""
+    entry_text = "\n".join([header, *body_lines]) + "\n"
+    updated = existing.rstrip("\r\n") + sep + entry_text
+    atomic_write_bytes(log_file, updated.encode("utf-8"), mode=0o644)
+    return entry_text
 
 
 def _sanitize_summary(raw: str) -> str:
@@ -153,8 +153,9 @@ def _extract_auto_summary(parsed: ParsedPage) -> str:
         para.append(line)
     if para:
         joined = " ".join(para)
-        if len(joined) > 280:
-            joined = (joined[:277].rsplit(" ", 1)[0] or joined[:277]) + "..."
+        if len(joined) > AUTO_SUMMARY_MAX_CHARS:
+            cut = AUTO_SUMMARY_MAX_CHARS - 3
+            joined = (joined[:cut].rsplit(" ", 1)[0] or joined[:cut]) + "..."
         return _sanitize_summary(joined)
     return _sanitize_summary(parsed.fm["title"].strip()) if parsed.fm and parsed.fm.get("title", "").strip() else parsed.path.stem
 
@@ -421,7 +422,15 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--set-summary", nargs=2, action="append", default=[], metavar=("RELPATH", "SUMMARY"))
         if name == "sync":
             p.add_argument("--lint", action="store_true")
-    sub.add_parser("backlinks").add_argument("--repo-root", type=Path, default=Path.cwd())
+    bl = sub.add_parser("backlinks")
+    bl.add_argument("slug", nargs="?", default=None, help="Show inbound links for slug (omit to strip legacy blocks)")
+    bl.add_argument("--repo-root", type=Path, default=Path.cwd())
+    la = sub.add_parser("log-append")
+    la.add_argument("--type", required=True, dest="entry_type")
+    la.add_argument("--title", required=True)
+    la.add_argument("--field", action="append", default=[], help="Body line(s) for the log entry")
+    la.add_argument("--date", default=None)
+    la.add_argument("--repo-root", type=Path, default=Path.cwd())
     rl = sub.add_parser("rotate-log")
     rl.add_argument("--dry-run", action="store_true")
     rl.add_argument("--target-lines", type=int, default=DEFAULT_TARGET_LINES)
@@ -443,6 +452,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  invalid review_by {rel}: '{val}'")
             return 0
         root = args.repo_root.resolve()
+        if args.command == "log-append":
+            entry = append_log_entry(
+                root, entry_type=args.entry_type, title=args.title, fields=args.field, entry_date=args.date
+            )
+            print(f"Appended to {LOG_PATH}: {entry.splitlines()[0]}")
+            return 0
         if args.command == "rotate-log":
             plan = build_rotation_plan(root, args.target_lines, args.date)
             if not args.dry_run:
@@ -457,10 +472,15 @@ def main(argv: list[str] | None = None) -> int:
         if not wiki_root.exists():
             raise OpsError(f"'wiki/' not found in {root}")
         if args.command == "backlinks":
-            changed, counts = rebuild_backlinks(wiki_root)
+            if args.slug:
+                import wiki_lookup
+
+                print(wiki_lookup.lookup_wiki_backlinks(root, args.slug), end="")
+                return 0
+            changed, total = strip_referenced_by(wiki_root)
             for page, text in sorted(changed.items()):
                 atomic_write_bytes(page, text.encode("utf-8"), mode=0o644)
-            print(f"Processed {len(counts)} pages; changed {len(changed)}.")
+            print(f"Stripped legacy '## Referenced by' blocks: processed {total} pages; changed {len(changed)}.")
             return 0
         if args.check and args.set_summary:
             ap.error("--check and --set-summary cannot be combined")
@@ -469,16 +489,16 @@ def main(argv: list[str] | None = None) -> int:
             return _run_index(root, check=args.check, overrides=overrides)
 
         parsed_map = _load_parsed_pages(wiki_root)
-        changed, counts = rebuild_backlinks(wiki_root, parsed_map=parsed_map)
+        changed, total = strip_referenced_by(wiki_root, parsed_map=parsed_map)
         if args.check:
             if changed:
-                print(f"Backlinks out of sync on {len(changed)} page(s).", file=sys.stderr)
+                print(f"Legacy '## Referenced by' blocks present on {len(changed)} page(s).", file=sys.stderr)
                 return 1
-        else:
+        elif changed:
             for page, text in sorted(changed.items()):
                 atomic_write_bytes(page, text.encode("utf-8"), mode=0o644)
                 parsed_map[page] = ParsedPage(page, text)
-            print(f"Backlinks: processed {len(counts)} pages; changed {len(changed)}.")
+            print(f"Cleaned legacy backlinks on {len(changed)} of {total} page(s).")
         rc = _run_index(root, check=args.check, overrides=overrides, parsed_map=parsed_map)
         if rc != 0 or not args.lint:
             return rc
@@ -489,7 +509,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             os.chdir(root)
             rel_parsed = {p.relative_to(root): pp for p, pp in parsed_map.items()}
-            t1, _, _ = lint.run_tier1_lint(sorted(rel_parsed), provenance_view="live", parsed_pages=rel_parsed)
+            t1, _, _ = lint.run_tier1_lint(
+                sorted(rel_parsed), provenance_view="live", parsed_pages=rel_parsed, use_raw_cache=True
+            )
         finally:
             os.chdir(old_cwd)
         if t1:

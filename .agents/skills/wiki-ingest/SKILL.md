@@ -5,5 +5,4 @@ description: "Run the wiki ingest workflow. Use when the user says /wiki-ingest,
 
 # Wiki Ingest
 
-Run `wiki-ingest` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/ingest.md`.

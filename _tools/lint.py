@@ -93,7 +93,9 @@ _MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\)
 _WORKFLOW_REF_RE = re.compile(r"`(workflows/[A-Za-z0-9._/-]+\.md)`")
 _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
 
-_ADJ_PAGE_KEYS = ("accepted_orphans", "hub_pages", "reviewed_confidence_low", "reviewed_unconsumed_sources")
+_ADJ_PAGE_KEYS = (
+    "accepted_orphans", "hub_pages", "reviewed_confidence_low", "reviewed_unconsumed_sources", "reviewed_bloated_entities"
+)
 _ADJ_PAIR_KEYS = ("skipped_crossref_pairs", "reviewed_near_duplicates", "reviewed_recompile_candidates")
 _ADJ_ALL_KEYS = frozenset((*_ADJ_PAGE_KEYS, *_ADJ_PAIR_KEYS, "reviewed_quotes", "reviewed_glossary_volatile"))
 
@@ -375,7 +377,7 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
 
 def _check_workflow_links(repo_root: Path) -> LintFailures:
     fails: LintFailures = []
-    docs = [repo_root / n for n in ("AGENTS.md", "README.md", "_meta/references.md") if (repo_root / n).is_file()]
+    docs = [repo_root / n for n in ("AGENTS.md", "README.md", "_meta/schema.md", "_meta/references.md") if (repo_root / n).is_file()]
     if (repo_root / "workflows").is_dir():
         docs.extend(sorted((repo_root / "workflows").rglob("*.md")))
     skill_docs = sorted((repo_root / ".agents/skills").glob("wiki-*/SKILL.md")) if (repo_root / ".agents/skills").is_dir() else []
@@ -406,9 +408,10 @@ def _check_workflow_links(repo_root: Path) -> LintFailures:
         if parsed.fm_error or parsed.fm is None or parsed.fm.get("name", "").strip() != sdoc.parent.name or not parsed.fm.get("description", "").strip():
             fails.append(("skill-wrapper", rel, "invalid skill frontmatter (name must match folder with description)"))
         else:
-            if "`wiki/domain.md`" not in parsed.body:
-                fails.append(("skill-wrapper", rel, "skill wrapper must instruct reading wiki/domain.md"))
-            fails.extend(("skill-wrapper", rel, f"missing workflow target: {r}") for r in _WORKFLOW_REF_RE.findall(parsed.body) if not (repo_root / r).is_file())
+            wrefs = _WORKFLOW_REF_RE.findall(parsed.body)
+            if not wrefs:
+                fails.append(("skill-wrapper", rel, "skill wrapper must reference a workflows/*.md file"))
+            fails.extend(("skill-wrapper", rel, f"missing workflow target: {r}") for r in wrefs if not (repo_root / r).is_file())
     return fails
 
 
@@ -503,6 +506,7 @@ def load_adjudications(parsed_pages: dict[Path, ParsedPage] | None = None, *, ra
         "recompile_inactive": {tuple(e["pair"]) for e in reviews} - current,
         "glossary_volatile": {(e["term"], e["phrase"].lower()) for e in raw.get("reviewed_glossary_volatile", [])},
         "unconsumed_sources": {e["page"] for e in raw.get("reviewed_unconsumed_sources", [])},
+        "bloated_entities": {e["page"] for e in raw.get("reviewed_bloated_entities", [])},
     }
 
 
@@ -531,6 +535,7 @@ def run_tier1_lint(
     meta_texts: dict[str, str] | None = None,
     adjudications_out: dict[str, Any] | None = None,
     preverified_raw_digests: Mapping[str, tuple[int, str]] | None = None,
+    use_raw_cache: bool = False,
 ) -> tuple[LintFailures, dict[Path, ParsedPage], dict[str, str]]:
     cwd = Path.cwd().resolve()
     try:
@@ -593,7 +598,9 @@ def run_tier1_lint(
     elif provenance_view == "git":
         prov_issues = validate_staged_provenance(cwd)
     elif provenance_view == "live":
-        prov_issues = validate_live_provenance(cwd, preloaded_sources=preloaded_sources or None)
+        prov_issues = validate_live_provenance(
+            cwd, preloaded_sources=preloaded_sources or None, use_cache=use_raw_cache
+        )
     fails.extend(("raw-provenance", MANIFEST_PATH, i) for i in prov_issues)
 
     for name in sorted(META_PAGES - {"log"}):
@@ -637,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tier1", action="store_true")
     ap.add_argument("--restored-tree", action="store_true")
     ap.add_argument("--git-view", action="store_true")
+    ap.add_argument("--full-hash", action="store_true", help="Disable tmp/ raw digest mtime+size cache")
     args = ap.parse_args(argv)
     if (args.restored_tree or args.git_view) and not args.tier1:
         ap.error("--restored-tree and --git-view require --tier1")
@@ -657,6 +665,7 @@ def main(argv: list[str] | None = None) -> int:
         parsed_pages=parsed_pages,
         meta_texts=meta_texts,
         adjudications_out=raw_adj,
+        use_raw_cache=not args.full_hash,
     )
     print("TIER 1  (deterministic; must fix)")
     if not t1:
