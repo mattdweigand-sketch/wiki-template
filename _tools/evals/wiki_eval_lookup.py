@@ -23,8 +23,8 @@ BENCHMARK_REL = "_meta/lookup-benchmark.json"
 
 def load_live_benchmark_queries(
     repo_root: Path = REPO_ROOT, bench_path: Path | None = None
-) -> list[tuple[str, str, tuple[str, ...]]]:
-    """Load (mode, query, expected) rows from _meta/lookup-benchmark.json (or bench_path)."""
+) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
+    """Load (mode, query, expected, expected_snippet) rows from _meta/lookup-benchmark.json (or bench_path)."""
     path = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
     if not path.is_file():
         if bench_path is not None:
@@ -34,18 +34,25 @@ def load_live_benchmark_queries(
     rows = raw.get("queries") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         raise ValueError(f"{path}: expected JSON object with 'queries' list")
-    out: list[tuple[str, str, tuple[str, ...]]] = []
+    out: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = []
     for idx, item in enumerate(rows):
         if not isinstance(item, dict):
             raise ValueError(f"{path}: query #{idx} must be an object")
         mode = item.get("mode", "query")
         query = item.get("query")
         expected = item.get("expected")
+        expected_snippet = item.get("expected_snippet")
         if mode not in {"query", "glossary"} or not isinstance(query, str) or not query.strip():
             raise ValueError(f"{path}: query #{idx} has invalid mode or query")
         if not isinstance(expected, list) or not expected or not all(isinstance(e, str) and e.strip() for e in expected):
             raise ValueError(f"{path}: query #{idx} must have nonempty string list 'expected'")
-        out.append((mode, query, tuple(expected)))
+        if expected_snippet is not None and (
+            not isinstance(expected_snippet, list)
+            or not expected_snippet
+            or not all(isinstance(s, str) and s.strip() for s in expected_snippet)
+        ):
+            raise ValueError(f"{path}: query #{idx} optional 'expected_snippet' must be a nonempty string list")
+        out.append((mode, query, tuple(expected), tuple(expected_snippet or ())))
     return out
 
 
@@ -67,19 +74,57 @@ def _extract_ranked_paths(mode: str, output: str) -> list[str]:
     return paths
 
 
+def _extract_path_snippets(mode: str, output: str) -> dict[str, str]:
+    snippets: dict[str, str] = {}
+    current_key: str | None = None
+    for line in output.splitlines():
+        s = line.strip()
+        if mode == "glossary":
+            if s.startswith("wiki/glossary.md:") and "|" in s:
+                parts = [p.strip() for p in s.split("|")]
+                current_key = parts[2] if len(parts) >= 3 else None
+                if current_key is not None:
+                    snippets.setdefault(current_key, "")
+                continue
+        else:
+            if s.startswith("wiki/") and ":" in s and not s.startswith("wiki/index.md:"):
+                current_key = s.split(":", 1)[0]
+                snippets.setdefault(current_key, "")
+                continue
+        if current_key is not None and line.startswith("  "):
+            snippets[current_key] = (snippets[current_key] + " " + s).strip()
+        else:
+            current_key = None
+    return snippets
+
+
 def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = None) -> dict[str, float]:
     queries = load_live_benchmark_queries(repo_root, bench_path=bench_path)
     if not queries:
         target = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
         print(f"Live benchmark skipped: no queries configured at {target}")
-        return {"queries": 0.0, "top1": 0.0, "top3": 0.0, "mrr": 0.0, "p50_ms": 0.0, "p90_ms": 0.0, "max_ms": 0.0}
+        return {
+            "queries": 0.0,
+            "top1": 0.0,
+            "top3": 0.0,
+            "mrr": 0.0,
+            "misses": 0.0,
+            "snippet_total": 0.0,
+            "snippet_pass": 0.0,
+            "p50_ms": 0.0,
+            "p90_ms": 0.0,
+            "max_ms": 0.0,
+        }
 
     has_query = hasattr(wiki_lookup, "lookup_wiki_query")
     top1 = 0
     top3 = 0
     mrr_sum = 0.0
+    snippet_total = 0
+    snippet_pass = 0
     latencies_ms: list[float] = []
     misses: list[tuple[str, str, list[str]]] = []
+    snippet_misses: list[tuple[str, str, list[str], str]] = []
 
     # Warm once so latency reflects steady-state SQLite query performance
     warm_q = queries[0][1]
@@ -88,7 +133,7 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
     else:
         wiki_lookup.lookup_wiki_content(repo_root, warm_q, limit=5)
 
-    for mode, q, expected in queries:
+    for mode, q, expected, expected_snippet in queries:
         t0 = time.perf_counter()
         if mode == "glossary":
             out = wiki_lookup.lookup_wiki_glossary(repo_root, q, limit=5)
@@ -98,7 +143,8 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
             out = wiki_lookup.lookup_wiki_content(repo_root, q, limit=5)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         ranked = _extract_ranked_paths(mode, out)
-        rank = next((i + 1 for i, item in enumerate(ranked) if item in expected), None)
+        matched_item = next((item for item in ranked if item in expected), None)
+        rank = (ranked.index(matched_item) + 1) if matched_item is not None else None
         if rank == 1:
             top1 += 1
         if rank is not None and rank <= 3:
@@ -107,6 +153,16 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
             mrr_sum += 1.0 / rank
         else:
             misses.append((mode, q, ranked[:3]))
+        if expected_snippet:
+            snippet_total += 1
+            snippets = _extract_path_snippets(mode, out)
+            snip = snippets.get(matched_item, "") if matched_item is not None else ""
+            folded = snip.casefold()
+            missing = [needle for needle in expected_snippet if needle.casefold() not in folded]
+            if not missing:
+                snippet_pass += 1
+            else:
+                snippet_misses.append((mode, q, missing, snip[:140]))
 
     total = len(queries)
     sorted_lat = sorted(latencies_ms)
@@ -116,21 +172,29 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
         "top1": top1 / total,
         "top3": top3 / total,
         "mrr": mrr_sum / total,
+        "misses": float(len(misses)),
+        "snippet_total": float(snippet_total),
+        "snippet_pass": float(snippet_pass),
         "p50_ms": statistics.median(latencies_ms),
         "p90_ms": sorted_lat[p90_idx],
         "max_ms": max(latencies_ms),
     }
+    snip_str = f" | Snippets={snippet_pass}/{snippet_total}" if snippet_total else ""
     print(
         f"Live benchmark ({total} queries, engine={'fts5-query' if has_query else 'legacy-content'}): "
         f"Top-1={top1}/{total} ({100 * stats['top1']:.1f}%) | "
         f"Top-3={top3}/{total} ({100 * stats['top3']:.1f}%) | "
-        f"MRR={stats['mrr']:.3f} | "
+        f"MRR={stats['mrr']:.3f}{snip_str} | "
         f"p50={stats['p50_ms']:.1f} ms | p90={stats['p90_ms']:.1f} ms | max={stats['max_ms']:.1f} ms"
     )
     if misses:
         print(f"Misses ({len(misses)}):")
         for mode, q, got in misses[:12]:
             print(f"  [{mode}] {q!r} -> got {got}")
+    if snippet_misses:
+        print(f"Snippet misses ({len(snippet_misses)}):")
+        for mode, q, missing, preview in snippet_misses[:12]:
+            print(f"  [{mode}] {q!r} missing {missing!r} in {preview!r}")
     return stats
 
 
@@ -299,22 +363,188 @@ class LookupTests(unittest.TestCase):
                 main([f"--bench-file={bad}"])
             self.assertEqual(cm.exception.code, 2)
 
+            # Optional expected_snippet validation & scoring
+            snip_bench = root / "snip-bench.json"
+            snip_bench.write_text(
+                json.dumps({
+                    "queries": [
+                        {
+                            "mode": "query",
+                            "query": "Acme's pricing?",
+                            "expected": ["wiki/analyses/acme-pricing-scenarios.md"],
+                            "expected_snippet": ["Standard annual tier"],
+                        },
+                        {
+                            "mode": "query",
+                            "query": "agent harness",
+                            "expected": ["wiki/concepts/agent-harness.md"],
+                            "expected_snippet": ["nonexistent-phrase-xyz"],
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            snip_stats = run_live_benchmark(root, bench_path=snip_bench)
+            self.assertEqual(snip_stats["snippet_total"], 2.0)
+            self.assertEqual(snip_stats["snippet_pass"], 1.0)
+            self.assertEqual(snip_stats["misses"], 0.0)
 
-def main(argv: list[str] | None = None) -> int:
+            # --strict requires --live-bench; fails (1) on snippet miss or page miss, passes (0) when clean
+            with self.assertRaises(SystemExit) as cm_strict:
+                main(["--strict"], repo_root=root)
+            self.assertEqual(cm_strict.exception.code, 2)
+            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={snip_bench}"], repo_root=root), 1)
+
+            pass_bench = root / "pass-bench.json"
+            pass_bench.write_text(
+                json.dumps({
+                    "queries": [
+                        {
+                            "mode": "query",
+                            "query": "Acme's pricing?",
+                            "expected": ["wiki/analyses/acme-pricing-scenarios.md"],
+                            "expected_snippet": ["Standard annual tier"],
+                        }
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={pass_bench}"], repo_root=root), 0)
+
+            miss_bench = root / "miss-bench.json"
+            miss_bench.write_text(
+                json.dumps({
+                    "queries": [
+                        {"mode": "query", "query": "Acme's pricing?", "expected": ["wiki/concepts/agent-harness.md"]}
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={miss_bench}"], repo_root=root), 1)
+
+            empty_bench = root / "empty-bench.json"
+            empty_bench.write_text('{"queries": []}', encoding="utf-8")
+            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={empty_bench}"], repo_root=root), 1)
+
+            bad_snip = root / "bad-snip.json"
+            bad_snip.write_text(
+                json.dumps({"queries": [{"mode": "query", "query": "x", "expected": ["a"], "expected_snippet": []}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_live_benchmark_queries(root, bench_path=bad_snip)
+
+    def test_and_broadening_or_coverage_snippet_lead_and_unbounded_pagination(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+
+            # 1. AND-starvation: overview mentions filler word "choose" with funds+portfolio,
+            #    while owner page fund-lineup omits "choose". Broadening should surface fund-lineup.
+            (root / "wiki/overview.md").write_text(
+                "---\ntitle: Overview\ntype: overview\n---\n# Overview\n\n"
+                "We choose funds for the portfolio carefully.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/decisions/fund-lineup.md").write_text(
+                "---\ntitle: Four-Fund Portfolio Lineup\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [portfolio, funds]\nconfidence: high\n"
+                "agent_use_cases:\n  - portfolio fund allocation\n---\n"
+                "Core portfolio funds: Fund-A, Fund-B, Fund-C, Fund-D.\n",
+                encoding="utf-8",
+            )
+            # 2. OR term-group coverage: 3-of-4 term match beats single rare verb ("shelve")
+            (root / "wiki/decisions/archive-autonomy-project.md").write_text(
+                "---\ntitle: Archive Autonomy Project\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [wiki, autonomy, project]\nconfidence: high\n"
+                "agent_use_cases:\n  - wiki autonomy project closure\n---\n"
+                "The wiki autonomy project is closed permanently.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/decisions/unrelated-shelve.md").write_text(
+                "---\ntitle: Unrelated Shelve Decision\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [misc]\nconfidence: high\n"
+                "agent_use_cases:\n  - unrelated shelve note\n---\n"
+                "We decided to shelve the shelving plan to shelve old shelves. Mentioned a car in passing.\n",
+                encoding="utf-8",
+            )
+            # 3. Snippet lead-anchoring vs table row selection
+            (root / "wiki/concepts/water-equipment.md").write_text(
+                "---\ntitle: Mechanical Systems\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [plumbing]\nconfidence: high\n"
+                "agent_use_cases:\n  - mechanical equipment\n---\n"
+                "## Water heater\n\n"
+                "**Current unit (installed 2026-12-07):** Installed Acme Tankless X200 condensing tankless unit.\n\n"
+                "Replaced unit (2009, history): older gas model removed.\n\n"
+                "Date correction recorded 2026-11-12 for inspection note.\n\n"
+                "Post-close ambiguity (resolved): hot water heater form mark mentioned hot water heater type.\n\n"
+                "## Directory\n\n"
+                "| Service | Vendor |\n"
+                "|---|---|\n"
+                "| Roofing | Alpha Roof |\n"
+                "| Plumbing | Beta Pipe |\n"
+                "| Pool service | Clear Blue Pool Care |\n",
+                encoding="utf-8",
+            )
+            rendered, _, _, _, _ = wiki_ops.build_index_markdown(root)
+            (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
+
+            out_funds = wiki_lookup.lookup_wiki_query(root, "Which funds did I choose for my portfolio?", limit=5)
+            self.assertIn("wiki/decisions/fund-lineup.md", _extract_ranked_paths("query", out_funds)[:3])
+
+            out_shelve = wiki_lookup.lookup_wiki_query(root, "Why did I shelve the wiki autonomy project?", limit=5)
+            self.assertEqual(_extract_ranked_paths("query", out_shelve)[0], "wiki/decisions/archive-autonomy-project.md")
+
+            out_wh = wiki_lookup.lookup_wiki_query(root, "hot water heater", limit=3)
+            self.assertIn("Acme Tankless X200", out_wh)
+
+            out_pool = wiki_lookup.lookup_wiki_query(root, "Clear Blue Pool Care", limit=3)
+            self.assertIn("Clear Blue Pool Care", out_pool)
+
+            # 3b. Duplicate alias-group terms ("car sedan ...") must not inflate group count or trigger broadening
+            out_dup_alias = wiki_lookup.lookup_wiki_query(root, "car sedan windshield", limit=5)
+            self.assertEqual(_extract_ranked_paths("query", out_dup_alias), ["wiki/concepts/fleet-vehicles.md"])
+
+            # 4. Unbounded pagination beyond 200 matching pages
+            for i in range(205):
+                (root / f"wiki/sources/bulk-{i:03d}.md").write_text(
+                    f"---\ntitle: Bulk {i}\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                    "sources: [experience: self]\ntags: [bulk]\nconfidence: high\n---\n"
+                    f"Shared sentinelword record number {i}.\n",
+                    encoding="utf-8",
+                )
+            rendered2, _, _, _, _ = wiki_ops.build_index_markdown(root)
+            (root / "wiki/index.md").write_text(rendered2, encoding="utf-8")
+            out_page2 = wiki_lookup.lookup_wiki_query(root, "sentinelword", limit=5, offset=200)
+            self.assertIn("Matching pages: 205; offset: 200; returned: 5.", out_page2)
+
+
+def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
     ap = argparse.ArgumentParser(description="Behavior tests and optional live benchmark for wiki_lookup.py")
     ap.add_argument("--live-bench", action="store_true", help="Run repo-local live retrieval benchmark")
     ap.add_argument("--bench-file", type=Path, default=None, help="Explicit benchmark JSON path (requires --live-bench)")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if any live benchmark query or expected_snippet fails (requires --live-bench)",
+    )
     args, rest = ap.parse_known_args(argv)
     if args.bench_file is not None and not args.live_bench:
         ap.error("--bench-file requires --live-bench")
+    if args.strict and not args.live_bench:
+        ap.error("--strict requires --live-bench")
     if args.live_bench:
         if rest:
             ap.error(f"unrecognized arguments: {' '.join(rest)}")
         try:
-            run_live_benchmark(bench_path=args.bench_file)
+            stats = run_live_benchmark(repo_root=repo_root, bench_path=args.bench_file)
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        if args.strict and (
+            stats["queries"] == 0 or stats["misses"] > 0 or stats["snippet_pass"] < stats["snippet_total"]
+        ):
+            return 1
         return 0
     return run_unittest(__name__)
 

@@ -57,7 +57,7 @@ Load `wiki/sourcing-queue.md` and the last ~10 entries of `wiki/log.md`. Re-prio
 
 - **Full local:** `_tools/wiki-run python3 _tools/wiki_eval.py` (CI runs `--profile portable` + `ruff check _tools` + `mypy` + `wiki_provenance.py staged`/`ci`).
 - **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|tier1>`.
-- **Retrieval benchmark (optional):** `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench` (reads `_meta/lookup-benchmark.json` when configured).
+- **Retrieval benchmark (optional):** `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench [--strict]` (reads `_meta/lookup-benchmark.json` when configured).
 - When a real tool bug repeats or risks regression, add one focused behavior test that fails before the fix and passes after.
 
 ## Audit Governance Docs
