@@ -5,5 +5,4 @@ description: "Run the wiki artifact-promotion router. Use when the user says /wi
 
 # Wiki Promote
 
-Run `wiki-promote` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/artifact-promotion.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and the Artifact Promotion section of `workflows/maintain.md`.

@@ -1,9 +1,8 @@
 ---
 name: wiki-ask
-description: "Optional shortcut to the research workspace's default answer contract. Use for ordinary questions, comparisons, explanations, and lookups from the wiki unless the user explicitly invokes wiki-research."
+description: "Optional shortcut to the wiki's default answer contract. Use for ordinary questions, comparisons, explanations, and lookups unless the user explicitly invokes wiki-research."
 ---
 
 # Wiki Ask
 
-Run `wiki-ask` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/research/CONTEXT.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/ask.md`.

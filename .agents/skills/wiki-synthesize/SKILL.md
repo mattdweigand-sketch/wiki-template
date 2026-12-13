@@ -5,5 +5,4 @@ description: "Run the wiki synthesis workflow. Use when the user says /wiki-synt
 
 # Wiki Synthesize
 
-Run `wiki-synthesize` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/synthesize.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and the Synthesize section of `workflows/maintain.md`.

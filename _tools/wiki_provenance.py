@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
@@ -18,6 +19,7 @@ from _fs import (
     KEBAB_RE,
     SHA256_RE,
     RepoPathError,
+    atomic_write_bytes,
     is_strict_int,
     parse_iso_date,
     resolve_repo_path,
@@ -29,6 +31,7 @@ from _wiki_parse import RAW_REPO_TOKEN_RE, ParsedPage
 
 MANIFEST_PATH = "wiki/_state/raw-artifacts.json"
 RAW_BUCKETS_PATH = "_meta/raw-buckets.json"
+RAW_DIGEST_CACHE_REL = "tmp/raw-digest-cache.json"
 ZERO_BASE_RE = re.compile(r"0{40,64}\Z")
 _HTTP_STRIP_RE = re.compile(r"https?://\S+")
 _TRAILING_NOTE_RE = re.compile(r"\s+\([^)]*\)\s*$")
@@ -298,7 +301,25 @@ def _check_monotonic(
     ]
 
 
-def _disk_raw_digests(repo_root: Path, *, only_paths: Collection[str] | None = None) -> tuple[dict[str, tuple[int, str]], list[str]]:
+def _load_digest_cache(cache_path: Path) -> dict[str, tuple[int, int, str]]:
+    if not cache_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, tuple[int, int, str]] = {}
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, list) and len(v) == 3 and isinstance(v[0], int) and isinstance(v[1], int) and isinstance(v[2], str):
+                out[k] = (v[0], v[1], v[2])
+        return out
+    except (OSError, ValueError):
+        return {}
+
+
+def _disk_raw_digests(
+    repo_root: Path, *, only_paths: Collection[str] | None = None, use_cache: bool = False
+) -> tuple[dict[str, tuple[int, str]], list[str]]:
     raw_root = repo_root / "raw"
     if raw_root.is_symlink():
         return {}, ["raw: symlink is not allowed"]
@@ -306,6 +327,11 @@ def _disk_raw_digests(repo_root: Path, *, only_paths: Collection[str] | None = N
         return {}, []
     digests: dict[str, tuple[int, str]] = {}
     issues: list[str] = []
+    cache_path = repo_root / RAW_DIGEST_CACHE_REL
+    cache = _load_digest_cache(cache_path) if (use_cache and only_paths is None) else {}
+    new_cache: dict[str, list[Any]] = {}
+    cache_dirty = False
+
     if only_paths is not None:
         for raw_rel in sorted(only_paths):
             try:
@@ -322,7 +348,20 @@ def _disk_raw_digests(repo_root: Path, *, only_paths: Collection[str] | None = N
         if p.is_symlink():
             issues.append(f"{rel}: symlink is not allowed")
         elif p.is_file() and is_forbidden_tracked_raw(rel):
-            digests[rel] = (p.stat().st_size, sha256_file(p))
+            st = p.stat()
+            if use_cache and (hit := cache.get(rel)) and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+                digest = hit[2]
+            else:
+                digest = sha256_file(p)
+                cache_dirty = True
+            digests[rel] = (st.st_size, digest)
+            if use_cache:
+                new_cache[rel] = [st.st_mtime_ns, st.st_size, digest]
+    if use_cache and (cache_dirty or len(new_cache) != len(cache)):
+        try:
+            atomic_write_bytes(cache_path, (json.dumps(new_cache, sort_keys=True) + "\n").encode("utf-8"), mode=0o644)
+        except OSError:
+            pass
     return digests, issues
 
 
@@ -375,6 +414,7 @@ def validate_live_provenance(
     check_monotonic: bool = True,
     preloaded_sources: Mapping[str, bytes] | None = None,
     preverified_raw_digests: Mapping[str, tuple[int, str]] | None = None,
+    use_cache: bool = False,
 ) -> tuple[str, ...]:
     root = repo_root.resolve()
     mpath, bpath = root / MANIFEST_PATH, root / RAW_BUCKETS_PATH
@@ -383,7 +423,7 @@ def validate_live_provenance(
         raw_digests: dict[str, tuple[int, str]] = dict(preverified_raw_digests)
         raw_issues = []
     else:
-        raw_digests, raw_issues = _disk_raw_digests(root)
+        raw_digests, raw_issues = _disk_raw_digests(root, use_cache=use_cache)
     baseline = _git_show(root, f"HEAD:{MANIFEST_PATH}") if check_monotonic and (root / ".git").exists() else None
     _, _, issues = _validate_view(
         manifest_bytes=mpath.read_bytes() if mpath.is_file() else None,
@@ -492,14 +532,111 @@ def load_live_provenance_snapshot(
     return SourceProvenanceSnapshot(rev.stdout.decode("ascii").strip() if rev.returncode == 0 else None, sha256_bytes(mbytes), MappingProxyType(closures))
 
 
+def register_source_artifact(
+    repo_root: Path, source_rel: str, *, captured_at: str | None = None
+) -> dict[str, Any]:
+    """Deterministically hash a source page's raw closure and register it in raw-artifacts.json."""
+    root = repo_root.resolve()
+    canon_source = resolve_repo_path(source_rel, repo_root=root, allowed_prefixes=("wiki/sources",))
+    if len(PurePosixPath(canon_source).parts) != 3 or not canon_source.endswith(".md"):
+        raise ValueError(f"source path must be wiki/sources/<slug>.md: {canon_source}")
+    slug = Path(canon_source).stem
+    if not KEBAB_RE.fullmatch(slug):
+        raise ValueError(f"source slug must be kebab-case: {slug}")
+
+    sbytes = (root / canon_source).read_bytes()
+    parsed = ParsedPage(root / canon_source, sbytes.decode("utf-8"))
+    if parsed.fm_error or parsed.fm is None or parsed.fm.get("type", "").strip() != "source":
+        raise ValueError(f"{canon_source}: missing valid type: source frontmatter")
+    cap_date = (captured_at or parsed.fm.get("created", "") or date.today().isoformat()).strip()
+    if parse_iso_date(cap_date) is None:
+        raise ValueError(f"invalid captured_at date: {cap_date!r}")
+
+    canon_bpath = resolve_repo_path(RAW_BUCKETS_PATH, repo_root=root, allowed_prefixes=("_meta",))
+    buckets, b_issues = _load_buckets((root / canon_bpath).read_bytes())
+    if b_issues:
+        raise ValueError("; ".join(b_issues))
+
+    canon_mpath = resolve_repo_path(MANIFEST_PATH, repo_root=root, allowed_prefixes=("wiki/_state",), must_exist=False)
+    mpath = root / canon_mpath
+
+    raw_root = root / "raw"
+    if raw_root.is_symlink():
+        raise ValueError("raw: symlink is not allowed")
+    available: set[str] = set()
+    if raw_root.is_dir():
+        for p in raw_root.rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                rel = p.relative_to(root).as_posix()
+                if is_forbidden_tracked_raw(rel):
+                    available.add(rel)
+
+    raw_paths, s_issues = _extract_source_raw_paths(sbytes, canon_source, available)
+    if s_issues:
+        raise ValueError("; ".join(s_issues))
+    if not raw_paths:
+        raise ValueError(f"{canon_source}: no raw/ paths declared in frontmatter sources")
+
+    if mpath.is_file():
+        arts, m_issues = _parse_manifest_bytes(mpath.read_bytes())
+        if m_issues:
+            raise ValueError("; ".join(m_issues))
+    else:
+        arts = []
+
+    by_slug = {str(a["source_slug"]): a for a in arts if isinstance(a, dict) and isinstance(a.get("source_slug"), str)}
+    owned_by_other: dict[str, str] = {
+        str(m["path"]): other_slug
+        for other_slug, art in by_slug.items()
+        if other_slug != slug and isinstance(art.get("files"), list)
+        for m in art["files"]
+        if isinstance(m, dict) and isinstance(m.get("path"), str)
+    }
+
+    members: list[dict[str, Any]] = []
+    for rp in sorted(raw_paths):
+        canon_rp = resolve_repo_path(rp, repo_root=root, allowed_prefixes=("raw",))
+        if not is_forbidden_tracked_raw(canon_rp):
+            raise ValueError(f"{canon_rp}: non-artifact raw path cannot be registered")
+        if len(PurePosixPath(canon_rp).parts) < 3 or PurePosixPath(canon_rp).parts[1] not in buckets:
+            raise ValueError(f"{canon_rp}: outside registered raw buckets")
+        if owner := owned_by_other.get(canon_rp):
+            raise ValueError(f"{canon_rp}: already owned by source slug {owner!r}")
+        fp = root / canon_rp
+        members.append({"path": canon_rp, "size": fp.stat().st_size, "sha256": sha256_file(fp)})
+
+    new_entry = {"captured_at": cap_date, "files": members, "source_slug": slug}
+    baseline = _git_show(root, f"HEAD:{MANIFEST_PATH}") if (root / ".git").exists() else None
+    if baseline is not None and (mono_issues := _check_monotonic({slug: new_entry}, baseline, only_slugs={slug})):
+        raise ValueError("; ".join(mono_issues))
+
+    by_slug[slug] = new_entry
+    updated_arts = [by_slug[k] for k in sorted(by_slug)]
+    payload = (json.dumps({"schema_version": 1, "artifacts": updated_arts}, indent=2) + "\n").encode("utf-8")
+    atomic_write_bytes(mpath, payload, mode=0o644)
+    return new_entry
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Validate raw artifact provenance.")
-    ap.add_argument("view", choices=("live", "staged", "pre-commit", "pre-push", "ci"))
+    ap = argparse.ArgumentParser(description="Validate or register raw artifact provenance.")
+    ap.add_argument("view", choices=("live", "staged", "pre-commit", "pre-push", "ci", "register"))
     ap.add_argument("--repo-root", type=Path, default=None)
     ap.add_argument("--trusted-base")
     ap.add_argument("--history-only", action="store_true")
+    ap.add_argument("--source", help="Source page path (wiki/sources/<slug>.md) for register")
+    ap.add_argument("--captured-at", default=None, help="Override YYYY-MM-DD captured_at for register")
     args = ap.parse_args(argv)
     root = (args.repo_root or Path.cwd()).resolve()
+    if args.view == "register":
+        if not args.source:
+            ap.error("register requires --source wiki/sources/<slug>.md")
+        try:
+            entry = register_source_artifact(root, args.source, captured_at=args.captured_at)
+        except (OSError, ValueError) as exc:
+            print(f"provenance: {exc}", file=sys.stderr)
+            return 1
+        print(f"Registered {entry['source_slug']} ({len(entry['files'])} raw file(s)) in {MANIFEST_PATH}.")
+        return 0
     if args.view == "live":
         issues = validate_live_provenance(root)
     elif args.view == "staged":

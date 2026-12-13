@@ -1,115 +1,60 @@
-# Wiki Schema Reference
+# Wiki Schema & Authoring Reference
 
-Reference spec for entity types, page format, and source-type summary guidance. `AGENTS.md` and the workflow router point here for bulky reference content; this file is read on demand when authoring or auditing pages.
+Authoring spec for entity pages, citations, cross-referencing, and approval gates. Read on demand when creating, editing, or auditing pages. Machine-checked enums live in `_meta/entity-catalog.json`, `_meta/schema-vocabularies.json`, `_meta/raw-buckets.json`, and `_meta/aliases.json` (sole machine authorities — never duplicate enum lists here).
 
----
+## Frontmatter Contract
 
-## Entity Types
+Entity pages under `wiki/<entity-type>/` require YAML frontmatter (copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md)). The starter catalog ships four universal core types (`analyses`, `concepts`, `decisions`, `sources`) with folders created on demand; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them in `AGENTS.md`). Root meta pages (`domain`, `index`, `log`, `overview`, `glossary`, `primer`, `sourcing-queue`, `contradictions`, `synthesis`) are exempt from entity frontmatter but still linted for dangling links and stray tags.
 
-The starter catalog ships four universal core types; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them here and in `AGENTS.md`) as the wiki grows. Entity folders under `wiki/` are created on demand when their first page is written.
+- **Required keys:** `title`, `type` (matches folder per `_meta/entity-catalog.json`), `created` (`YYYY-MM-DD`), `updated` (`YYYY-MM-DD`), `sources` (list), `tags` (list), `confidence` (`high` | `medium` | `low` | `contested`).
+- **Type-specific required keys:** `source_type` on `wiki/sources/` only; `agent_use_cases` (nonempty list) on all non-source entity pages.
+- **Accepted `sources:` items:** existing `raw/...` path (directory owns its full regular-file closure; register via `_tools/wiki_provenance.py register --source wiki/sources/<slug>.md`), bare kebab-case slug matching a `wiki/sources/` page, `http(s)://` URL, or free text prefixed `experience:`, `web:`, `deliverable:`, or `source:`.
+- **Optional keys:** `aliases` (list of alternate names/shorthand indexed by `wiki_lookup.py`), `summary` (overrides `wiki/index.md` row; otherwise auto-extracted up to 140 chars), `review_by` (`YYYY-MM-DD` outcome-review checkpoint; required when `authority_freshness: predictive`).
+- **Optional authority metadata:** `authority_kind` (required whenever any other authority key is set), `authority_ref` (full repo-relative path, URL, or `source:` prose for `mixed`/`local-resource`), `authority_freshness` (`immutable-source`, `stable-meaning`, `current-state`, `event-log`, `predictive`, `deprecated`), `verify_before_action` (`true` | `false`), `last_verified` (`YYYY-MM-DD`). Write `authority_freshness` when differing from type defaults, on registered current-state owners, or when `predictive`/`deprecated`.
 
-| Type | Location | Purpose | Review date | Authority freshness | Verification |
-|---|---|---|---|---|---|
-| **Analysis** | `wiki/analyses/` | A synthesized answer, comparison, brief, or other durable output. | optional | contextual | when-authority-requires |
-| **Concept** | `wiki/concepts/` | An idea, term, framework, or mental model used in the configured domain. | optional | stable-meaning | when-authority-requires |
-| **Decision** | `wiki/decisions/` | A decision, its reasoning, rejected alternatives, and outcome-review checkpoint. | optional | contextual | when-authority-requires |
-| **Source** | `wiki/sources/` | A summary of one raw artifact and what that evidence supports. | optional | immutable-source | when-authority-requires |
+## Required Page Sections & Rules
 
----
+- **Filenames:** lowercase kebab-case, no date prefix.
+- **Structure:** (1) one-line summary, (2) structured body (`<18 KB` authored body on non-source entities — distill rather than endlessly appending), (3) `## Open questions / gaps` (required on non-source entity pages), (4) `## Related pages`.
+- **Confidence restatement:** When `confidence` is `low` or `contested`, restate it in the body; `contested` also requires a `## Disagreement` section naming sources on each side and a link to `[[contradictions]]`.
+- **Single-source current-state:** Keep volatile specifics (targets, prices, rates, dates, status, stages) on one owner page; other pages link the owner with stable pointers.
 
-## Page Format
+## Citations & Provenance
 
-Every entity page (any page inside a `wiki/<entity-type>/` folder) must have this YAML frontmatter. Meta pages at the `wiki/` root (domain, index, log, overview, glossary, primer, sourcing-queue, contradictions, synthesis) and factory references under `_meta/` (`schema.md`, `references.md`, `design-notes.md`) are exempt from this frontmatter contract and may carry their own lightweight frontmatter, with a descriptive `type` outside the entity enum (for example `domain`, `meta`, or `primer`). `_tools/lint.py` enforces the per-page frontmatter contract on entity pages only, while `wiki/` meta pages still receive meta-level checks (dangling links, stray tags, status-note parsing).
+Append `(source: [[source-filename]])` for specific facts; prefix opinions/inferences with `Inference:` or `Hypothesis:`.
 
-```yaml
----
-title: <page title>
-type: analysis | concept | decision | source
-created: YYYY-MM-DD
-updated: YYYY-MM-DD
-sources: [provenance list — see the accepted forms below]
-source_type: <value from _meta/schema-vocabularies.json>  # SOURCE PAGES ONLY
-tags: [relevant tags]
-confidence: <value from _meta/schema-vocabularies.json>
-agent_use_cases:
-  - <e.g., "surfacing what is known about a topic before starting work">
-  - <e.g., "identifying relevant past decisions before making a new one">
----
-```
+1. **Quotes are verbatim or unmarked:** Quoted text attributed to a source must appear verbatim in that source; drop quotes or label synthesized framing (`own framing, synthesized from [[page]]`).
+2. **Vague stays vague:** Preserve source uncertainty; never upgrade vague time/study references.
+3. **Assembled lists are labeled:** Prefix synthesized cross-source enumerations with `Inference:`.
+4. **Transcript attribution is raw-verified:** Follow [Transcript Evidence Rules](../workflows/ingest.md#transcript-evidence-rules) whenever speaker, exact wording, timestamp, sequence, or interaction direction matters.
 
-`source_type` is required on pages in `wiki/sources/` and omitted elsewhere. `agent_use_cases` is required on every entity page except `sources/`; meta pages are exempt because they sit outside the entity frontmatter contract.
+## Cross-Referencing & Lookup
 
-`sources:` accepts, per item: a `raw/` path (must exist on disk), a bare kebab-case slug (must name a `wiki/sources/` page), a URL, or free-text provenance prefixed `experience`, `web`, `deliverable`, or `source` followed by a colon or space (for example `experience: <brief description>`). On source pages, raw paths also define ownership for `wiki/_state/raw-artifacts.json`. A directory path owns its complete regular-file closure. Each raw artifact has exactly one source-page owner. `_tools/lint.py` and `_tools/wiki_provenance.py` check the machine-checkable rules.
+- Use `[[filename-without-extension]]` for internal links.
+- In `## Related pages`, prefer typed labels from `_meta/schema-vocabularies.json` (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) as `- Label: [[page]]`. Plain-text entries without `[[ ]]` are valid for unwritten pages.
+- Do **not** add `## Referenced by` blocks; `_tools/wiki_lookup.py backlinks <slug>` serves live inbound links from the SQLite index and `_tools/wiki_ops.py sync` strips legacy blocks.
+- Reciprocal link prompts: **Sources** ↔ Entity pages updated on ingest; **Concepts** ↔ Supporting sources, decisions, analyses; **Decisions** ↔ Affected concepts, analyses, domain entities; **Analyses** ↔ Synthesized pages and sources.
+- Use `_tools/wiki-run python3 _tools/wiki_lookup.py query|index|glossary|backlinks` instead of reading full `wiki/index.md` or `wiki/glossary.md`.
 
-Optional fields:
+## Source-Type Summary Focus
 
-- `summary: <one-line catalog summary>` overrides the `wiki/index.md` summary row when `_tools/wiki_ops.py sync` (or `index`) runs (when omitted, existing curated summaries in `wiki/index.md` are preserved and new pages default to their first prose paragraph).
-- `review_by: YYYY-MM-DD` opts a page into outcome review. Ordinary decisions, analyses, and other types enroll by judgment under `_meta/entity-catalog.json`. An explicitly predictive page must have a review date. `_tools/wiki_ops.py review-due` and lint's `review_due` signal list dates due today or earlier. The [review workflow](../workflows/maintenance/review.md) records outcomes and advances or clears the date. After a prediction resolves, choose an appropriate existing nonpredictive freshness value before removing its date. Preserve the authority kind and reference unless new evidence requires a change.
+Choose the narrowest `source_type` governed by `_meta/schema-vocabularies.json`. Summaries should state what the source can support, what needs care, the main claims, and open gaps. A source page is an evidence map, not proof that every claim is true.
 
-Optional authority metadata:
+| `source_type` group | Emphasize | Treat with care |
+|---|---|---|
+| `book` / `course` / `help-doc` / `product-spec` | core thesis, models, scope, gaps | nuance lost in compression, version drift |
+| `article` / `research` / `analyst-report` / `press` | main argument, methodology, caveats, publish date | longevity, external applicability |
+| `podcast` / `video` / `call-transcript` | thesis, demonstrations, speaker context | spoken-word precision (raw-verify transcripts) |
+| `conversation` / `notes` / `journal` / `slack-thread` | who said what, decisions, point-in-time state | memory drift, staleness |
+| `board-doc` / `deck` / `exec-memo` / `strategy-doc` / `synthesis` | decisions, targets, framing, assumptions | aspirational claims vs verified outcomes |
+| `crm-export` / `receipt` / `release-note` / `sales-battlecard` / `competitor-collateral` / `other` | exact facts, dates, metrics, factual core | inference beyond the artifact |
 
-- `authority_kind: <value from _meta/schema-vocabularies.json>`
-- `authority_ref: <repo-relative path, URL, or short prose for mixed/local-resource>`
-- `authority_freshness: <value from _meta/schema-vocabularies.json>`
-- `verify_before_action: true | false`
-- `last_verified: YYYY-MM-DD`
+## Approval Gate Contract
 
-`sources:` is provenance: what evidence produced the page. `authority_*` is current truth: what an agent should trust or re-check before acting on volatile claims. Adoption is incremental; these fields are optional, but `authority_kind` is required whenever any other authority field is present.
+Canonical contract for the three gated boundaries in [`AGENTS.md#approval-gate`](../AGENTS.md#approval-gate):
 
-`authority_ref` always uses full repo-relative paths or URLs, never the bare-slug shorthand accepted by `sources:`. Use `raw/...` for raw artifacts, `wiki/sources/name.md` for source pages, `wiki/<folder>/name.md` for owner pages, `http://` or `https://` for external authority, and `source:` prose only for mixed/local-resource cases where one deterministic path is not enough.
+1. **Analysis capture:** new `wiki/analyses/` page synthesizing 3+ pages (~300+ prose words) with durable domain value.
+2. **Artifact promotion:** reusable distinction, framework, open-question resolution, operating rule, or owner-page update.
+3. **Synthesis promotion:** reviewed synthesis drafts or graded confidence/status updates.
 
-Freshness defaults guide authoring; lint does not infer them. Note that `contextual` in the Entity Types catalog table above means no single default freshness is presumed for `analyses/` or `decisions/` (or domain types marked `contextual`) — `contextual` is a catalog-only marker in `_meta/entity-catalog.json`, not an allowed frontmatter value in `_meta/schema-vocabularies.json`. Write `authority_freshness` only when the page differs from its type default, is a current-state owner, or is explicitly predictive/deprecated.
-
-| authority_freshness | Default for |
-|---|---|
-| `immutable-source` | `sources/` pages |
-| `stable-meaning` | `concepts/`, settled `decisions/`, and domain types whose catalog default is `stable-meaning` |
-| `current-state` | live owner pages and domain types whose catalog default is `current-state` |
-| `event-log` | ledger-style pages where newest dated entry matters |
-| `predictive` | opt-in forward-looking `analyses/`, `decisions/`, or domain pages; requires `review_by` |
-| `deprecated` | no default; always explicit |
-
-Copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md) when creating a new page; see those stamps for standard frontmatter (and a raw-source authority example in `_templates/source.md`).
-
-Every page includes:
-
-1. **One-line summary** (used in `index.md` and in agent-retrieved snippets)
-2. **Body** — structured with headers, lists, and tables
-3. **Open questions / gaps** section — what remains unknown. Required on every non-source entity page (Tier-1 linted: `open-questions`); optional on source pages (include it when the source left real unknowns, e.g. paywalled or preview-only material).
-4. **Related pages** section — `[[wiki-page-name]]` links, typed with relationship labels when the relationship is clear. Plain-text entries without `[[ ]]` are permitted for pages that do not exist yet (e.g. `- Billing Migration Plan (page to create)`) or for de-linked terms kept deliberately as prose; they carry no graph edge.
-
-**Filenames:** kebab-case, no date prefix. Page titles in frontmatter may be title-cased.
-
-**Citations:** When stating a specific fact, append `(source: [[source-filename]])`. When stating an opinion or inference, prefix with `Inference:` or `Hypothesis:`.
-
-Four provenance rules:
-
-1. **Quotes are verbatim or unmarked.** Text inside quotation marks attributed to a source must appear in that source word for word. If you compressed or synthesized it, drop the quotation marks or label it ("own framing, synthesized from `[[page]]`").
-2. **Vague stays vague.** If the source says "a recent study" or "last month", do not upgrade it to a named or dated reference. Convert relative dates to absolute only with hedging that preserves the source's own uncertainty.
-3. **Assembled lists are labeled.** An enumeration compiled from points scattered across a source is synthesis, not extraction. Prefix with `Inference:` or state that the list is synthesized.
-4. **Transcript attribution is raw-verified.** When a claim depends on who spoke, exact wording, a timestamp, dialogue sequence, or interaction direction, verify it against the raw transcript rather than relying only on a source-page summary. Preserve unavailable or ambiguous speaker/timestamp information instead of inferring it. Follow `workflows/ingest/transcript-evidence.md`.
-
-## Related Page Labels
-
-In `## Related pages`, prefer a typed label (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) when the relationship is clear. `_meta/schema-vocabularies.json` is the sole machine authority for the labels and their meanings, and [references.md](references.md) documents formatting and reciprocal-link conventions. Use plain `- [[page]]` only when a label would add noise; `_tools/wiki_ops.py sync` reads embedded `[[page]]` links either way.
-
-**Live current-state:** Do not restate volatile specifics for a changing thread (target, price, status, dates, rates, stage, model state) across pages. Put those values on the owner page, and let other pages link the owner with stable pointer language. See [design-notes.md](design-notes.md) for the single-source current-state convention.
-
----
-
-## Source Summaries
-
-Choose the narrowest `source_type` governed by `_meta/schema-vocabularies.json`. Summaries should state what the source can support, what needs care, the main claims, and open gaps. A source page is an evidence map, not proof that every source claim is true.
-
----
-
-## Confidence Values
-
-The allowed values are governed by `_meta/schema-vocabularies.json`. These bullets explain how to use the current values:
-
-- `high` — multiple sources agree, or a primary authoritative source (direct experience, primary research, or official record)
-- `medium` — single solid source, or strong inference from consistent signals
-- `low` — speculation, early hypothesis, or a single off-hand mention
-- `contested` — sources or experiences actively disagree; page records both positions and links to `wiki/contradictions.md`
-
-When confidence is `low` or `contested`, restate it in the page body. For `contested`, include a `## Disagreement` section naming sources on each side.
+Before writing any gated change, preview the exact proposed page text or diff (including log entry) in chat and wait for explicit `approve`. After approval, write files, append via `_tools/wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`. Git commit history is the durable audit log.

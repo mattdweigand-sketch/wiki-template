@@ -169,6 +169,17 @@ class LintTests(unittest.TestCase):
             self.assertEqual(len(t2["glossary_volatile_status"]), 1)
             self.assertEqual(len(t2["review_due"]), 1)
 
+            # Bloated non-source entity page (>18 KB authored body) triggers bloated_entities signal
+            p.write_text(
+                p.read_text("utf-8").replace(
+                    "## Open questions / gaps",
+                    ("Repeated verbose summary sentence for bloat test. " * 450) + "\n\n## Open questions / gaps",
+                ),
+                encoding="utf-8",
+            )
+            _, t2_big = self._run_in(root)
+            self.assertEqual(len(t2_big["bloated_entities"]), 1)
+
     def test_adjudication_validation_rejects_stale_page(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

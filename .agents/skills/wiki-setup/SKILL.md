@@ -5,5 +5,4 @@ description: "Run the initial wiki setup interview. Use when the user says /wiki
 
 # Wiki Setup
 
-Run `wiki-setup` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/setup.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/setup.md`.

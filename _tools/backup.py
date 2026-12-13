@@ -84,9 +84,14 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             if p.is_symlink():
                 raise BackupError(f"tree contains symlink: {rel}")
             if (
-                rel in {EXPORT_ZIP_REL, ".git/wiki-raw-stat-cache.json"}
+                rel in {
+                    EXPORT_ZIP_REL,
+                    ".git/wiki-raw-stat-cache.json",
+                    "tmp/wiki-search.sqlite",
+                    "tmp/raw-digest-cache.json",
+                }
                 or p.resolve() == out_abs
-                or (rel.startswith("tmp/.wiki-export.") and rel.endswith(".tmp"))
+                or (rel.startswith("tmp/.") and rel.endswith(".tmp"))
             ):
                 continue
             if not p.is_file():

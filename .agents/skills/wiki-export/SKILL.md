@@ -5,6 +5,4 @@ description: "Run the wiki export workflow. Use when the user says /wiki-export,
 
 # Wiki Export
 
-Run `wiki-export` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/export.md`, and follow the routed Load / Skip list exactly.
-Command hint: `_tools/wiki-run python3 _tools/backup.py export --dry-run`.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and the Export & Restore section of `workflows/maintain.md`.

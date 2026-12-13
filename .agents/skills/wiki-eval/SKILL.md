@@ -5,5 +5,4 @@ description: "Run the wiki tooling eval workflow. Use when the user says /wiki-e
 
 # Wiki Eval
 
-Run `wiki-eval` through the canonical wiki workflow for this repo. Read `AGENTS.md`, then `wiki/domain.md`, then `workflows/maintenance/eval.md`, and follow the routed Load / Skip list exactly.
-Canonical behavior lives in `workflows/`.
+Follow `AGENTS.md`, `wiki/domain.md`, and the Evals section of `workflows/maintain.md`.

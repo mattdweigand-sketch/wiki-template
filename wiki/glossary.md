@@ -2,7 +2,7 @@
 title: Glossary
 type: glossary
 created: 2026-05-17
-updated: 2026-08-24
+updated: 2026-12-12
 ---
 
 # Glossary
@@ -19,4 +19,4 @@ Source: [[source-page]] or experience: <brief description>
 Related: [[page]], [[page]]
 ```
 
-No domain terms yet. Repository operations belong in `AGENTS.md`, `_meta/references.md`, and the routed workflows, not in the configured-domain glossary.
+No domain terms yet. Repository operations belong in `AGENTS.md`, `_meta/schema.md`, and the routed workflows, not in the configured-domain glossary.

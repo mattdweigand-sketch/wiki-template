@@ -9,7 +9,7 @@ Use this workflow only when the user explicitly requests connection help or acce
 
 ## Load / Skip
 
-- **Load:** Git state through the commands below. For backup, also load [`export.md`](export.md) and `_tools/backup.py export --help`.
+- **Load:** Git state through the commands below. For backup, also load [`maintain.md#export--restore`](maintain.md#export--restore) and `_tools/backup.py export --help`.
 - **Skip:** wiki entity pages, raw source contents, unrelated workflows, and credential files.
 
 ## Authority and Privacy
