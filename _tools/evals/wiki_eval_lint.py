@@ -192,6 +192,45 @@ class LintTests(unittest.TestCase):
             t1, _ = self._run_in(root)
             self.assertTrue(any(c == "adjudication-stale" for c, _, _ in t1))
 
+    def test_tier1_catches_contradictions_section_mismatch_and_ignores_fenced_example(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_mini_wiki(root)
+            _write(
+                root,
+                "wiki/contradictions.md",
+                "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n"
+                "```\n### [Status: open | resolved] Example format\n```\n\n"
+                "## Open\n\n"
+                "### [Status: open] Legit open item\nClaim A vs B.\n\n"
+                "### [Status: resolved] Misplaced resolved item\nDone.\n\n"
+                "### [Status: closed] Misplaced closed item\nClosed.\n\n"
+                "## Resolved\n\n"
+                "### [Status: resolved] Properly placed resolved item\nDone.\n\n"
+                "### [Status: open] Misplaced open item\nStill open.\n",
+            )
+            t1, _ = self._run_in(root)
+            sec_fails = [d for c, p, d in t1 if c == "contradictions-section" and p == "contradictions.md"]
+            self.assertEqual(len(sec_fails), 3)
+            self.assertTrue(any("resolved" in d and "## Open" in d for d in sec_fails))
+            self.assertTrue(any("closed" in d and "## Open" in d for d in sec_fails))
+            self.assertTrue(any("open" in d and "## Resolved" in d for d in sec_fails))
+
+            # Properly placed sections with fenced example pass cleanly
+            _write(
+                root,
+                "wiki/contradictions.md",
+                "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n"
+                "```\n### [Status: open | resolved] Example format\n```\n\n"
+                "## Open\n\n"
+                "### [Status: open] Legit open item\nClaim A vs B.\n\n"
+                "## Resolved\n\n"
+                "### [Status: resolved] Properly placed resolved item\nDone.\n\n"
+                "### [Status: closed] Properly placed closed item\nClosed.\n",
+            )
+            t1_clean, _ = self._run_in(root)
+            self.assertFalse(any(c == "contradictions-section" for c, _, _ in t1_clean))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

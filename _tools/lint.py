@@ -89,6 +89,7 @@ _SYNTHESIS_CITE_RE = re.compile(r"\(\s*(?:[^()]*?[;,]\s*)?sources?:([^)]*)\)", r
 _DISAGREEMENT_HEADING_RE = re.compile(r"^##+[ \t]+Disagreement\b", re.M | re.I)
 _OPEN_QUESTIONS_HEADING_RE = re.compile(r"^##+ Open [Qq]uestions", re.M)
 _RELATED_LABEL_RE = re.compile(r"^-\s+([A-Za-z][A-Za-z ]*?):\s")
+_CONTRADICTION_STATUS_RE = re.compile(r"^###\s+\[Status:\s*([^\]]+?)\s*\]", re.I)
 _MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)")
 _WORKFLOW_REF_RE = re.compile(r"`(workflows/[A-Za-z0-9._/-]+\.md)`")
 _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
@@ -435,6 +436,34 @@ def _check_log_headers(meta_texts: dict[str, str]) -> LintFailures:
     return fails
 
 
+def _check_contradictions_sections(meta_texts: dict[str, str]) -> LintFailures:
+    text, err = read_meta("contradictions", meta_texts)
+    if err or text is None:
+        return []
+    fails: LintFailures = []
+    section: str | None = None
+    for i, raw in enumerate(markdown_lines(authored_body_view(text)), 1):
+        line = raw.rstrip("\r\n")
+        if line.startswith("## "):
+            heading = line[3:].strip().casefold()
+            section = heading if heading in {"open", "resolved"} else None
+        elif section is not None and (m := _CONTRADICTION_STATUS_RE.match(line)):
+            status = m.group(1).strip().casefold()
+            if section == "open" and status != "open":
+                fails.append((
+                    "contradictions-section",
+                    "contradictions.md",
+                    f"line {i}: '[Status: {status}]' entry under '## Open'; move to '## Resolved'",
+                ))
+            elif section == "resolved" and status == "open":
+                fails.append((
+                    "contradictions-section",
+                    "contradictions.md",
+                    f"line {i}: '[Status: open]' entry under '## Resolved'; move to '## Open'",
+                ))
+    return fails
+
+
 def read_adjudications(path: Path = ADJUDICATIONS_PATH) -> tuple[dict[str, Any], str | None]:
     if not path.exists():
         return {}, None
@@ -574,6 +603,7 @@ def run_tier1_lint(
         if err := read_meta(name, local_meta)[1]:
             fails.append(("meta-encoding", str(WIKI_ROOT / f"{name}.md"), err))
     fails.extend(_check_log_headers(local_meta))
+    fails.extend(_check_contradictions_sections(local_meta))
 
     for p in sorted(set(local_parsed) | {WIKI_ROOT / f"{n}.md" for n in META_PAGES if (WIKI_ROOT / f"{n}.md").is_file()}):
         p_text = local_parsed[p].text if p in local_parsed else (read_meta(p.stem, local_meta)[0] or "")

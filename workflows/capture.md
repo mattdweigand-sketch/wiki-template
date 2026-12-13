@@ -9,7 +9,7 @@ Use when the user says "capture decision [topic]" or "capture experience [topic]
 
 ## Steps
 
-1. Search `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<keywords>"` and the target folder (`wiki/decisions/` for decisions; best-fit folder for experiences). Update an existing owner page when one fits; otherwise create a new page per `_meta/schema.md`.
+1. Search `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<keywords>"` and the target folder (`wiki/decisions/` for decisions; best-fit folder for experiences). Update an existing owner page when one fits (and update its opening summary paragraph first whenever a decision or live status changes or closes); otherwise create a new page per `_meta/schema.md`.
 2. Capture by route:
    - **Decision:** decision made, reasoning, rejected alternatives and why, date, optional `review_by: YYYY-MM-DD` checkpoint, entities affected.
    - **Experience:** what happened, what was learned, what would be done differently, when it occurred, connections.

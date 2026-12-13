@@ -435,7 +435,7 @@ def _build_term_groups(tokens: list[str], alias_groups: list[list[str]]) -> list
         else:
             groups.append([tok])
         i += 1
-    return groups
+    return list({tuple(g): g for g in groups}.values())
 
 
 def _groups_to_fts(groups: list[list[str]], *, operator: str) -> str:
@@ -483,9 +483,18 @@ def _select_section_snippet(
         return st, en, heading, heading
 
     best_idx = max(range(len(lines)), key=lambda i: count_group_hits(lines[i]))
-    lo = max(0, best_idx - 1)
-    hi = min(len(lines), best_idx + 3)
-    snippet = " ".join(lines[lo:hi])
+    lead = lines[0]
+    is_prose_lead = not lead.startswith(("|", "- ", "* ", "+ "))
+    if best_idx > 0 and is_prose_lead:
+        lead_budget = 260
+        lead_part = lead if len(lead) <= lead_budget else lead[: lead_budget - 2].rstrip() + " …"
+        tail_part = " ".join(lines[best_idx : min(len(lines), best_idx + 2)])
+        sep = " … " if (best_idx > 1 and not lead_part.endswith("…")) else " "
+        snippet = f"{lead_part}{sep}{tail_part}"
+    else:
+        lo = max(0, best_idx - 1)
+        hi = min(len(lines), best_idx + 3)
+        snippet = " ".join(lines[lo:hi])
     if len(snippet) > MAX_EXCERPT_CHARS:
         snippet = snippet[: MAX_EXCERPT_CHARS - 20].rstrip() + " … [excerpt truncated]"
     return st, en, heading, snippet
@@ -521,20 +530,39 @@ def _score_and_rank_docs(
         "bm25(docs_fts, 0.0, 14.0, 12.0, 10.0, 7.0, 6.0, 5.0, 4.0, 1.0) AS rank_score "
         "FROM docs_fts JOIN docs d ON docs_fts.rel = d.rel "
         f"WHERE {where_sql} "
-        "ORDER BY rank_score LIMIT 200"
+        "ORDER BY rank_score"
     )
 
-    used_partial = False
     try:
-        raw_rows = conn.execute(sql, [and_expr, *base_params]).fetchall()
+        and_rows = conn.execute(sql, [and_expr, *base_params]).fetchall()
     except sqlite3.Error:
-        raw_rows = []
-    if not raw_rows and len(groups) > 1 and or_expr:
-        used_partial = True
+        and_rows = []
+    and_rels = {row[0] for row in and_rows}
+    raw_rows = list(and_rows)
+    used_partial = False
+    group_hits: dict[str, int] | None = None
+    should_broaden = (not and_rows and len(groups) > 1) or (len(groups) >= 3 and len(and_rows) < 5)
+    if should_broaden and or_expr:
+        used_partial = not and_rows
         try:
-            raw_rows = conn.execute(sql, [or_expr, *base_params]).fetchall()
+            or_rows = conn.execute(sql, [or_expr, *base_params]).fetchall()
         except sqlite3.Error:
-            raw_rows = []
+            or_rows = []
+        or_extra = [row for row in or_rows if row[0] not in and_rels]
+        if or_extra:
+            group_hits = {}
+            rel_sql = f"SELECT d.rel FROM docs_fts JOIN docs d ON docs_fts.rel = d.rel WHERE {where_sql}"
+            for g in groups:
+                g_expr = _groups_to_fts([g], operator="OR")
+                if not g_expr:
+                    continue
+                try:
+                    for (matched_rel,) in conn.execute(rel_sql, [g_expr, *base_params]).fetchall():
+                        group_hits[matched_rel] = group_hits.get(matched_rel, 0) + 1
+                except sqlite3.Error:
+                    continue
+            min_hits = 2 if and_rows else 1
+            raw_rows.extend(row for row in or_extra if group_hits.get(row[0], 0) >= min_hits)
 
     norm_q = " ".join(tokens)
     token_set = set(tokens)
@@ -543,6 +571,10 @@ def _score_and_rank_docs(
         rel, fld, stem, title, summary, idx_no, idx_raw, freshness, is_meta, is_source, is_dep, raw_bm25 = row
         # FTS5 bm25() returns negative scores (more negative = better)
         score = max(0.01, -float(raw_bm25))
+        if group_hits is not None:
+            matched_groups = len(groups) if rel in and_rels else max(1, group_hits.get(rel, 1))
+            cov = matched_groups / len(groups)
+            score *= 0.15 + 0.85 * (cov * cov)
         stem_tokens = _TOKEN_RE.findall(stem.casefold())
         title_tokens = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", title.casefold()))
         stem_str = " ".join(stem_tokens)
@@ -687,7 +719,7 @@ def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_R
     try:
         sql = (
             "SELECT line_no, section, term, body, bm25(glossary_fts, 0.0, 2.0, 12.0, 1.0) AS score "
-            "FROM glossary_fts WHERE glossary_fts MATCH ? ORDER BY score LIMIT 100"
+            "FROM glossary_fts WHERE glossary_fts MATCH ? ORDER BY score"
         )
         try:
             rows = conn.execute(sql, [and_expr]).fetchall()
