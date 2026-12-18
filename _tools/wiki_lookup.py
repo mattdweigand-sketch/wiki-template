@@ -313,63 +313,97 @@ def _groups_to_fts(groups: list[list[str]], *, operator: str) -> str:
     return f" {operator} ".join(clauses)
 
 
-def _select_section_snippet(
-    conn: sqlite3.Connection, rel: str, title: str, groups: list[list[str]]
-) -> tuple[int, int, str, str]:
-    rows = conn.execute(
-        "SELECT idx, heading, start_line, end_line, body FROM sections_fts WHERE rel = ? ORDER BY idx", (rel,)
-    ).fetchall()
-    if not rows:
-        return 1, 1, title, title
+def _select_section_snippets(
+    conn: sqlite3.Connection, selected: list[dict[str, Any]], groups: list[list[str]]
+) -> dict[str, tuple[int, int, str, str]]:
+    if not selected:
+        return {}
+    rels = list(dict.fromkeys(str(doc["rel"]) for doc in selected))
+    ph = ",".join("?" for _ in rels)
+    by_rel: dict[str, list[tuple[int, str, int, int, str]]] = {}
+    for rel, raw_idx, heading, st, en, body in conn.execute(
+        f"SELECT rel, idx, heading, start_line, end_line, body FROM sections_fts WHERE rel IN ({ph}) ORDER BY rel, idx",
+        rels,
+    ):
+        by_rel.setdefault(str(rel), []).append((int(raw_idx), str(heading), int(st), int(en), str(body)))
+    if not by_rel:
+        return {str(doc["rel"]): (1, 1, str(doc["title"]), str(doc["title"])) for doc in selected}
 
-    h_hits: dict[int, int] = {}
-    t_hits: dict[int, int] = {}
-    sec_match_sql = "SELECT idx, highlight(sections_fts, 4, char(1), char(2)) FROM sections_fts WHERE rel = ? AND sections_fts MATCH ?"
+    h_hits: dict[tuple[str, int], int] = {}
+    t_hits: dict[tuple[str, int], int] = {}
+    sec_match_sql = (
+        f"SELECT rel, idx, highlight(sections_fts, 4, char(1), char(2)) FROM sections_fts "
+        f"WHERE rel IN ({ph}) AND sections_fts MATCH ?"
+    )
     for g in groups:
         if not (g_expr := _groups_to_fts([g], operator="OR")):
             continue
-        for raw_idx, hl_heading in _fts_fetchall(conn, sec_match_sql, (rel, g_expr)):
-            sidx = int(raw_idx)
-            t_hits[sidx] = t_hits.get(sidx, 0) + 1
+        for rel, raw_idx, hl_heading in _fts_fetchall(conn, sec_match_sql, [*rels, g_expr]):
+            key = (str(rel), int(raw_idx))
+            t_hits[key] = t_hits.get(key, 0) + 1
             if "\x01" in str(hl_heading):
-                h_hits[sidx] = h_hits.get(sidx, 0) + 1
+                h_hits[key] = h_hits.get(key, 0) + 1
 
-    best_sec, best_score = rows[0], (-1, -1, 0)
-    for pos, row in enumerate(rows):
-        sidx, heading, st, text = int(row[0]), str(row[1]), int(row[2]), str(row[4])
-        hh, th = h_hits.get(sidx, 0), t_hits.get(sidx, 0)
-        sec_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        is_prose_lead = pos == 0 and heading == title and bool(sec_lines) and not sec_lines[0].startswith(("|", "- ", "* ", "+ "))
-        eff_hits = th + int(is_prose_lead and hh >= 1 and th > hh and th + 1 < len(groups))
-        if (score := (eff_hits, hh, -st)) > best_score:
-            best_score, best_sec = score, row
+    chosen: dict[str, tuple[int, str, int, int, str]] = {}
+    for doc in selected:
+        rel, title = str(doc["rel"]), str(doc["title"])
+        if not (rows := by_rel.get(rel)):
+            continue
+        best_sec, best_score = rows[0], (-1, -1, 0)
+        for pos, row in enumerate(rows):
+            sidx, heading, st, _en, text = row
+            hh, th = h_hits.get((rel, sidx), 0), t_hits.get((rel, sidx), 0)
+            sec_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+            is_prose_lead = (
+                pos == 0 and heading == title and bool(sec_lines) and not sec_lines[0].startswith(("|", "- ", "* ", "+ "))
+            )
+            eff_hits = th + int(is_prose_lead and hh >= 1 and th > hh and th + 1 < len(groups))
+            if (score := (eff_hits, hh, -st)) > best_score:
+                best_score, best_sec = score, row
+        chosen[rel] = best_sec
 
-    sidx, heading, st, en, text = int(best_sec[0]), str(best_sec[1]), int(best_sec[2]), int(best_sec[3]), str(best_sec[4])
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    if not lines:
-        return st, en, heading, heading
-
-    best_idx = 0
-    if or_expr := _groups_to_fts(groups, operator="OR"):
-        hl_rows = _fts_fetchall(
+    hl_bodies: dict[str, str] = {}
+    if chosen and (or_expr := _groups_to_fts(groups, operator="OR")):
+        chosen_rels = list(chosen)
+        c_ph = ",".join("?" for _ in chosen_rels)
+        for rel, raw_idx, hl_body in _fts_fetchall(
             conn,
-            "SELECT highlight(sections_fts, 5, char(1), char(2)) FROM sections_fts WHERE rel = ? AND idx = ? AND sections_fts MATCH ?",
-            (rel, sidx, or_expr),
-        )
-        if hl_rows and len(hl_lines := [ln.strip() for ln in str(hl_rows[0][0]).splitlines() if ln.strip()]) == len(lines):
-            best_idx = max(range(len(hl_lines)), key=lambda i: len(set(_HL_TOKEN_RE.findall(hl_lines[i].casefold()))))
+            f"SELECT rel, idx, highlight(sections_fts, 5, char(1), char(2)) FROM sections_fts "
+            f"WHERE rel IN ({c_ph}) AND sections_fts MATCH ?",
+            [*chosen_rels, or_expr],
+        ):
+            r = str(rel)
+            if (c := chosen.get(r)) is not None and int(raw_idx) == c[0]:
+                hl_bodies[r] = str(hl_body)
 
-    lead = lines[0]
-    if best_idx > 0 and not lead.startswith(("|", "- ", "* ", "+ ")):
-        lead_part = lead if len(lead) <= 260 else lead[:258].rstrip() + " …"
-        tail_part = " ".join(lines[best_idx : min(len(lines), best_idx + 2)])
-        sep = " … " if (best_idx > 1 and not lead_part.endswith("…")) else " "
-        snippet = f"{lead_part}{sep}{tail_part}"
-    else:
-        snippet = " ".join(lines[max(0, best_idx - 1) : min(len(lines), best_idx + 3)])
-    if len(snippet) > MAX_EXCERPT_CHARS:
-        snippet = snippet[: MAX_EXCERPT_CHARS - 20].rstrip() + " … [excerpt truncated]"
-    return st, en, heading, snippet
+    out: dict[str, tuple[int, int, str, str]] = {}
+    for doc in selected:
+        rel, title = str(doc["rel"]), str(doc["title"])
+        if (sec := chosen.get(rel)) is None:
+            out[rel] = (1, 1, title, title)
+            continue
+        _sidx, heading, st, en, text = sec
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            out[rel] = (st, en, heading, heading)
+            continue
+        best_idx = 0
+        if (hl_raw := hl_bodies.get(rel)) is not None:
+            hl_lines = [ln.strip() for ln in hl_raw.splitlines() if ln.strip()]
+            if len(hl_lines) == len(lines):
+                best_idx = max(range(len(hl_lines)), key=lambda i: len(set(_HL_TOKEN_RE.findall(hl_lines[i].casefold()))))
+        lead = lines[0]
+        if best_idx > 0 and not lead.startswith(("|", "- ", "* ", "+ ")):
+            lead_part = lead if len(lead) <= 260 else lead[:258].rstrip() + " …"
+            tail_part = " ".join(lines[best_idx : min(len(lines), best_idx + 2)])
+            sep = " … " if (best_idx > 1 and not lead_part.endswith("…")) else " "
+            snippet = f"{lead_part}{sep}{tail_part}"
+        else:
+            snippet = " ".join(lines[max(0, best_idx - 1) : min(len(lines), best_idx + 3)])
+        if len(snippet) > MAX_EXCERPT_CHARS:
+            snippet = snippet[: MAX_EXCERPT_CHARS - 20].rstrip() + " … [excerpt truncated]"
+        out[rel] = (st, en, heading, snippet)
+    return out
 
 
 def _score_and_rank_docs(
@@ -379,10 +413,10 @@ def _score_and_rank_docs(
     *,
     include_meta: bool,
     alias_groups: list[list[str]],
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool, list[list[str]]]:
     tokens = _tokenize(query, drop_stopwords=True)
     if not tokens:
-        return [], False
+        return [], False, []
     groups = _build_term_groups(tokens, alias_groups)
     and_expr = _groups_to_fts(groups, operator="AND")
     or_expr = _groups_to_fts(groups, operator="OR")
@@ -419,7 +453,7 @@ def _score_and_rank_docs(
             min_hits = 2 if and_rows else 1
             raw_rows.extend(row for row in or_extra if group_hits.get(row[0], 0) >= min_hits)
     if not raw_rows:
-        return [], used_partial
+        return [], used_partial, groups
 
     cand_rels = {row[0] for row in raw_rows}
     hdr_hits: dict[str, int] = {}
@@ -444,27 +478,29 @@ def _score_and_rank_docs(
         stem_covered = bool(stem_tokens) and set(stem_tokens) <= expanded_tokens
         title_covered = bool(title_tokens) and set(title_tokens) <= expanded_tokens
 
-        if norm_q in {" ".join(stem_tokens), " ".join(title_tokens)} or (hh == n_groups and (stem_covered or title_covered)):
-            score *= 4.0
-        elif hh == n_groups:
-            score *= 2.4
-        elif stem_covered:
-            score *= 1.8
-        elif hh > 0:
-            score *= 1.0 + 0.45 * hdr_coverage
+        if not (is_source and not folder):
+            if norm_q in {" ".join(stem_tokens), " ".join(title_tokens)} or (
+                hh == n_groups and (stem_covered or title_covered)
+            ):
+                score *= 4.0
+            elif hh == n_groups:
+                score *= 2.4
+            elif stem_covered:
+                score *= 1.8
 
         if is_dep:
             score *= 0.70 if (hdr_coverage >= 0.5 or stem_covered) else 0.22
-        elif is_source and not folder:
+        if is_source and not folder:
             score *= 0.42
-        elif is_meta:
-            score *= 1.15
-        elif freshness == "current-state":
-            score *= 1.25
-        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title, "groups": groups}))
+        elif not is_dep:
+            if is_meta:
+                score *= 1.15
+            elif freshness == "current-state":
+                score *= 1.25
+        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title}))
 
     scored.sort(key=lambda item: (-item[0], item[1]["rel"]))
-    return [item for _, item in scored], used_partial
+    return [item for _, item in scored], used_partial, groups
 
 
 def lookup_wiki_query(
@@ -477,10 +513,11 @@ def lookup_wiki_query(
     folders = _folders(root, folder, limit, offset)
     conn = _open_db(root, folders)
     try:
-        docs, used_partial = _score_and_rank_docs(
+        docs, used_partial, groups = _score_and_rank_docs(
             conn, query, folder, include_meta=not bool(folder), alias_groups=_load_alias_groups(root)
         )
         selected = docs[offset : offset + limit]
+        snippets = _select_section_snippets(conn, selected, groups)
         lines = [
             _header("Matching pages", len(docs), offset, len(selected)),
             "Ranked via BM25+Porter FTS5 (entity & current-state owners prioritized over sources/deprecated).",
@@ -488,7 +525,7 @@ def lookup_wiki_query(
         if used_partial and docs:
             lines.append("No page matched all query terms; showing closest partial matches.")
         for doc in selected:
-            st, en, heading, snippet = _select_section_snippet(conn, doc["rel"], doc["title"], doc["groups"])
+            st, en, heading, snippet = snippets[doc["rel"]]
             lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}\n  {snippet}")
         return _bounded(lines)
     finally:
