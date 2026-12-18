@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -82,11 +84,35 @@ class BackupTests(unittest.TestCase):
             src.mkdir()
             _seed_exportable_repo(src)
 
+            # Root tmp/ scratch is excluded, while nested deliverables/tmp/ is preserved
+            (src / "tmp/evidence-check/run-1").mkdir(parents=True)
+            (src / "tmp/evidence-check/run-1/sample.json").write_text("{}\n", encoding="utf-8")
+            (src / "tmp/backup-receipt.json").write_text("{}\n", encoding="utf-8")
+            (src / "deliverables/tmp").mkdir(parents=True)
+            (src / "deliverables/tmp/nested.txt").write_text("keep nested tmp\n", encoding="utf-8")
+
             zip_file, nbytes, sha, md5 = backup.build_export(src)
             self.assertTrue(zip_file.is_file())
             manifest, errs = backup.verify_archive(zip_file)
             self.assertEqual(errs, [])
             self.assertGreater(len(manifest["members"]), 5)
+            member_paths = {m["path"] for m in manifest["members"]}
+            self.assertFalse(any(p.startswith("tmp/") for p in member_paths))
+            self.assertIn("deliverables/tmp/nested.txt", member_paths)
+
+            # Disallowed .env or tampered raw bytes must fail export BEFORE overwriting existing archive
+            prior_bytes = zip_file.read_bytes()
+            (src / ".env").write_text("SECRET=123\n", encoding="utf-8")
+            with self.assertRaises(backup.BackupError):
+                backup.build_export(src)
+            self.assertEqual(zip_file.read_bytes(), prior_bytes)
+            (src / ".env").unlink()
+
+            (src / "raw/notes/note.md").write_bytes(b"tampered raw bytes\n")
+            with self.assertRaises(backup.BackupError):
+                backup.build_export(src)
+            self.assertEqual(zip_file.read_bytes(), prior_bytes)
+            (src / "raw/notes/note.md").write_bytes(b"private raw note\n")
 
             dest = base / "restored"
             backup.restore_archive(zip_file, dest)
@@ -168,6 +194,7 @@ class BackupTests(unittest.TestCase):
                     data = zin.read(info.filename)
                     if info.filename == backup.BACKUP_MANIFEST_NAME:
                         mf = json.loads(data.decode("utf-8"))
+                        mf["schema_version"] = 3
                         mf["directories"] = [{"path": ".", "mode": 0o755}, *mf["directories"]]
                         data = (json.dumps(mf, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
                     zout.writestr(info, data)
@@ -203,17 +230,19 @@ class BackupTests(unittest.TestCase):
                 zf.writestr("a.txt", "actual")
                 zf.writestr(
                     backup.BACKUP_MANIFEST_NAME,
-                    json.dumps({"members": [{"path": "a.txt", "size": 6, "sha256": "0" * 64, "mode": 0o4755}]}),
+                    json.dumps({"schema_version": 99, "members": [{"path": "a.txt", "size": 6, "sha256": "0" * 64, "mode": 0o4755}]}),
                 )
             _, errs2 = backup.verify_archive(tampered)
             self.assertTrue(any("mismatch" in e for e in errs2))
             self.assertTrue(any("invalid mode" in e for e in errs2))
+            self.assertTrue(any("schema_version" in e for e in errs2))
 
-            self.assertEqual(backup.main(["export", "--dry-run", "--init-rclone-drive", "gdrive"]), 1)
-            self.assertEqual(
-                backup.main(["export", "--dry-run", "--upload-target", "other:x.zip", "--init-rclone-drive", "gdrive"]),
-                1,
-            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(backup.main(["export", "--dry-run", "--init-rclone-drive", "gdrive"]), 1)
+                self.assertEqual(
+                    backup.main(["export", "--dry-run", "--upload-target", "other:x.zip", "--init-rclone-drive", "gdrive"]),
+                    1,
+                )
 
             rp = base / "bad-receipt.json"
             for bad_payload in (

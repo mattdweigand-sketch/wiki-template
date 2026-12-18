@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -301,14 +303,69 @@ class LookupTests(unittest.TestCase):
             gl_terms = _extract_ranked_paths("glossary", out_gl)
             self.assertEqual(gl_terms[0], "Agent Harness")
 
-            # Index lookup searches tags & agent_use_cases
-            out_idx = wiki_lookup.lookup_wiki_index(root, "fleet vehicle repairs")
-            self.assertIn("concepts/fleet-vehicles.md", out_idx)
+            # Query lookup searches tags & agent_use_cases
+            out_uc = wiki_lookup.lookup_wiki_query(root, "fleet vehicle repairs")
+            self.assertEqual(_extract_ranked_paths("query", out_uc)[0], "wiki/concepts/fleet-vehicles.md")
 
             # Instant backlinks lookup
             out_bl = wiki_lookup.lookup_wiki_backlinks(root, "agent-harness")
             self.assertIn("[[alpha-unrelated-harness]]", out_bl)
             self.assertNotIn("[[src-one]]", out_bl)
+
+    def test_porter_snippets_alias_header_boost_dirty_index_and_alias_no_rebuild(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+
+            # 1. Porter-stemmed section selection ("pricing policies" -> "price policy", "funds" -> "fund")
+            (root / "wiki/concepts/pricing-policy.md").write_text(
+                "---\ntitle: Pricing Rules\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [pricing]\nconfidence: high\nagent_use_cases:\n  - pricing\n---\n"
+                "## Overview\n\nGeneral intro text.\n\n## Details\n\nOur price policy covers annual discounts and fund rebates.\n",
+                encoding="utf-8",
+            )
+            out_pp = wiki_lookup.lookup_wiki_query(root, "pricing policies", limit=3)
+            self.assertIn("wiki/concepts/pricing-policy.md", _extract_ranked_paths("query", out_pp))
+            self.assertIn("Details", out_pp)
+            self.assertIn("price policy", out_pp)
+
+            # 2. Alias-expanded & Porter-stemmed header boost ("car insurance" -> "Auto Insurance")
+            (root / "wiki/concepts/auto-insurance.md").write_text(
+                "---\ntitle: Auto Insurance\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [coverage]\nconfidence: high\nagent_use_cases:\n  - insurance\n---\n"
+                "Active auto policy coverage details.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/car-notes.md").write_text(
+                "---\ntitle: Garage Notes\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [garage]\nconfidence: high\nagent_use_cases:\n  - garage\n---\n"
+                "Car insurance card is kept in the glovebox next to car insurance paperwork.\n",
+                encoding="utf-8",
+            )
+            out_ci = wiki_lookup.lookup_wiki_query(root, "car insurance", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_ci)[0], "wiki/concepts/auto-insurance.md")
+
+            # 3. Stale wiki/index.md row must never crash query, glossary, or backlinks
+            (root / "wiki/index.md").write_text(
+                (root / "wiki/index.md").read_text("utf-8")
+                + "| [deleted-page.md](concepts/deleted-page.md) | Gone |\n",
+                encoding="utf-8",
+            )
+            self.assertIn("wiki/concepts/auto-insurance.md", wiki_lookup.lookup_wiki_query(root, "car insurance"))
+            self.assertIn("Agent Harness", wiki_lookup.lookup_wiki_glossary(root, "harness"))
+            self.assertIn("[[alpha-unrelated-harness]]", wiki_lookup.lookup_wiki_backlinks(root, "agent-harness"))
+
+            # 4. Editing _meta/aliases.json takes effect immediately without rebuilding SQLite cache
+            db_path = root / "tmp/wiki-search.sqlite"
+            before_stat = (db_path.stat().st_ino, db_path.stat().st_mtime_ns)
+            (root / "_meta/aliases.json").write_text(
+                json.dumps({"groups": [["car", "auto", "jalopy"]]}),
+                encoding="utf-8",
+            )
+            out_alias = wiki_lookup.lookup_wiki_query(root, "jalopy insurance", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_alias)[0], "wiki/concepts/auto-insurance.md")
+            after_stat = (db_path.stat().st_ino, db_path.stat().st_mtime_ns)
+            self.assertEqual(before_stat, after_stat)
 
     def test_cache_invalidates_on_file_edit_and_handles_percent_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -328,7 +385,8 @@ class LookupTests(unittest.TestCase):
 
             # Absent default benchmark file returns empty list and skips cleanly
             self.assertEqual(load_live_benchmark_queries(root), [])
-            stats_empty = run_live_benchmark(root)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                stats_empty = run_live_benchmark(root)
             self.assertEqual(stats_empty["queries"], 0.0)
 
             # Populated benchmark file runs end-to-end
@@ -341,7 +399,8 @@ class LookupTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            stats = run_live_benchmark(root)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                stats = run_live_benchmark(root)
             self.assertEqual(stats["queries"], 2.0)
             self.assertEqual(stats["top1"], 1.0)
 
@@ -352,10 +411,11 @@ class LookupTests(unittest.TestCase):
                 load_live_benchmark_queries(root, bench_path=bad)
 
             # CLI flag parsing: --bench-file=<missing> returns non-zero; --bench-file without --live-bench errors
-            self.assertEqual(main(["--live-bench", f"--bench-file={root / 'missing.json'}"]), 2)
-            with self.assertRaises(SystemExit) as cm:
-                main([f"--bench-file={bad}"])
-            self.assertEqual(cm.exception.code, 2)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--live-bench", f"--bench-file={root / 'missing.json'}"]), 2)
+                with self.assertRaises(SystemExit) as cm:
+                    main([f"--bench-file={bad}"])
+                self.assertEqual(cm.exception.code, 2)
 
             # Optional expected_snippet validation & scoring
             snip_bench = root / "snip-bench.json"
@@ -378,16 +438,18 @@ class LookupTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            snip_stats = run_live_benchmark(root, bench_path=snip_bench)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                snip_stats = run_live_benchmark(root, bench_path=snip_bench)
             self.assertEqual(snip_stats["snippet_total"], 2.0)
             self.assertEqual(snip_stats["snippet_pass"], 1.0)
             self.assertEqual(snip_stats["misses"], 0.0)
 
             # --strict requires --live-bench; fails (1) on snippet miss or page miss, passes (0) when clean
-            with self.assertRaises(SystemExit) as cm_strict:
-                main(["--strict"], repo_root=root)
-            self.assertEqual(cm_strict.exception.code, 2)
-            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={snip_bench}"], repo_root=root), 1)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm_strict:
+                    main(["--strict"], repo_root=root)
+                self.assertEqual(cm_strict.exception.code, 2)
+                self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={snip_bench}"], repo_root=root), 1)
 
             pass_bench = root / "pass-bench.json"
             pass_bench.write_text(
@@ -403,7 +465,8 @@ class LookupTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={pass_bench}"], repo_root=root), 0)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={pass_bench}"], repo_root=root), 0)
 
             miss_bench = root / "miss-bench.json"
             miss_bench.write_text(
@@ -414,11 +477,13 @@ class LookupTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={miss_bench}"], repo_root=root), 1)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={miss_bench}"], repo_root=root), 1)
 
             empty_bench = root / "empty-bench.json"
             empty_bench.write_text('{"queries": []}', encoding="utf-8")
-            self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={empty_bench}"], repo_root=root), 1)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={empty_bench}"], repo_root=root), 1)
 
             bad_snip = root / "bad-snip.json"
             bad_snip.write_text(

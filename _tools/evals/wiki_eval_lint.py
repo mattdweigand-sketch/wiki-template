@@ -4,17 +4,17 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from eval_lib import REPO_ROOT, run_unittest
+from eval_lib import REPO_ROOT, git_run, init_git_repo, run_unittest
 from _fs import sha256_bytes
 from _wiki_parse import ParsedPage, get_entity_pages
 import lint
 import lint_signals
+import wiki_provenance
 
 
 def _write(root: Path, rel: str, text: str) -> Path:
@@ -93,26 +93,68 @@ def _make_mini_wiki(root: Path) -> None:
 class LintTests(unittest.TestCase):
     def _run_in(
         self, root: Path, *, provenance_view: str = "none", preloaded: bool = False
-    ) -> tuple[lint.LintFailures, dict[str, list[lint_signals.Tier2Item]]]:
-        old = Path.cwd()
-        try:
-            os.chdir(root)
-            pre = {p: ParsedPage(p, p.read_text("utf-8")) for p in get_entity_pages(Path("wiki"))} if preloaded else None
-            t1, parsed, meta = lint.run_tier1_lint(provenance_view=provenance_view, parsed_pages=pre)
-            t2, _ = lint_signals.run_tier2_lint(sorted(parsed), lint.load_adjudications(parsed), parsed_pages=parsed, meta_texts=meta)
-            return t1, t2
-        finally:
-            os.chdir(old)
+    ) -> tuple[lint.LintFailures, dict[str, list[str]]]:
+        before_cwd = Path.cwd()
+        pre = {p: ParsedPage(p, p.read_text("utf-8")) for p in get_entity_pages(root / "wiki")} if preloaded else None
+        t1, parsed, meta = lint.run_tier1_lint(repo_root=root, provenance_view=provenance_view, parsed_pages=pre)
+        t2, _ = lint_signals.run_tier2_lint(
+            sorted(parsed),
+            lint.load_adjudications(parsed, repo_root=root),
+            repo_root=root,
+            parsed_pages=parsed,
+            meta_texts=meta,
+        )
+        self.assertEqual(Path.cwd(), before_cwd)
+        return t1, t2
 
     def test_clean_fixture_and_preloaded_live_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             _make_mini_wiki(root)
             t1, t2 = self._run_in(root, provenance_view="live", preloaded=True)
             self.assertEqual(t1, [])
             self.assertEqual(len(t2["recompile_candidates"]), 1)
             self.assertEqual(t2["quote_mismatch"], [])
-            self.assertNotIn("thin", t2)
+            for retired in ("thin", "near_duplicate", "missing_related", "confidence_upgrade"):
+                self.assertNotIn(retired, t2)
+
+    def test_provenance_and_lint_agree_on_parenthetical_raw_note(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            note_bytes = b"Annotated source bytes.\n"
+            (root / "raw/notes/annotated.md").write_bytes(note_bytes)
+            _write(
+                root,
+                "wiki/sources/annotated-source.md",
+                "---\n"
+                "title: Annotated Source\ntype: source\nsource_type: notes\ncreated: 2026-05-02\nupdated: 2026-05-02\n"
+                'sources: ["raw/notes/annotated.md (original export)"]\ntags: [test]\nconfidence: high\n---\n\n'
+                "Summary referencing [[alpha-concept]].\n",
+            )
+            wiki_provenance.register_source_artifact(root, "wiki/sources/annotated-source.md")
+            _write(
+                root,
+                "wiki/index.md",
+                (root / "wiki/index.md").read_text("utf-8")
+                + "| [annotated-source.md](sources/annotated-source.md) | Annotated |\n",
+            )
+            t1, _ = self._run_in(root, provenance_view="live")
+            self.assertEqual(t1, [])
+
+    def test_unresolved_root_paths_and_restored_git_tracked_raw_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            raw_root = Path(td)  # intentionally unresolved (e.g. /var -> /private/var on macOS)
+            _make_mini_wiki(raw_root)
+            t1_unres, t2_unres = self._run_in(raw_root, provenance_view="live", preloaded=True)
+            self.assertEqual(t1_unres, [])
+            self.assertEqual(len(t2_unres["recompile_candidates"]), 1)
+
+            # Restored-tree lint must still catch raw/ files tracked in .git/index
+            init_git_repo(raw_root)
+            git_run(raw_root, "add", "-f", "raw/notes/sample.md")
+            t1_restored, _, _ = lint.run_tier1_lint([], repo_root=raw_root, provenance_view="restored")
+            self.assertTrue(any(c == "raw-tracked" for c, _, _ in t1_restored))
 
     def test_tier1_catches_dangling_citation_anchor_wrapper_domain_root_and_authority(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -180,9 +222,9 @@ class LintTests(unittest.TestCase):
             _, t2_big = self._run_in(root)
             self.assertEqual(len(t2_big["bloated_entities"]), 1)
 
-    def test_adjudication_validation_rejects_stale_page(self) -> None:
+    def test_adjudication_validation_rejects_stale_page_and_retired_keys(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
+            root = Path(td).resolve()
             _make_mini_wiki(root)
             _write(
                 root,
@@ -191,6 +233,11 @@ class LintTests(unittest.TestCase):
             )
             t1, _ = self._run_in(root)
             self.assertTrue(any(c == "adjudication-stale" for c, _, _ in t1))
+
+            for retired_key in ("hub_pages", "skipped_crossref_pairs", "reviewed_near_duplicates", "reviewed_confidence_low"):
+                _write(root, "wiki/_state/lint-adjudications.json", json.dumps({retired_key: []}))
+                t1_ret, _ = self._run_in(root)
+                self.assertTrue(any(c == "adjudication-file" for c, _, _ in t1_ret))
 
     def test_tier1_catches_contradictions_section_mismatch_and_ignores_fenced_example(self) -> None:
         with tempfile.TemporaryDirectory() as td:

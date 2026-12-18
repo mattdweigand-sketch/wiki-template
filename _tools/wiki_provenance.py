@@ -27,13 +27,11 @@ from _fs import (
     sha256_file,
     validate_repo_path,
 )
-from _wiki_parse import RAW_REPO_TOKEN_RE, ParsedPage
+from _wiki_parse import ParsedPage, extract_source_tokens
 
 MANIFEST_PATH = "wiki/_state/raw-artifacts.json"
 RAW_BUCKETS_PATH = "_meta/raw-buckets.json"
 ZERO_BASE_RE = re.compile(r"0{40,64}\Z")
-_HTTP_STRIP_RE = re.compile(r"https?://\S+")
-_TRAILING_NOTE_RE = re.compile(r"\s+\([^)]*\)\s*$")
 
 
 @dataclass(frozen=True)
@@ -159,17 +157,9 @@ def _extract_source_raw_paths(source_bytes: bytes, source_path: str, available: 
     paths: set[str] = set()
     issues: list[str] = []
     for item in parsed.source_items:
-        cleaned = _HTTP_STRIP_RE.sub("", item)
-        if item.startswith("raw/"):
-            cand = item.rstrip(".,:")
-            if cand not in available and " (" in cand:
-                cand = _TRAILING_NOTE_RE.sub("", cand).rstrip(".,:")
-            matches = [cand]
-        else:
-            matches = [m.group(0).rstrip(".,:") for m in RAW_REPO_TOKEN_RE.finditer(cleaned)]
-        if "raw/" in cleaned and not matches:
-            issues.append(f"{source_path}: unsafe raw path in sources")
-        for match in matches:
+        raw_tokens, _, errs = extract_source_tokens(item, available_raw=available)
+        issues.extend(f"{source_path}: {err}" for err in errs)
+        for match in raw_tokens:
             desc = {c for c in available if c.startswith(match.rstrip("/") + "/")}
             if match.endswith("/") or desc:
                 if not desc:

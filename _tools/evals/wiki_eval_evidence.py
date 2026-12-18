@@ -56,26 +56,40 @@ def _seed_repo(root: Path) -> None:
 
 
 class EvidenceTests(unittest.TestCase):
-    def _setup_run(self, root: Path, *, plant_verdict: str = "OVEREXTENDED", self_only: bool = False) -> Path:
+    def _setup_run(
+        self, root: Path, *, plant_verdict: str = "OVEREXTENDED", self_only: bool = False, use_cli_plant: bool = False
+    ) -> Path:
         mf = we.create_evidence_sample(root, "20260501-120000", requested_count=25)
         sample = json.loads((mf.run_dir / "sample.json").read_text("utf-8"))
         self.assertEqual(len(sample["claims"]), 2)
         c0 = sample["claims"][0]
-        (mf.run_dir / "plant.json").write_text(
-            json.dumps({
-                "schema_version": 1,
-                "plant_id": "plant-01",
-                "source_claim_id": c0["claim_id"],
-                "path": c0["path"],
-                "line_number": c0["line_number"],
-                "cited_slugs": c0["cited_slugs"],
-                "text": "Fabricated overstated claim (source: [[src-one]]).\n",
-                "invalid_verdict": "VERIFIED",
-            }),
-            encoding="utf-8",
-        )
         run_rel = mf.run_dir.relative_to(root)
-        self.assertEqual(we.publish_evidence_batches(root, run_rel, 2), 2)
+        if use_cli_plant:
+            self.assertEqual(
+                we.publish_evidence_batches(
+                    root,
+                    run_rel,
+                    2,
+                    plant_claim_id=c0["claim_id"],
+                    plant_text="Fabricated overstated claim (source: [[src-one]]).",
+                ),
+                2,
+            )
+        else:
+            (mf.run_dir / "plant.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "plant_id": "plant-01",
+                    "source_claim_id": c0["claim_id"],
+                    "path": c0["path"],
+                    "line_number": c0["line_number"],
+                    "cited_slugs": c0["cited_slugs"],
+                    "text": "Fabricated overstated claim (source: [[src-one]]).\n",
+                    "invalid_verdict": "VERIFIED",
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(we.publish_evidence_batches(root, run_rel, 2), 2)
         vdir = mf.run_dir / "verdicts"
         vdir.mkdir()
         for bp in sorted((mf.run_dir / "batches").glob("batch-*.json")):
@@ -99,7 +113,13 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             _seed_repo(root)
-            run_rel = self._setup_run(root)
+            run_rel = self._setup_run(root, use_cli_plant=True)
+            # Verifier prompts normalize trailing newlines uniformly so plants cannot be distinguished by \n
+            for pp in sorted((root / run_rel / "prompts").glob("batch-*.md")):
+                text_body = pp.read_text("utf-8")
+                assigned_blob = text_body.split("Assigned items:\n", 1)[1].split("\n\nRequired output shape:", 1)[0]
+                for item in json.loads(assigned_blob):
+                    self.assertFalse(item["text"].endswith(("\n", "\r")))
             res = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res.status, "PASSED")
             assert res.metrics is not None
@@ -108,6 +128,44 @@ class EvidenceTests(unittest.TestCase):
 
             mf2 = we.create_evidence_sample(root, "20260501-120002", page_paths=["wiki/concepts/c1.md"])
             self.assertEqual(mf2.selected_count, 2)
+
+            # Identical claim text without trailing newline or with whitespace-only diff must be rejected as plant
+            sample2 = json.loads((mf2.run_dir / "sample.json").read_text("utf-8"))
+            c0 = sample2["claims"][0]
+            with self.assertRaises(we.EvidenceError):
+                we.publish_evidence_batches(
+                    root,
+                    mf2.run_dir.relative_to(root),
+                    2,
+                    plant_claim_id=c0["claim_id"],
+                    plant_text=c0["line_text"].rstrip("\r\n"),
+                )
+            with self.assertRaises(we.EvidenceError):
+                we.publish_evidence_batches(
+                    root,
+                    mf2.run_dir.relative_to(root),
+                    2,
+                    plant_claim_id=c0["claim_id"],
+                    plant_text="  " + c0["line_text"].replace(" ", "  "),
+                )
+
+            # Non-source page declaring annotated raw path resolves owner closure cleanly
+            (root / "wiki/concepts/c2.md").write_text(
+                "---\ntitle: C2\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                'sources: ["raw/notes/src.md (original export)"]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n'
+                "Note.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/c3.md").write_text(
+                "---\ntitle: C3\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [src-one]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n"
+                "Follows C2 (source: [[c2]]).\n",
+                encoding="utf-8",
+            )
+            mf3 = we.create_evidence_sample(root, "20260501-120003", page_paths=["wiki/concepts/c3.md"])
+            sample3 = json.loads((mf3.run_dir / "sample.json").read_text("utf-8"))
+            closure_paths = {m["path"] for m in sample3["claims"][0]["source_closure"][0]["files"]}
+            self.assertIn("raw/notes/src.md", closure_paths)
 
     def test_missed_plant_bad_plant_schema_and_self_only_evidence_fail(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -159,7 +217,9 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue((root / run_rel / "validation.json").is_file())
 
             (root / "wiki/concepts/c1.md").write_text("mutated\n", encoding="utf-8")
-            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "STALE SNAPSHOT")
+            stale_res = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(stale_res.status, "STALE SNAPSHOT")
+            self.assertEqual(stale_res.review, "INCOMPLETE")
 
     def test_rejects_symlink_run_dir_and_path_traversal_in_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
