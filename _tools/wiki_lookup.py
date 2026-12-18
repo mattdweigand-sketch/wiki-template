@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast SQLite FTS5 wiki search (query, index, content, glossary, backlinks) with BM25 ranking."""
+"""Fast SQLite FTS5 wiki search (query, index, glossary, backlinks) with BM25 ranking."""
 
 from __future__ import annotations
 
@@ -469,10 +469,17 @@ def _select_section_snippet(
 
     best_sec = rows[0]
     best_score = (-1, -1, 0)
-    for heading, st, en, text in rows:
+    for idx, (heading, st, en, text) in enumerate(rows):
         h_hits = count_group_hits(heading)
         t_hits = count_group_hits(f"{heading}\n{text}")
-        score = (t_hits, h_hits, -st)
+        sec_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        is_prose_lead = (
+            idx == 0 and heading == title and bool(sec_lines) and not sec_lines[0].startswith(("|", "- ", "* ", "+ "))
+        )
+        eff_hits = t_hits + (
+            1 if (is_prose_lead and h_hits >= 1 and t_hits > h_hits and t_hits + 1 < len(groups)) else 0
+        )
+        score = (eff_hits, h_hits, -st)
         if score > best_score:
             best_score = score
             best_sec = (heading, st, en, text)
@@ -690,12 +697,6 @@ def lookup_wiki_index(
         conn.close()
 
 
-def lookup_wiki_content(
-    repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0
-) -> str:
-    return lookup_wiki_query(repo_root, query, folder, limit=limit, offset=offset)
-
-
 def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_RESULTS, offset: int = 0) -> str:
     if not 1 <= limit <= MAX_RESULTS or offset < 0:
         raise ValueError(f"limit must be 1..{MAX_RESULTS} and offset must be nonnegative")
@@ -778,9 +779,9 @@ def lookup_wiki_backlinks(repo_root: Path, slug: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
-    for name in ("query", "index", "content", "glossary"):
+    for name in ("query", "index", "glossary"):
         c = sub.add_parser(name)
-        c.add_argument("--query", required=name in {"query", "content"}, default="")
+        c.add_argument("--query", required=name == "query", default="")
         if name != "glossary":
             c.add_argument("--folder", default="")
         c.add_argument("--limit", type=int, default=MAX_RESULTS)

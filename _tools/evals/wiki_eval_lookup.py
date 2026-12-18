@@ -116,7 +116,6 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
             "max_ms": 0.0,
         }
 
-    has_query = hasattr(wiki_lookup, "lookup_wiki_query")
     top1 = 0
     top3 = 0
     mrr_sum = 0.0
@@ -128,19 +127,14 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
 
     # Warm once so latency reflects steady-state SQLite query performance
     warm_q = queries[0][1]
-    if has_query:
-        wiki_lookup.lookup_wiki_query(repo_root, warm_q, limit=5)
-    else:
-        wiki_lookup.lookup_wiki_content(repo_root, warm_q, limit=5)
+    wiki_lookup.lookup_wiki_query(repo_root, warm_q, limit=5)
 
     for mode, q, expected, expected_snippet in queries:
         t0 = time.perf_counter()
         if mode == "glossary":
             out = wiki_lookup.lookup_wiki_glossary(repo_root, q, limit=5)
-        elif has_query:
-            out = wiki_lookup.lookup_wiki_query(repo_root, q, limit=5)
         else:
-            out = wiki_lookup.lookup_wiki_content(repo_root, q, limit=5)
+            out = wiki_lookup.lookup_wiki_query(repo_root, q, limit=5)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         ranked = _extract_ranked_paths(mode, out)
         matched_item = next((item for item in ranked if item in expected), None)
@@ -181,7 +175,7 @@ def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = No
     }
     snip_str = f" | Snippets={snippet_pass}/{snippet_total}" if snippet_total else ""
     print(
-        f"Live benchmark ({total} queries, engine={'fts5-query' if has_query else 'legacy-content'}): "
+        f"Live benchmark ({total} queries, engine=fts5-query): "
         f"Top-1={top1}/{total} ({100 * stats['top1']:.1f}%) | "
         f"Top-3={top3}/{total} ({100 * stats['top3']:.1f}%) | "
         f"MRR={stats['mrr']:.3f}{snip_str} | "
@@ -504,6 +498,40 @@ class LookupTests(unittest.TestCase):
             # 3b. Duplicate alias-group terms ("car sedan ...") must not inflate group count or trigger broadening
             out_dup_alias = wiki_lookup.lookup_wiki_query(root, "car sedan windshield", limit=5)
             self.assertEqual(_extract_ranked_paths("query", out_dup_alias), ["wiki/concepts/fleet-vehicles.md"])
+
+            # 3c. Opening prose summary beats later partial pre-decision checklist, while dedicated subtopic
+            #     sections still win on entity+subtopic and full-coverage queries
+            (root / "wiki/decisions/acme-vendor-choice.md").write_text(
+                "---\ntitle: Select Acme Cloud Vendor\ntype: decision\ncreated: 2025-01-10\nupdated: 2025-09-20\n"
+                "sources: [experience: self]\ntags: [infrastructure, acme]\nconfidence: high\n"
+                "agent_use_cases:\n  - reviewing Acme vendor decision\n---\n"
+                "Acme cloud pilot concluded September 20, 2025 after annual renewal review.\n\n"
+                "Selected the proposal March 14 at $120,000 annual spend.\n\n"
+                "## What Must Be Learned Before Deciding\n\n"
+                "- Scope: whether the platform fits Acme roadmap and team capacity.\n"
+                "- Pricing: base tier, overages, and commitment length.\n\n"
+                "## Support framework\n\n"
+                "Acme proposal includes 24x7 SLA support and dedicated onboarding.\n",
+                encoding="utf-8",
+            )
+            rendered_vendor, _, _, _, _ = wiki_ops.build_index_markdown(root)
+            (root / "wiki/index.md").write_text(rendered_vendor, encoding="utf-8")
+            out_vendor = wiki_lookup.lookup_wiki_query(
+                root, "What did we decide about the Acme platform proposal?", limit=3
+            )
+            self.assertEqual(_extract_ranked_paths("query", out_vendor)[0], "wiki/decisions/acme-vendor-choice.md")
+            self.assertIn("concluded September 20, 2025", out_vendor)
+            self.assertIn("Selected the proposal", out_vendor)
+            self.assertNotIn("What Must Be Learned Before Deciding", out_vendor)
+
+            out_support = wiki_lookup.lookup_wiki_query(root, "Acme support", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_support)[0], "wiki/decisions/acme-vendor-choice.md")
+            self.assertIn("Support framework", out_support)
+            self.assertIn("24x7 SLA support", out_support)
+
+            out_full_cov = wiki_lookup.lookup_wiki_query(root, "Acme proposal support", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_full_cov)[0], "wiki/decisions/acme-vendor-choice.md")
+            self.assertIn("Support framework", out_full_cov)
 
             # 4. Unbounded pagination beyond 200 matching pages
             for i in range(205):

@@ -30,7 +30,7 @@ Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a
 - **Local export + verify:** `_tools/wiki-run python3 _tools/backup.py export && _tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip`
 - **Status:** `_tools/wiki-run python3 _tools/backup.py status`
 - **Restore (absent destination only):** `_tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip /absent/destination`
-- **Fresh-machine bootstrap:** install `python@3.13`, `ripgrep`, `rclone`, `git` -> configure private remote -> clone repo to a temporary bootstrap folder -> download `wiki-export.zip` into `tmp/wiki-export.zip` -> restore to the target folder -> `git config core.hooksPath _tools/hooks && git fetch origin && git merge --ff-only origin/main && _tools/wiki-run python3 _tools/wiki_eval.py`.
+- **Fresh-machine bootstrap:** install `python@3.13`, `ripgrep`, `rclone`, `git`, and `uv` (or `ruff` + `mypy`) -> configure private remote -> clone repo to a temporary bootstrap folder -> download `wiki-export.zip` into `tmp/wiki-export.zip` -> restore to the target folder -> `git config core.hooksPath _tools/hooks && git fetch origin && git merge --ff-only origin/main && _tools/wiki-run python3 _tools/wiki_eval.py`.
 
 ## Outcome Review
 

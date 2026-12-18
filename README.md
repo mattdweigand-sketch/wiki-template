@@ -16,7 +16,7 @@ This wiki compiles stable, source-backed meaning so future work starts from an o
 
 ## Getting Started
 
-The deterministic tooling targets Python 3.13 (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`). Backup export, verification, and restore work anywhere those requirements are met.
+The deterministic tooling targets Python 3.13+ (enforced via `_tools/wiki-run`) and `ripgrep` (`rg`), plus `ruff` and `mypy` (or `uv`/`uvx`) when `_tools/hooks/pre-push` is enabled. Backup export, verification, and restore work anywhere Python 3.13+ and `rg` are available.
 
 1. Clone the repo and enable repository hooks once per clone with `git config core.hooksPath _tools/hooks`.
 2. Point a supported agent at the repo. Start at `AGENTS.md`, read `wiki/domain.md`, and follow the routed workflow in `workflows/`. For Claude Code, use v2.1.281 or later with its built-in `agents-md` plugin enabled so `AGENTS.md` loads directly.
@@ -32,7 +32,7 @@ Download https://github.com/mattdweigand-sketch/wiki-template locally as a new w
 
 Ask me where to put it and what to name the folder. Then clone the repo, enter it, run `git config core.hooksPath _tools/hooks`, and read AGENTS.md.
 
-Confirm that `_tools/wiki-run python3 --version` resolves Python 3.13 and that `rg` is available.
+Confirm that `_tools/wiki-run python3 --version` resolves Python 3.13+ and that `rg` is available.
 
 Run setup. Ask me for the context name, scope, and example questions, then update only those placeholders in wiki/domain.md. Offer optional help connecting my own GitHub repository and a private off-device backup. Keep connection details and credentials out of tracked files. Report the changed files and validation results; do not create the commit.
 ```
@@ -79,7 +79,7 @@ The main checks and guardrails that protect the corpus:
 | Ready clone and CI | Clean-slate `wiki/` (zero empty entity folders), four universal core types, and neutral raw buckets ship with the clone. GitHub Actions runs portable checks on Python 3.13. |
 | Route-first workflows | Point agents from `AGENTS.md` directly to flat task contracts in `workflows/`, with SQLite FTS5 search via `_tools/wiki_lookup.py` (`query`, `index`, `glossary`, `backlinks`) and bidirectional alias expansion (`_meta/aliases.json`). |
 | Sourcing queue & contradictions | `wiki/sourcing-queue.md` tracks evidence gaps; `wiki/contradictions.md` records conflicts instead of overwriting contested claims. |
-| Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates (with optional `tmp/raw-digest-cache.json` acceleration and `--full-hash` verification) and Tier-2 ranked review signals (missing cross-links, unconsumed sources, bloated entities >18 KB, volatile glossary terms, outcome reviews due, and compiled-page recompile candidates). |
+| Three-tier lint | `_tools/lint.py` runs single-pass Tier-1 structural gates (with full-hash raw provenance verification) and Tier-2 ranked review signals (missing cross-links, unconsumed sources, bloated entities >18 KB, volatile glossary terms, outcome reviews due, and compiled-page recompile candidates). |
 | Freshness and stale-text sweep | Authority metadata identifies where live status lives; when an ingest changes an established fact, sweep stale wording with `rg -n -i` across `wiki/` and log it via `_tools/wiki_ops.py log-append`. |
 | Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run sampled or exact-page citation checks through `_tools/wiki_evidence.py` with a hidden plant and independent verifiers. |
 | Raw provenance | `wiki/_state/raw-artifacts.json` (written via `_tools/wiki_provenance.py register`) binds each local raw file to one source page, size, hash, and capture date across live, staged, CI history, and restored views. |
@@ -87,7 +87,7 @@ The main checks and guardrails that protect the corpus:
 | Atomic file updates | Log rotation, index rebuilds, deterministic `log-append`/`register` writes, and metadata writes use same-directory temp-file `os.replace` via `_tools/_fs.py`. |
 | Verified backup and restore | `_tools/backup.py` (`export`, `verify`, `restore`, `status`) builds `tmp/wiki-export.zip` with a v4 manifest binding file/directory modes and SHA-256s (excluding rebuildable `tmp/` caches), verifies before extraction, lints the staged tree, and installs into an absent destination. |
 | Skill wrapper verification | `_tools/lint.py` verifies frontmatter and workflow targets on `.agents/skills/wiki-*/SKILL.md` alongside Markdown links and `#anchor` fragments. |
-| Live evals and push guard | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/` (including `--full-hash` Tier-1 lint and `lookup` tests), enforced on push by `_tools/hooks/pre-push` alongside `ruff`, `mypy`, and provenance checks in CI. |
+| Live evals and push guard | `_tools/wiki_eval.py` runs parallelized `unittest` suites under `_tools/evals/` (including full-hash Tier-1 lint and `lookup` tests), enforced on push by `_tools/hooks/pre-push` alongside `ruff`, `mypy`, and provenance history checks (and mirrored by GitHub CI). |
 
 The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wiki_eval.py`; for per-task operation, use [`workflows/`](workflows/).
 
@@ -111,7 +111,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
 |-- _templates/                # Factory copy-ready authoring stamps (entity.md, source.md)
 |
 |-- _tools/                    # Pure deterministic executables (zero corpus state)
-|   |-- wiki-run               # Checked Python 3.13 launcher
+|   |-- wiki-run               # Checked Python 3.13+ launcher
 |   |-- *.py                   # Lookup (FTS5), ops, provenance, lint, evidence, backup
 |   |-- hooks/                 # Git pre-commit and pre-push hooks
 |   `-- evals/                 # Parallel evaluation suites
@@ -143,7 +143,7 @@ The authoritative eval-suite enumeration is the `SUITES` registry in `_tools/wik
     `-- <entity folders>/      # Created on demand from _meta/entity-catalog.json (starts with analyses, concepts, decisions, sources)
 ```
 
-*(Runtime scratch, SQLite search index, raw-digest cache, locks, and local backup receipts use gitignored `tmp/`, created on demand.)*
+*(Runtime scratch, SQLite search index, locks, and local backup receipts use gitignored `tmp/`, created on demand.)*
 
 ---
 

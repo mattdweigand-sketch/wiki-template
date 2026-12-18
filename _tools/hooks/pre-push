@@ -1,13 +1,36 @@
 #!/bin/sh
-# Block pushing unless pushed commits track no raw/ files and full local evals pass
-# (wiki_eval.py tier1 validates live raw/ provenance in the same pass).
+# Block pushing unless pushed commits track no raw/ files, static checks (ruff + mypy)
+# pass, and full local evals pass (wiki_eval.py tier1 validates live raw/ provenance).
 # Install (once per clone): git config core.hooksPath _tools/hooks
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
 cd "$REPO_ROOT" || exit 1
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+
+run_checker() {
+  tool="$1"
+  shift
+  if command -v "$tool" >/dev/null 2>&1; then
+    "$tool" "$@"
+  elif command -v uvx >/dev/null 2>&1; then
+    uvx "$tool" "$@"
+  else
+    echo "pre-push: $tool not found (install $tool or uv)." >&2
+    return 127
+  fi
+}
 
 if ! _tools/wiki-run python3 _tools/wiki_provenance.py pre-push --history-only; then
   echo "pre-push: pushed commits track raw/ files." >&2
+  exit 1
+fi
+if ! run_checker ruff check _tools; then
+  echo "pre-push: ruff check failed." >&2
+  exit 1
+fi
+if ! run_checker mypy; then
+  echo "pre-push: mypy type check failed." >&2
   exit 1
 fi
 if ! _tools/wiki-run python3 _tools/wiki_eval.py; then

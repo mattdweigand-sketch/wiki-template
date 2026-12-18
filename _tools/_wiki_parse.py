@@ -19,7 +19,6 @@ META_PAGES = frozenset({
 FACTORY_RULE_PAGES: dict[str, str] = {
     "SCHEMA": "_meta/schema.md",
     "design-notes": "_meta/design-notes.md",
-    "references": "_meta/schema.md",
     "schema": "_meta/schema.md",
 }
 INTERNAL_WIKI_DIRS = frozenset({"_archive", "_state"})

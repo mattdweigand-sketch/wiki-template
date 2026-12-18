@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavior tests for wiki_ops.py (sync, index, backlinks, rotate-log, review-due), wiki_lookup.py, and live skills."""
+"""Behavior tests for wiki_ops.py (sync, index, log-append, rotate-log, review-due), wiki_lookup.py, and live skills."""
 
 from __future__ import annotations
 
@@ -16,30 +16,11 @@ import wiki_ops
 
 
 class OpsTests(unittest.TestCase):
-    def test_strip_referenced_by_and_log_append(self) -> None:
+    def test_log_append_validation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             wiki = root / "wiki"
-            (wiki / "concepts").mkdir(parents=True)
-            (wiki / "sources").mkdir(parents=True)
-            (wiki / "concepts/alpha.md").write_text(
-                "---\ntitle: Alpha\ntype: concept\n---\nLinks [[beta]] and `[[ghost]]`.\n\n## Related pages\n\n- Related: [[gamma]]\n",
-                encoding="utf-8",
-            )
-            (wiki / "concepts/beta.md").write_text(
-                "---\ntitle: Beta\ntype: concept\n---\nBody.\n\n## Referenced by\n\n**concepts/**  [[stale]]\n",
-                encoding="utf-8",
-            )
-            (wiki / "sources/gamma.md").write_text("---\ntitle: Gamma\ntype: source\n---\nSummary.\n", encoding="utf-8")
-
-            changed, total = wiki_ops.strip_referenced_by(wiki)
-            self.assertEqual(total, 3)
-            self.assertEqual(set(changed), {wiki / "concepts/beta.md"})
-            for page, text in changed.items():
-                page.write_text(text, encoding="utf-8")
-            self.assertNotIn("## Referenced by", (wiki / "concepts/beta.md").read_text("utf-8"))
-            self.assertEqual(wiki_ops.strip_referenced_by(wiki)[0], {})
-
+            wiki.mkdir(parents=True)
             (wiki / "log.md").write_text("# Wiki Log\n", encoding="utf-8")
             entry = wiki_ops.append_log_entry(
                 root,
@@ -93,18 +74,18 @@ class OpsTests(unittest.TestCase):
             )
             (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
 
-            out = wiki_lookup.lookup_wiki_content(root, "turbine")
+            out = wiki_lookup.lookup_wiki_query(root, "turbine")
             self.assertIn("wiki/concepts/turbine-guide.md", out)
             self.assertLess(out.index("wiki/decisions/owner-choice.md"), out.index("wiki/sources/z-article.md"))
 
-            out_wh = wiki_lookup.lookup_wiki_content(root, "water heater")
+            out_wh = wiki_lookup.lookup_wiki_query(root, "water heater")
             self.assertIn("wiki/decisions/owner-choice.md", out_wh)
             self.assertNotIn("z-article.md", out_wh)
 
-            out_uc = wiki_lookup.lookup_wiki_content(root, "hardware")
+            out_uc = wiki_lookup.lookup_wiki_query(root, "hardware")
             self.assertIn("wiki/decisions/owner-choice.md", out_uc)
 
-            out_ref = wiki_lookup.lookup_wiki_content(root, "maintenance oil")
+            out_ref = wiki_lookup.lookup_wiki_query(root, "maintenance oil")
             self.assertIn("closest partial matches", out_ref)
 
             idx_roof = wiki_lookup.lookup_wiki_index(root, "roof")

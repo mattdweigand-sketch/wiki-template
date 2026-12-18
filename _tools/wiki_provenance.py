@@ -31,7 +31,6 @@ from _wiki_parse import RAW_REPO_TOKEN_RE, ParsedPage
 
 MANIFEST_PATH = "wiki/_state/raw-artifacts.json"
 RAW_BUCKETS_PATH = "_meta/raw-buckets.json"
-RAW_DIGEST_CACHE_REL = "tmp/raw-digest-cache.json"
 ZERO_BASE_RE = re.compile(r"0{40,64}\Z")
 _HTTP_STRIP_RE = re.compile(r"https?://\S+")
 _TRAILING_NOTE_RE = re.compile(r"\s+\([^)]*\)\s*$")
@@ -301,24 +300,8 @@ def _check_monotonic(
     ]
 
 
-def _load_digest_cache(cache_path: Path) -> dict[str, tuple[int, int, str]]:
-    if not cache_path.is_file():
-        return {}
-    try:
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return {}
-        out: dict[str, tuple[int, int, str]] = {}
-        for k, v in raw.items():
-            if isinstance(k, str) and isinstance(v, list) and len(v) == 3 and isinstance(v[0], int) and isinstance(v[1], int) and isinstance(v[2], str):
-                out[k] = (v[0], v[1], v[2])
-        return out
-    except (OSError, ValueError):
-        return {}
-
-
 def _disk_raw_digests(
-    repo_root: Path, *, only_paths: Collection[str] | None = None, use_cache: bool = False
+    repo_root: Path, *, only_paths: Collection[str] | None = None
 ) -> tuple[dict[str, tuple[int, str]], list[str]]:
     raw_root = repo_root / "raw"
     if raw_root.is_symlink():
@@ -327,10 +310,6 @@ def _disk_raw_digests(
         return {}, []
     digests: dict[str, tuple[int, str]] = {}
     issues: list[str] = []
-    cache_path = repo_root / RAW_DIGEST_CACHE_REL
-    cache = _load_digest_cache(cache_path) if (use_cache and only_paths is None) else {}
-    new_cache: dict[str, list[Any]] = {}
-    cache_dirty = False
 
     if only_paths is not None:
         for raw_rel in sorted(only_paths):
@@ -348,20 +327,7 @@ def _disk_raw_digests(
         if p.is_symlink():
             issues.append(f"{rel}: symlink is not allowed")
         elif p.is_file() and is_forbidden_tracked_raw(rel):
-            st = p.stat()
-            if use_cache and (hit := cache.get(rel)) and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
-                digest = hit[2]
-            else:
-                digest = sha256_file(p)
-                cache_dirty = True
-            digests[rel] = (st.st_size, digest)
-            if use_cache:
-                new_cache[rel] = [st.st_mtime_ns, st.st_size, digest]
-    if use_cache and (cache_dirty or len(new_cache) != len(cache)):
-        try:
-            atomic_write_bytes(cache_path, (json.dumps(new_cache, sort_keys=True) + "\n").encode("utf-8"), mode=0o644)
-        except OSError:
-            pass
+            digests[rel] = (p.stat().st_size, sha256_file(p))
     return digests, issues
 
 
@@ -414,7 +380,6 @@ def validate_live_provenance(
     check_monotonic: bool = True,
     preloaded_sources: Mapping[str, bytes] | None = None,
     preverified_raw_digests: Mapping[str, tuple[int, str]] | None = None,
-    use_cache: bool = False,
 ) -> tuple[str, ...]:
     root = repo_root.resolve()
     mpath, bpath = root / MANIFEST_PATH, root / RAW_BUCKETS_PATH
@@ -423,7 +388,7 @@ def validate_live_provenance(
         raw_digests: dict[str, tuple[int, str]] = dict(preverified_raw_digests)
         raw_issues = []
     else:
-        raw_digests, raw_issues = _disk_raw_digests(root, use_cache=use_cache)
+        raw_digests, raw_issues = _disk_raw_digests(root)
     baseline = _git_show(root, f"HEAD:{MANIFEST_PATH}") if check_monotonic and (root / ".git").exists() else None
     _, _, issues = _validate_view(
         manifest_bytes=mpath.read_bytes() if mpath.is_file() else None,
@@ -612,7 +577,7 @@ def register_source_artifact(
 
     by_slug[slug] = new_entry
     updated_arts = [by_slug[k] for k in sorted(by_slug)]
-    payload = (json.dumps({"schema_version": 1, "artifacts": updated_arts}, indent=2) + "\n").encode("utf-8")
+    payload = (json.dumps({"schema_version": 1, "artifacts": updated_arts}, indent=2, sort_keys=True) + "\n").encode("utf-8")
     atomic_write_bytes(mpath, payload, mode=0o644)
     return new_entry
 
