@@ -8,11 +8,11 @@ A clonable, agent-readable wiki for an organization, project, or person — dura
 ├── AGENTS.md           # Layer-0 entry map & sole root router
 ├── _meta/              # Factory: schema.md, design-notes.md, static *.json (catalog, vocab, raw-buckets, aliases)
 ├── _templates/         # Factory: copy-ready page stamps (entity.md, source.md)
-├── _tools/             # Factory: Python 3.13 tools, hooks/, evals/ (zero state)
+├── _tools/             # Factory: Python 3.13+ tools, hooks/, evals/ (zero state)
 ├── workflows/          # Factory: flat task contracts (ask, research, ingest, capture, lint, maintain, setup, connect)
 ├── raw/                # Inputs: local immutable source bytes (gitignored; buckets in _meta/raw-buckets.json)
 ├── deliverables/       # Outputs: gitignored one-off artifacts included in backups (never delete)
-├── tmp/                # Scratch: gitignored locks, SQLite/digest caches, wiki-export.zip, backup-receipt.json
+├── tmp/                # Scratch: gitignored locks, SQLite cache, wiki-export.zip, backup-receipt.json
 └── wiki/               # Product: domain.md, index/log/meta pages, _state/, _archive/, entity shelves
 ```
 

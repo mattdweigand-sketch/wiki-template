@@ -9,7 +9,7 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
 
 ## Steps
 
-1. **Deterministic lint:** Run `_tools/wiki-run python3 _tools/lint.py` (pass `--full-hash` to bypass the `tmp/` raw-digest cache).
+1. **Deterministic lint:** Run `_tools/wiki-run python3 _tools/lint.py` (always verifies full raw SHA-256 digests).
    - **Tier 1** exits non-zero; fix all Tier-1 failures.
    - **Tier 2** (`TIER2_SIGNALS` in `_tools/lint_signals.py`) is a ranked review worklist. Adjudicate durable no-changes in `wiki/_state/lint-adjudications.json` only after the user confirms (with `reason` + `date`; `reviewed_recompile_candidates` binds `compiled_sha256` and `source_sha256` of `canonical_authored_text`).
    - Signal routes: `unconsumed_sources` -> link from owner page or adjudicate; `recompile_candidates` -> classify (No change / Small update / Recompile / Contradiction / False positive); `bloated_entities` -> distill or adjudicate; `glossary_volatile_status` -> rewrite as dated fact or delegate to owner; `review_due` -> [Outcome Review](maintain.md#outcome-review); `log_rotation_due` -> [Rotate Log](maintain.md#rotate-log).

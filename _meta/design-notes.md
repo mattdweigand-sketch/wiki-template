@@ -2,7 +2,7 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-12-12
+updated: 2026-12-17
 ---
 
 # Design Notes
@@ -25,7 +25,7 @@ The template starts with a clean slate: four universal core types (`analyses`, `
 
 ## Raw artifacts stay immutable
 
-Raw source bytes stay local and read-only after placement. Git tracks exact path, size, and SHA-256 identities in `wiki/_state/raw-artifacts.json` (written deterministically by `_tools/wiki_provenance.py register`) and source summaries in `wiki/sources/`, never private source bytes. Interactive lint runs reuse an mtime/size digest cache in `tmp/raw-digest-cache.json`, while `--full-hash` (used by `wiki_eval.py` and pre-push) verifies full file bytes.
+Raw source bytes stay local and read-only after placement. Git tracks exact path, size, and SHA-256 identities in `wiki/_state/raw-artifacts.json` (written deterministically by `_tools/wiki_provenance.py register` as canonical sorted multi-line JSON) and source summaries in `wiki/sources/`, never private source bytes. Every live lint run verifies full raw SHA-256 digests directly without an mtime/size cache.
 
 ## Source pages are the citation surface
 
@@ -41,7 +41,7 @@ Statuses, dates, prices, targets, rates, and other volatile values for an evolvi
 
 ## Deterministic writers & live backlinks
 
-Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slug>` serves inbound links live from the SQLite index so entity files do not churn with generated `## Referenced by` blocks (`_tools/wiki_ops.py sync` strips legacy blocks and synchronizes `wiki/index.md` in one pass while preserving curated row order and summaries). `_tools/wiki_ops.py log-append` and `_tools/wiki_provenance.py register` own chronological log and provenance manifest writes deterministically.
+Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slug>` serves inbound links live from the SQLite index so entity files do not churn with generated `## Referenced by` blocks (`_tools/wiki_ops.py sync` synchronizes `wiki/index.md` in one pass while preserving curated row order and summaries). `_tools/wiki_ops.py log-append` and `_tools/wiki_provenance.py register` own chronological log and provenance manifest writes deterministically.
 
 ## Minimal atomic writes and chat approval gate
 
@@ -49,4 +49,4 @@ Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slu
 
 ## SQLite FTS5 search and live evals
 
-`_tools/wiki_lookup.py` (`query`, `index`, `content`, `glossary`, `backlinks`) maintains an auto-invalidated SQLite FTS5 index (`tmp/wiki-search.sqlite`) with BM25 ranking, Porter stemming, and bidirectional alias expansion from `_meta/aliases.json`. `_tools/wiki-run` pins Python 3.13 execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only` and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.
+`_tools/wiki_lookup.py` (`query`, `index`, `glossary`, `backlinks`) maintains an auto-invalidated SQLite FTS5 index (`tmp/wiki-search.sqlite`) with BM25 ranking, Porter stemming, and bidirectional alias expansion from `_meta/aliases.json`. `_tools/wiki-run` enforces Python 3.13+ execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.

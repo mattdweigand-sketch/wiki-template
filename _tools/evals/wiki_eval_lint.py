@@ -25,21 +25,20 @@ def _write(root: Path, rel: str, text: str) -> Path:
 
 
 def _make_mini_wiki(root: Path) -> None:
-    _write(root, "AGENTS.md", "# Agents\n\n## Trust boundary\n\nSee [ingest](workflows/ingest/CONTEXT.md#step-1--read).\n")
+    _write(root, "AGENTS.md", "# Agents\n\n## Trust boundary\n\nSee [ingest](workflows/ingest.md#step-1--read).\n")
     _write(root, "README.md", "# Readme\n")
     _write(root, "LICENSE", "MIT\n")
-    _write(root, "workflows/ingest/CONTEXT.md", "# Ingest\n\n## Step 1 — Read\n")
+    _write(root, "workflows/ingest.md", "# Ingest\n\n## Step 1 — Read\n")
     _write(
         root,
         ".agents/skills/wiki-ingest/SKILL.md",
-        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nRead `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`.\n',
+        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nFollow `AGENTS.md` and `workflows/ingest.md`.\n',
     )
     (root / "_meta").mkdir(parents=True, exist_ok=True)
     for reg in ("entity-catalog.json", "schema-vocabularies.json"):
         shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
-    _write(root, "_meta/schema.md", "# Schema\n")
+    _write(root, "_meta/schema.md", "# Schema\nSee [ingest](../workflows/ingest.md#step-1--read).\n")
     _write(root, "_templates/entity.md", "---\ntitle: Template\n---\n# Template\n")
-    _write(root, "_meta/references.md", "# References\nSee [ingest](../workflows/ingest/CONTEXT.md#step-1--read).\n")
     _write(root, "_meta/raw-buckets.json", json.dumps({"description": "b", "buckets": {"notes": "n"}}))
     _write(root, "wiki/_state/lint-adjudications.json", json.dumps({"accepted_orphans": []}))
     _write(root, "wiki/domain.md", "---\nstatus: configured\n---\n# Domain\n")
@@ -113,6 +112,7 @@ class LintTests(unittest.TestCase):
             self.assertEqual(t1, [])
             self.assertEqual(len(t2["recompile_candidates"]), 1)
             self.assertEqual(t2["quote_mismatch"], [])
+            self.assertNotIn("thin", t2)
 
     def test_tier1_catches_dangling_citation_anchor_wrapper_domain_root_and_authority(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -121,7 +121,7 @@ class LintTests(unittest.TestCase):
             _write(root, "wiki/domain.md", "---\nstatus: template\n---\n# Domain\n")
             _write(root, "CLAUDE.md", "forbidden root file\n")
             (root / "_templates/bad-link.md").symlink_to(root / "_templates/entity.md")
-            _write(root, "AGENTS.md", "# Agents\nBroken [a](workflows/ingest/CONTEXT.md#missing-anchor) and [b](workflows/missing.md).\n")
+            _write(root, "AGENTS.md", "# Agents\nBroken [a](workflows/ingest.md#missing-anchor) and [b](workflows/missing.md).\n")
             _write(root, ".agents/skills/wiki-ingest/SKILL.md", "---\nname: unclosed\nno closing fence\n")
             p = root / "wiki/concepts/alpha-concept.md"
             txt = p.read_text("utf-8").replace(

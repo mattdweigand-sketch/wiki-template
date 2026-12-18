@@ -11,6 +11,7 @@ from pathlib import Path
 from eval_lib import init_git_repo, run_unittest
 from _fs import sha256_bytes
 import wiki_evidence as we
+from wiki_provenance import load_live_provenance_snapshot
 
 
 def _seed_repo(root: Path) -> None:
@@ -174,7 +175,7 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(we.EvidenceError):
                 we.validate_evidence_run(root, Path("tmp/evidence-check/linked-run"))
 
-            prov = we.load_live_provenance_snapshot(root)
+            prov = load_live_provenance_snapshot(root)
             fake_sample = {
                 "raw_manifest_sha256": prov.manifest_sha256,
                 "claims": [{

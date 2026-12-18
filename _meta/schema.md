@@ -32,7 +32,7 @@ Append `(source: [[source-filename]])` for specific facts; prefix opinions/infer
 
 - Use `[[filename-without-extension]]` for internal links.
 - In `## Related pages`, prefer typed labels from `_meta/schema-vocabularies.json` (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) as `- Label: [[page]]`. Plain-text entries without `[[ ]]` are valid for unwritten pages.
-- Do **not** add `## Referenced by` blocks; `_tools/wiki_lookup.py backlinks <slug>` serves live inbound links from the SQLite index and `_tools/wiki_ops.py sync` strips legacy blocks.
+- Do **not** add `## Referenced by` blocks; `_tools/wiki_lookup.py backlinks <slug>` serves live inbound links from the SQLite index.
 - Reciprocal link prompts: **Sources** ↔ Entity pages updated on ingest; **Concepts** ↔ Supporting sources, decisions, analyses; **Decisions** ↔ Affected concepts, analyses, domain entities; **Analyses** ↔ Synthesized pages and sources.
 - Use `_tools/wiki-run python3 _tools/wiki_lookup.py query|index|glossary|backlinks` instead of reading full `wiki/index.md` or `wiki/glossary.md`.
 

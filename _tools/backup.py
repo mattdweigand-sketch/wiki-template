@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from _fs import SHA256_RE, atomic_write_bytes, is_strict_int, load_json, sha256_bytes, validate_repo_path
+from wiki_provenance import is_forbidden_tracked_raw
 
 BACKUP_MANIFEST_NAME = "BACKUP-MANIFEST.json"
 MANIFEST_SCHEMA_VERSION = 4
@@ -86,7 +87,6 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             if (
                 rel in {
                     EXPORT_ZIP_REL,
-                    ".git/wiki-raw-stat-cache.json",
                     "tmp/wiki-search.sqlite",
                     "tmp/raw-digest-cache.json",
                 }
@@ -286,9 +286,17 @@ def upload_and_verify(
     if init_drive_remote:
         ensure_google_drive_remote(init_drive_remote, rclone_bin)
     _run_rclone(rclone_bin, "copyto", str(archive), target)
-    if len(sz := _run_rclone(rclone_bin, "lsl", target).splitlines()) != 1 or int(sz[0].split()[0]) != expected_size:
+    sz = _run_rclone(rclone_bin, "lsl", target).splitlines()
+    sz_parts = sz[0].split() if len(sz) == 1 else []
+    try:
+        remote_size = int(sz_parts[0])
+    except (IndexError, ValueError) as exc:
+        raise BackupError("remote size output was malformed") from exc
+    if remote_size != expected_size:
         raise BackupError("remote size did not match local archive")
-    if len(md := _run_rclone(rclone_bin, "md5sum", target).splitlines()) != 1 or md[0].split()[0].lower() != expected_md5:
+    md = _run_rclone(rclone_bin, "md5sum", target).splitlines()
+    md_parts = md[0].split() if len(md) == 1 else []
+    if not md_parts or md_parts[0].lower() != expected_md5:
         raise BackupError("remote MD5 did not match local archive")
 
 
@@ -343,8 +351,7 @@ def restore_archive(archive: Path, destination: Path) -> None:
                 actual_sha = digest.hexdigest()
                 if actual_size != m["size"] or actual_sha != m["sha256"]:
                     raise BackupError(f"extracted member mismatch: {rel}")
-                low = rel.casefold()
-                if low.startswith("raw/") and not low.endswith("/.gitkeep") and low != "raw/readme.md":
+                if is_forbidden_tracked_raw(rel):
                     verified_raw[rel] = (actual_size, actual_sha)
                 file_modes.append((target, int(m.get("mode", 0o644)) & 0o777))
 

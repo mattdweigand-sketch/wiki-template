@@ -378,7 +378,7 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
 
 def _check_workflow_links(repo_root: Path) -> LintFailures:
     fails: LintFailures = []
-    docs = [repo_root / n for n in ("AGENTS.md", "README.md", "_meta/schema.md", "_meta/references.md") if (repo_root / n).is_file()]
+    docs = [repo_root / n for n in ("AGENTS.md", "README.md", "_meta/schema.md") if (repo_root / n).is_file()]
     if (repo_root / "workflows").is_dir():
         docs.extend(sorted((repo_root / "workflows").rglob("*.md")))
     skill_docs = sorted((repo_root / ".agents/skills").glob("wiki-*/SKILL.md")) if (repo_root / ".agents/skills").is_dir() else []
@@ -564,7 +564,6 @@ def run_tier1_lint(
     meta_texts: dict[str, str] | None = None,
     adjudications_out: dict[str, Any] | None = None,
     preverified_raw_digests: Mapping[str, tuple[int, str]] | None = None,
-    use_raw_cache: bool = False,
 ) -> tuple[LintFailures, dict[Path, ParsedPage], dict[str, str]]:
     cwd = Path.cwd().resolve()
     try:
@@ -628,9 +627,7 @@ def run_tier1_lint(
     elif provenance_view == "git":
         prov_issues = validate_staged_provenance(cwd)
     elif provenance_view == "live":
-        prov_issues = validate_live_provenance(
-            cwd, preloaded_sources=preloaded_sources or None, use_cache=use_raw_cache
-        )
+        prov_issues = validate_live_provenance(cwd, preloaded_sources=preloaded_sources or None)
     fails.extend(("raw-provenance", MANIFEST_PATH, i) for i in prov_issues)
 
     for name in sorted(META_PAGES - {"log"}):
@@ -674,7 +671,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tier1", action="store_true")
     ap.add_argument("--restored-tree", action="store_true")
     ap.add_argument("--git-view", action="store_true")
-    ap.add_argument("--full-hash", action="store_true", help="Disable tmp/ raw digest mtime+size cache")
     args = ap.parse_args(argv)
     if (args.restored_tree or args.git_view) and not args.tier1:
         ap.error("--restored-tree and --git-view require --tier1")
@@ -695,7 +691,6 @@ def main(argv: list[str] | None = None) -> int:
         parsed_pages=parsed_pages,
         meta_texts=meta_texts,
         adjudications_out=raw_adj,
-        use_raw_cache=not args.full_hash,
     )
     print("TIER 1  (deterministic; must fix)")
     if not t1:

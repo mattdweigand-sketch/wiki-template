@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified wiki maintenance operations: sync, index, backlinks, log-append, rotate-log, review-due."""
+"""Unified wiki maintenance operations: sync, index, log-append, rotate-log, review-due."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from _wiki_parse import (
     META_PAGES,
     ParsedPage,
     authored_body_view,
-    canonical_authored_text,
     get_entity_pages,
     markdown_lines,
     parse_log_entry_date,
@@ -68,23 +67,6 @@ def _load_parsed_pages(wiki_root: Path, parsed_map: dict[Path, ParsedPage] | Non
         except (OSError, UnicodeDecodeError) as exc:
             raise OpsError(f"cannot read {p}: {exc}") from exc
     return out
-
-
-def strip_referenced_by(
-    wiki_root: Path, *, parsed_map: dict[Path, ParsedPage] | None = None
-) -> tuple[dict[Path, str], int]:
-    """Remove generated '## Referenced by' blocks from entity pages (backlinks served via wiki_lookup.py)."""
-    pages = _load_parsed_pages(wiki_root, parsed_map)
-    changed: dict[Path, str] = {}
-    for page, parsed in pages.items():
-        if parsed.fm_error:
-            raise OpsError(f"malformed frontmatter in {page}: {parsed.fm_error}")
-        if not parsed.section_spans("Referenced by"):
-            continue
-        cleaned = canonical_authored_text(parsed.text)
-        if cleaned != parsed.text:
-            changed[page] = cleaned
-    return changed, len(pages)
 
 
 def append_log_entry(
@@ -422,9 +404,6 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--set-summary", nargs=2, action="append", default=[], metavar=("RELPATH", "SUMMARY"))
         if name == "sync":
             p.add_argument("--lint", action="store_true")
-    bl = sub.add_parser("backlinks")
-    bl.add_argument("slug", nargs="?", default=None, help="Show inbound links for slug (omit to strip legacy blocks)")
-    bl.add_argument("--repo-root", type=Path, default=Path.cwd())
     la = sub.add_parser("log-append")
     la.add_argument("--type", required=True, dest="entry_type")
     la.add_argument("--title", required=True)
@@ -471,17 +450,6 @@ def main(argv: list[str] | None = None) -> int:
         wiki_root = root / "wiki"
         if not wiki_root.exists():
             raise OpsError(f"'wiki/' not found in {root}")
-        if args.command == "backlinks":
-            if args.slug:
-                import wiki_lookup
-
-                print(wiki_lookup.lookup_wiki_backlinks(root, args.slug), end="")
-                return 0
-            changed, total = strip_referenced_by(wiki_root)
-            for page, text in sorted(changed.items()):
-                atomic_write_bytes(page, text.encode("utf-8"), mode=0o644)
-            print(f"Stripped legacy '## Referenced by' blocks: processed {total} pages; changed {len(changed)}.")
-            return 0
         if args.check and args.set_summary:
             ap.error("--check and --set-summary cannot be combined")
         overrides = dict(args.set_summary)
@@ -489,16 +457,6 @@ def main(argv: list[str] | None = None) -> int:
             return _run_index(root, check=args.check, overrides=overrides)
 
         parsed_map = _load_parsed_pages(wiki_root)
-        changed, total = strip_referenced_by(wiki_root, parsed_map=parsed_map)
-        if args.check:
-            if changed:
-                print(f"Legacy '## Referenced by' blocks present on {len(changed)} page(s).", file=sys.stderr)
-                return 1
-        elif changed:
-            for page, text in sorted(changed.items()):
-                atomic_write_bytes(page, text.encode("utf-8"), mode=0o644)
-                parsed_map[page] = ParsedPage(page, text)
-            print(f"Cleaned legacy backlinks on {len(changed)} of {total} page(s).")
         rc = _run_index(root, check=args.check, overrides=overrides, parsed_map=parsed_map)
         if rc != 0 or not args.lint:
             return rc
@@ -510,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
             os.chdir(root)
             rel_parsed = {p.relative_to(root): pp for p, pp in parsed_map.items()}
             t1, _, _ = lint.run_tier1_lint(
-                sorted(rel_parsed), provenance_view="live", parsed_pages=rel_parsed, use_raw_cache=True
+                sorted(rel_parsed), provenance_view="live", parsed_pages=rel_parsed
             )
         finally:
             os.chdir(old_cwd)

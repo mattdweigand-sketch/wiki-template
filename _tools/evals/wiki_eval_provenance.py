@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,12 +144,13 @@ class ProvenanceTests(unittest.TestCase):
             self.assertTrue(any("must be kebab-case" in i for i in staged))
             self.assertFalse(any("wiki/sources/item-one.md: missing" in i for i in staged))
 
-    def test_register_source_artifact_and_cached_digests(self) -> None:
+    def test_register_source_artifact_and_full_hash_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             _seed(root)
             extra = b"second raw artifact payload\n"
-            (root / "raw/notes/second.md").write_bytes(extra)
+            second = root / "raw/notes/second.md"
+            second.write_bytes(extra)
             (root / "wiki/sources/item-two.md").write_text(
                 "---\ntitle: Item Two\ntype: source\nsource_type: notes\ncreated: 2026-05-02\nupdated: 2026-05-02\n"
                 "sources: [raw/notes/second.md]\ntags: [t]\nconfidence: high\n---\nBody.\n",
@@ -157,11 +159,16 @@ class ProvenanceTests(unittest.TestCase):
             entry = wp.register_source_artifact(root, "wiki/sources/item-two.md")
             self.assertEqual(entry["source_slug"], "item-two")
             self.assertEqual(entry["captured_at"], "2026-05-02")
-            self.assertEqual(wp.validate_live_provenance(root, use_cache=True), ())
-            self.assertTrue((root / wp.RAW_DIGEST_CACHE_REL).is_file())
-            # Mutating raw file invalidates mtime+size cache and fails validation
-            (root / "raw/notes/second.md").write_bytes(b"tampered longer payload!\n")
-            self.assertTrue(any("differs from manifest" in i for i in wp.validate_live_provenance(root, use_cache=True)))
+            # Manifest is written as canonical multi-line sorted JSON
+            manifest_text = (root / wp.MANIFEST_PATH).read_text(encoding="utf-8")
+            self.assertGreater(len(manifest_text.splitlines()), 10)
+            self.assertEqual(manifest_text, json.dumps(json.loads(manifest_text), indent=2, sort_keys=True) + "\n")
+            self.assertEqual(wp.validate_live_provenance(root), ())
+            # Same-size 1-byte mutation with preserved mtime is caught (no stale mtime+size cache blind spot)
+            st = second.stat()
+            second.write_bytes(b"Second raw artifact payload\n")
+            os.utime(second, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertTrue(any("differs from manifest" in i for i in wp.validate_live_provenance(root)))
 
             # Duplicate raw file across slugs is rejected
             (root / "wiki/sources/item-dup.md").write_text(

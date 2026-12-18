@@ -18,7 +18,7 @@ SUITES: dict[str, list[str]] = {
     "backup": [sys.executable, "_tools/evals/wiki_eval_backup.py"],
     "ops": [sys.executable, "_tools/evals/wiki_eval_ops.py"],
     "lookup": [sys.executable, "_tools/evals/wiki_eval_lookup.py"],
-    "tier1": [sys.executable, "_tools/lint.py", "--tier1", "--full-hash"],
+    "tier1": [sys.executable, "_tools/lint.py", "--tier1"],
 }
 
 FULL_PROFILE = "full"

@@ -43,7 +43,6 @@ class PageFacts(TypedDict):
     fm: dict[str, str]
     freshness: date | None
     tokens: set[str]
-    words: int
     body_links: bool
     source_items: list[str]
 
@@ -82,7 +81,6 @@ class Tier2Context:
                 "fm": fm,
                 "freshness": max(dates) if dates else None,
                 "tokens": {w for w in _TOKEN_WORD_RE.findall(cleaned) if len(w) >= 4 and w not in STOPWORDS},
-                "words": len(re.findall(r"\w+", ab)),
                 "body_links": bool(LINK_RE.search(ab)),
                 "source_items": parsed.source_items,
             }
@@ -181,10 +179,6 @@ def _sig_near_duplicate(ctx: Tier2Context) -> SignalResult:
 
 def _sig_uncited(ctx: Tier2Context) -> SignalResult:
     return sorted(str(p.relative_to(WIKI_ROOT)) for p in ctx.pages if p.parent.name != "sources" and not ctx.data[p]["source_items"] and not ctx.data[p]["body_links"]), 0
-
-
-def _sig_thin(ctx: Tier2Context) -> SignalResult:
-    return sorted(f"{p.relative_to(WIKI_ROOT)} ({ctx.data[p]['words']}w)" for p in ctx.pages if ctx.data[p]["words"] < 80), 0
 
 
 def _sig_confidence_upgrade(ctx: Tier2Context) -> SignalResult:
@@ -336,7 +330,6 @@ TIER2_SIGNALS: tuple[tuple[str, str, Callable[[Tier2Context], SignalResult]], ..
     ("orphans", "orphans (no inbound links)", _sig_orphans),
     ("near_duplicate", "near-duplicate pairs (prefer updating over creating)", _sig_near_duplicate),
     ("uncited", "uncited (no sources, no body links)", _sig_uncited),
-    ("thin", "thin pages (<80 words)", _sig_thin),
     ("confidence_upgrade", "confidence:low with >=2 inbound (upgrade?)", _sig_confidence_upgrade),
     ("missing_related", "missing cross-refs (link profiles >=50% overlapping, not linked)", _sig_missing_related),
     ("unconsumed_sources", "source pages not consumed by any non-source entity page", _sig_unconsumed_sources),

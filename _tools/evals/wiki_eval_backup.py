@@ -28,11 +28,11 @@ def _seed_exportable_repo(root: Path) -> None:
     (root / "deliverables/.gitkeep").write_text("", encoding="utf-8")
     (root / "_tools").mkdir()
     (root / "_tools/.gitkeep").write_text("", encoding="utf-8")
-    (root / "workflows/ingest").mkdir(parents=True)
-    (root / "workflows/ingest/CONTEXT.md").write_text("# Ingest\n", encoding="utf-8")
+    (root / "workflows").mkdir(parents=True)
+    (root / "workflows/ingest.md").write_text("# Ingest\n", encoding="utf-8")
     (root / ".agents/skills/wiki-ingest").mkdir(parents=True)
     (root / ".agents/skills/wiki-ingest/SKILL.md").write_text(
-        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nRead `AGENTS.md`, then `wiki/domain.md`, then `workflows/ingest/CONTEXT.md`.\n',
+        '---\nname: wiki-ingest\ndescription: "Ingest"\n---\nFollow `AGENTS.md` and `workflows/ingest.md`.\n',
         encoding="utf-8",
     )
     (root / "_meta").mkdir(parents=True)
@@ -111,9 +111,27 @@ class BackupTests(unittest.TestCase):
             with self.assertRaises(backup.BackupError):
                 backup.upload_and_verify(zip_file, target, nbytes + 1, md5, str(fake_rclone))
 
+            bad_rclone = base / "bad-rclone"
+            bad_rclone.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                "  copyto) exit 0 ;;\n"
+                '  lsl) echo "not-a-number 2026-12-12" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            bad_rclone.chmod(stat.S_IRWXU)
+            with self.assertRaises(backup.BackupError):
+                backup.upload_and_verify(zip_file, target, nbytes, md5, str(bad_rclone))
+
             rpath = base / "receipt.json"
             backup.write_receipt(rpath, nbytes, sha, target)
             self.assertEqual(backup.receipt_status(rpath)[0], "fresh")
+            legacy_rpath = base / "legacy-receipt.json"
+            legacy_data = json.loads(rpath.read_text("utf-8"))
+            legacy_data["destination_id"] = legacy_data.pop("destination")
+            legacy_rpath.write_text(json.dumps(legacy_data), encoding="utf-8")
+            self.assertEqual(backup.receipt_status(legacy_rpath)[0], "fresh")
 
     def test_empty_dirs_v3_dot_restored_registries_and_symlink_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
