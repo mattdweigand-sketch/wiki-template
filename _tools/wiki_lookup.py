@@ -318,7 +318,7 @@ def _select_section_snippets(
 ) -> dict[str, tuple[int, int, str, str]]:
     if not selected:
         return {}
-    rels = [str(doc["rel"]) for doc in selected]
+    rels = list(dict.fromkeys(str(doc["rel"]) for doc in selected))
     ph = ",".join("?" for _ in rels)
     by_rel: dict[str, list[tuple[int, str, int, int, str]]] = {}
     for rel, raw_idx, heading, st, en, body in conn.execute(
@@ -326,6 +326,8 @@ def _select_section_snippets(
         rels,
     ):
         by_rel.setdefault(str(rel), []).append((int(raw_idx), str(heading), int(st), int(en), str(body)))
+    if not by_rel:
+        return {str(doc["rel"]): (1, 1, str(doc["title"]), str(doc["title"])) for doc in selected}
 
     h_hits: dict[tuple[str, int], int] = {}
     t_hits: dict[tuple[str, int], int] = {}
@@ -488,12 +490,13 @@ def _score_and_rank_docs(
 
         if is_dep:
             score *= 0.70 if (hdr_coverage >= 0.5 or stem_covered) else 0.22
-        elif is_source and not folder:
+        if is_source and not folder:
             score *= 0.42
-        elif is_meta:
-            score *= 1.15
-        elif freshness == "current-state":
-            score *= 1.25
+        elif not is_dep:
+            if is_meta:
+                score *= 1.15
+            elif freshness == "current-state":
+                score *= 1.25
         scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title}))
 
     scored.sort(key=lambda item: (-item[0], item[1]["rel"]))

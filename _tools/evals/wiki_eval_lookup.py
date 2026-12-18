@@ -367,33 +367,49 @@ class LookupTests(unittest.TestCase):
             after_stat = (db_path.stat().st_ino, db_path.stat().st_mtime_ns)
             self.assertEqual(before_stat, after_stat)
 
-            # 5. Source page with full title match must not outrank current-state entity owner on whole-wiki query,
-            #    while explicit --folder sources still surfaces it cleanly
+            # 5. Source page with full title/stem match must not outrank current-state entity owner on whole-wiki query,
+            #    deprecated source must always rank below identical active source, and --folder sources ranks active source #1
             (root / "wiki/concepts/benefits-profile.md").write_text(
-                "---\ntitle: Benefits Profile\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-                "sources: [dental-plan-renewal-2026]\ntags: [benefits, dental]\nauthority_freshness: current-state\n"
-                "confidence: high\nagent_use_cases:\n  - checking active dental plan coverage\n---\n"
-                "## Dental Plan\n\nActive dental plan policy is Acme Dental PPO.\n",
+                "---\ntitle: Employee Profile\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [dental-plan]\ntags: [benefits]\nauthority_freshness: current-state\n"
+                "confidence: high\nagent_use_cases:\n  - checking active employee benefits\n---\n"
+                "## Overview\n\nPrimary employee profile covering leave, payroll, equipment, and insurance policies.\n\n"
+                "## Dental Plan\n\nActive dental plan policy is Acme Dental PPO under group #4401.\n",
                 encoding="utf-8",
             )
-            (root / "wiki/sources/dental-plan-renewal-2026.md").write_text(
-                "---\ntitle: Dental Plan Renewal 2026\ntype: source\nsource_type: statement\n"
+            (root / "wiki/sources/dental-plan.md").write_text(
+                "---\ntitle: Dental Plan\ntype: source\nsource_type: statement\n"
                 "created: 2026-05-01\nupdated: 2026-05-01\nsources: [experience: self]\n"
-                "tags: [dental]\nconfidence: high\n---\n"
+                "tags: [benefits]\nconfidence: high\n---\n"
+                "Annual dental plan renewal statement.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/sources/dental-plan-2025.md").write_text(
+                "---\ntitle: Dental Plan\ntype: source\nsource_type: statement\n"
+                "created: 2025-05-01\nupdated: 2025-05-01\nsources: [experience: self]\n"
+                "authority_freshness: deprecated\ntags: [benefits]\nconfidence: high\n---\n"
                 "Annual dental plan renewal statement.\n",
                 encoding="utf-8",
             )
             out_owner = wiki_lookup.lookup_wiki_query(root, "dental plan", limit=5)
-            self.assertEqual(_extract_ranked_paths("query", out_owner)[0], "wiki/concepts/benefits-profile.md")
+            owner_paths = _extract_ranked_paths("query", out_owner)
+            self.assertEqual(owner_paths[0], "wiki/concepts/benefits-profile.md")
+            self.assertLess(
+                owner_paths.index("wiki/sources/dental-plan.md"),
+                owner_paths.index("wiki/sources/dental-plan-2025.md"),
+            )
             out_src = wiki_lookup.lookup_wiki_query(root, "dental plan", folder="sources", limit=3)
-            self.assertEqual(_extract_ranked_paths("query", out_src)[0], "wiki/sources/dental-plan-renewal-2026.md")
+            src_paths = _extract_ranked_paths("query", out_src)
+            self.assertEqual(src_paths[0], "wiki/sources/dental-plan.md")
+            self.assertEqual(src_paths[1], "wiki/sources/dental-plan-2025.md")
 
             # 6. Partial alias hit in another page's title ("home" vs "house") must not beat dedicated equipment owner
+            #    when both pages match all query terms
             (root / "wiki/concepts/home-operations.md").write_text(
                 "---\ntitle: Home Operations\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
                 "sources: [experience: self]\ntags: [home, ops]\nauthority_freshness: current-state\nconfidence: high\n"
                 "agent_use_cases:\n  - home operations routines\n---\n"
-                "Check house shutoff valves and seasonal water drainage checklists; heating reminders live in mechanical.\n",
+                "Check house shutoff valves, seasonal hot water drainage checklists, and heating reminders.\n",
                 encoding="utf-8",
             )
             (root / "wiki/concepts/mechanical-systems.md").write_text(
@@ -408,6 +424,17 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(hw_paths[0], "wiki/concepts/mechanical-systems.md")
             self.assertIn("Hot Water Heater", out_hw)
             self.assertIn("Condensing tankless gas unit", out_hw)
+
+            # 7. Batched section snippet selection handles a frontmatter-only (0-section) doc alongside multi-section docs
+            (root / "wiki/concepts/stub-plumbing.md").write_text(
+                "---\ntitle: Stub Plumbing Hot Water House Heating\ntype: concept\ncreated: 2026-05-01\n"
+                "updated: 2026-05-01\nsources: [experience: self]\ntags: [plumbing, heating]\nconfidence: high\n"
+                "agent_use_cases:\n  - stub\n---\n",
+                encoding="utf-8",
+            )
+            out_mix = wiki_lookup.lookup_wiki_query(root, "What heats the hot water at my house?", limit=5)
+            self.assertIn("wiki/concepts/stub-plumbing.md:1-1 | Stub Plumbing Hot Water House Heating | Stub Plumbing Hot Water House Heating", out_mix)
+            self.assertIn("Condensing tankless gas unit", out_mix)
 
     def test_cache_invalidates_on_file_edit_and_handles_percent_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
