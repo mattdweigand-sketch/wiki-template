@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Unified wiki maintenance operations: sync, index, log-append, rotate-log, review-due."""
+"""Unified wiki maintenance operations: sync, log-append, rotate-log, review-due."""
 
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -177,7 +176,7 @@ def _parse_existing_index(
     order: dict[str, list[str]] = {f: [] for f in folder_types}
     summaries: dict[str, str] = {}
     for line in lines[first_idx or 0 :]:
-        if (m := ENTITY_ROW_RE.match(line)):
+        if m := ENTITY_ROW_RE.match(line):
             rel = m.group(1).strip()
             parts = rel.split("/")
             if len(parts) == 2 and parts[0] in folder_types and rel not in summaries:
@@ -270,21 +269,42 @@ def _pick_archive_path(root: Path, base_rel: Path, candidate_text: str) -> Path:
     idx = 1
     while True:
         rel = base_rel if idx == 1 else base_rel.with_name(f"{base_rel.stem}-{idx}.md")
-        full = root / rel
+        try:
+            canon = resolve_repo_path(rel.as_posix(), repo_root=root, allowed_prefixes=("wiki/_archive",), must_exist=False)
+        except RepoPathError as exc:
+            raise OpsError(str(exc)) from exc
+        full = root / canon
         if not full.exists() or (full.is_file() and full.read_text(encoding="utf-8") == candidate_text):
-            return rel
+            return Path(canon)
         idx += 1
 
 
+def _rotation_entry_lines(
+    rot_date: str, oldest: str, newest: str, arch_rel: Path, before: int, after: int, moved: int, kept: int, needs_blank: bool
+) -> list[str]:
+    return [
+        *(["\n"] if needs_blank else []),
+        "---\n", "\n",
+        f"## [{rot_date}] maintenance | Log rotation\n",
+        f"Archived range: {oldest} through {newest} to {arch_rel.as_posix()}.\n",
+        f"Line delta: wiki/log.md {before} lines -> {after} lines.\n",
+        f"Entries archived: {moved}. Entries retained: {kept}.\n",
+        "Verification: wiki_ops.py rotate-log completed; rerun lint after rotation.\n",
+    ]
+
+
 def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> RotationPlan:
+    resolved_root = root.resolve()
     max_useful = LOG_ROTATION_WARN_LINES - MIN_HEADROOM
     if not 1 <= target_lines < max_useful or parse_iso_date(rotation_date) is None:
         raise OpsError(f"invalid --target-lines (1..{max_useful - 1}) or --date (YYYY-MM-DD)")
-    log_path = root / LOG_PATH
-    if not log_path.is_file():
-        raise OpsError(f"{LOG_PATH} does not exist")
-    log_text = log_path.read_text(encoding="utf-8")
-    raw_lines = markdown_lines(log_text)
+    try:
+        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki",))
+    except RepoPathError as exc:
+        raise OpsError(str(exc)) from exc
+    if any((resolved_root / d).is_symlink() for d in ("wiki/_archive", ARCHIVE_DIR.as_posix())):
+        raise OpsError("symlink not permitted in log archive ancestry")
+    raw_lines = markdown_lines(log_text := (resolved_root / canon_log).read_text(encoding="utf-8"))
     if len(raw_lines) <= target_lines:
         return RotationPlan(True, len(raw_lines), len(raw_lines), target_lines)
 
@@ -292,7 +312,6 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     starts = [i for i, ml in enumerate(masked_lines) if parse_log_entry_date(ml) is not None]
     if len(starts) < 2:
         raise OpsError("fewer than two recognized log entries; cannot rotate while retaining newest")
-    header = raw_lines[: starts[0]]
     entries: list[tuple[str, list[str]]] = []
     for pos, start in enumerate(starts):
         el = list(raw_lines[start : starts[pos + 1] if pos + 1 < len(starts) else len(raw_lines)])
@@ -302,11 +321,20 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
         assert ed is not None
         entries.append((ed, el))
 
-    kept_total = sum(len(el) for _, el in entries)
-    new_hdr_len = len(header) + 2 + int(bool(header and header[-1].strip()))
+    new_hdr_base = list(raw_lines[: starts[0]])
+    if new_hdr_base and new_hdr_base[-1].strip():
+        if not new_hdr_base[-1].endswith(("\n", "\r")):
+            new_hdr_base[-1] += "\n"
+        new_hdr_base.append("\n")
     needs_blank = not (entries[-1][1] and entries[-1][1][-1].strip() == "")
-    rot_len = 8 if needs_blank else 7
-    cut = next((c for c in range(1, len(entries)) if (kept_total := kept_total - len(entries[c - 1][1])) >= 0 and new_hdr_len + kept_total + rot_len <= target_lines), None)
+    rot_len = len(_rotation_entry_lines(rotation_date, "", "", ARCHIVE_DIR / "x.md", 0, 0, 0, 0, needs_blank))
+    kept_total = sum(len(el) for _, el in entries)
+    cut: int | None = None
+    for idx in range(1, len(entries)):
+        kept_total -= len(entries[idx - 1][1])
+        if len(new_hdr_base) + 2 + kept_total + rot_len <= target_lines:
+            cut = idx
+            break
     if cut is None:
         raise OpsError("cannot rotate under target while retaining newest entry; raise --target-lines")
 
@@ -321,35 +349,33 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     if len(arch_lines) >= 2 and arch_lines[-2].strip() == "---" and arch_lines[-1].strip() == "":
         arch_lines.pop()
     arch_text = "".join(arch_lines)
-    arch_rel = _pick_archive_path(root, ARCHIVE_DIR / f"{oldest}-to-{newest}.md", arch_text)
-
-    new_hdr = list(header)
-    if new_hdr and new_hdr[-1].strip():
-        if not new_hdr[-1].endswith(("\n", "\r")):
-            new_hdr[-1] += "\n"
-        new_hdr.append("\n")
-    new_hdr.extend([f"Archived entries: {oldest} to {newest} -> {arch_rel.as_posix()}.\n", "\n"])
+    arch_rel = _pick_archive_path(resolved_root, ARCHIVE_DIR / f"{oldest}-to-{newest}.md", arch_text)
+    new_hdr = [*new_hdr_base, f"Archived entries: {oldest} to {newest} -> {arch_rel.as_posix()}.\n", "\n"]
     kept_flat = [line for _, el in kept for line in el]
     after = len(new_hdr) + len(kept_flat) + rot_len
-    rot_lines = [
-        *(["\n"] if needs_blank else []),
-        "---\n", "\n",
-        f"## [{rotation_date}] maintenance | Log rotation\n",
-        f"Archived range: {oldest} through {newest} to {arch_rel.as_posix()}.\n",
-        f"Line delta: wiki/log.md {len(raw_lines)} lines -> {after} lines.\n",
-        f"Entries archived: {len(moved)}. Entries retained: {len(kept)}.\n",
-        "Verification: wiki_ops.py rotate-log completed; rerun lint after rotation.\n",
-    ]
-    return RotationPlan(False, len(raw_lines), after, target_lines, root / arch_rel, arch_text, "".join(new_hdr + kept_flat + rot_lines))
+    rot_lines = _rotation_entry_lines(rotation_date, oldest, newest, arch_rel, len(raw_lines), after, len(moved), len(kept), needs_blank)
+    return RotationPlan(False, len(raw_lines), after, target_lines, resolved_root / arch_rel, arch_text, "".join(new_hdr + kept_flat + rot_lines))
 
 
 def apply_rotation_plan(root: Path, plan: RotationPlan) -> None:
     if plan.no_op:
         return
+    resolved_root = root.resolve()
     assert plan.archive_path is not None
-    if not plan.archive_path.exists():
-        atomic_write_bytes(plan.archive_path, plan.archive_text.encode("utf-8"), mode=0o644)
-    atomic_write_bytes(root / LOG_PATH, plan.live_text.encode("utf-8"), mode=0o644)
+    try:
+        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki",))
+        canon_arch = resolve_repo_path(
+            plan.archive_path.relative_to(resolved_root).as_posix(),
+            repo_root=resolved_root,
+            allowed_prefixes=("wiki/_archive",),
+            must_exist=False,
+        )
+    except (RepoPathError, ValueError) as exc:
+        raise OpsError(str(exc)) from exc
+    arch_file = resolved_root / canon_arch
+    if not arch_file.exists():
+        atomic_write_bytes(arch_file, plan.archive_text.encode("utf-8"), mode=0o644)
+    atomic_write_bytes(resolved_root / canon_log, plan.live_text.encode("utf-8"), mode=0o644)
 
 
 def collect_due_reviews(wiki_root: Path, today: date) -> tuple[list[tuple[int, str, str]], list[tuple[str, str]]]:
@@ -363,7 +389,7 @@ def collect_due_reviews(wiki_root: Path, today: date) -> tuple[list[tuple[int, s
         if parsed.fm_error:
             continue
         rb, invalid = parse_review_by(parsed.fm)
-        rel = str(p.relative_to(wiki_root))
+        rel = p.relative_to(wiki_root).as_posix()
         if invalid is not None:
             bad.append((rel, invalid))
         elif rb is not None and rb <= today:
@@ -397,13 +423,11 @@ def _run_index(root: Path, *, check: bool, overrides: dict[str, str], parsed_map
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
-    for name in ("sync", "index"):
-        p = sub.add_parser(name)
-        p.add_argument("--repo-root", type=Path, default=Path.cwd())
-        p.add_argument("--check", action="store_true")
-        p.add_argument("--set-summary", nargs=2, action="append", default=[], metavar=("RELPATH", "SUMMARY"))
-        if name == "sync":
-            p.add_argument("--lint", action="store_true")
+    sc = sub.add_parser("sync")
+    sc.add_argument("--repo-root", type=Path, default=Path.cwd())
+    sc.add_argument("--check", action="store_true")
+    sc.add_argument("--set-summary", nargs=2, action="append", default=[], metavar=("RELPATH", "SUMMARY"))
+    sc.add_argument("--lint", action="store_true")
     la = sub.add_parser("log-append")
     la.add_argument("--type", required=True, dest="entry_type")
     la.add_argument("--title", required=True)
@@ -416,21 +440,21 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("--date", default=date.today().isoformat())
     rl.add_argument("--repo-root", type=Path, default=Path.cwd(), help=argparse.SUPPRESS)
     rd = sub.add_parser("review-due")
-    rd.add_argument("--root", type=Path, default=Path("wiki"))
+    rd.add_argument("--repo-root", type=Path, default=Path.cwd())
     rd.add_argument("--today", type=_iso_date_arg, default=None)
 
     args = ap.parse_args(argv)
     try:
+        root = args.repo_root.resolve()
         if args.command == "review-due":
             today = args.today or date.today()
-            due, bad = collect_due_reviews(args.root, today)
+            due, bad = collect_due_reviews(root / "wiki", today)
             print(f"Outcome review due as of {today.isoformat()}: {len(due)} page(s)")
             for ov, rel, val in due:
                 print(f"  {rel}  (review_by {val}, {ov} day(s) overdue)")
             for rel, val in bad:
                 print(f"  invalid review_by {rel}: '{val}'")
             return 0
-        root = args.repo_root.resolve()
         if args.command == "log-append":
             entry = append_log_entry(
                 root, entry_type=args.entry_type, title=args.title, fields=args.field, entry_date=args.date
@@ -453,9 +477,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.check and args.set_summary:
             ap.error("--check and --set-summary cannot be combined")
         overrides = dict(args.set_summary)
-        if args.command == "index":
-            return _run_index(root, check=args.check, overrides=overrides)
-
         parsed_map = _load_parsed_pages(wiki_root)
         rc = _run_index(root, check=args.check, overrides=overrides, parsed_map=parsed_map)
         if rc != 0 or not args.lint:
@@ -463,15 +484,9 @@ def main(argv: list[str] | None = None) -> int:
 
         import lint
 
-        old_cwd = Path.cwd()
-        try:
-            os.chdir(root)
-            rel_parsed = {p.relative_to(root): pp for p, pp in parsed_map.items()}
-            t1, _, _ = lint.run_tier1_lint(
-                sorted(rel_parsed), provenance_view="live", parsed_pages=rel_parsed
-            )
-        finally:
-            os.chdir(old_cwd)
+        t1, _, _ = lint.run_tier1_lint(
+            sorted(parsed_map), repo_root=root, provenance_view="live", parsed_pages=parsed_map
+        )
         if t1:
             for chk, page_rel, detail in t1[:25]:
                 print(f"  [{chk}] {page_rel}: {detail}", file=sys.stderr)

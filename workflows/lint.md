@@ -34,13 +34,14 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
 
 Used by Step 3 above and by [`research.md`](research.md). Orchestrator never judges its own claims; dispatch fresh verifier contexts whose output is untrusted under [Trust boundary](../AGENTS.md#trust-boundary). Verifiers check support, overextension, conflation, and mismatch per [Citations & Provenance](../_meta/schema.md#citations--provenance) and [Transcript Evidence Rules](ingest.md#transcript-evidence-rules) (wrong speaker/direction -> `MISMATCH`; wrong timestamp -> `MISMATCH`/`NOT-FOUND`; weaker wording/fewer independent voices -> `OVEREXTENDED`; merged speakers -> `CONFLATED`; unestablished attribution -> `NOT-FOUND`).
 
-1. Write one `plant.json` in the run dir referencing one sampled `claim_id` with an overstated paraphrase (`text` != `line_text`; strict fields: `schema_version: 1`, `plant_id: "plant-01"`, `source_claim_id`, `path`, `line_number`, `cited_slugs`, `text`, `invalid_verdict: "VERIFIED"`). Never write the plant to a wiki page or reveal it to verifiers.
-2. Build 2–3 batches and dispatch each `prompts/batch-NN.md` to one fresh verifier writing strict JSON to `verdicts/batch-NN.json`:
+1. Pick one sampled `claim_id` from `sample.json` and build 2–3 batches with one hidden overstated paraphrase plant (`--plant-claim` + `--plant-text`, which writes `plant.json` deterministically; never write the plant to a wiki page or reveal it to verifiers), then dispatch each `prompts/batch-NN.md` to one fresh verifier writing strict JSON to `verdicts/batch-NN.json`:
    ```bash
-   _tools/wiki-run python3 _tools/wiki_evidence.py batches --run-dir tmp/evidence-check/YYYYMMDD-HHMMSS --batches 3
+   _tools/wiki-run python3 _tools/wiki_evidence.py batches \
+     --run-dir tmp/evidence-check/YYYYMMDD-HHMMSS --batches 3 \
+     --plant-claim <claim-id> --plant-text "<overstated paraphrase>"
    ```
-3. Validate before trusting counts (`STALE SNAPSHOT`, missed plant, altered prompts, or malformed verdicts invalidate the run):
+2. Validate before trusting counts (`STALE SNAPSHOT`, missed plant, altered prompts, or malformed verdicts invalidate the run):
    ```bash
    _tools/wiki-run python3 _tools/wiki_evidence.py verify --run-dir tmp/evidence-check/YYYYMMDD-HHMMSS
    ```
-4. Adjudicate valid-run flags with the user: fix confirmed defects (without hedge inflation), count rejected flags as false positives, and record durable quote-shaped false positives in `wiki/_state/lint-adjudications.json`.
+3. Adjudicate valid-run flags with the user: fix confirmed defects (without hedge inflation), count rejected flags as false positives, and record durable quote-shaped false positives in `wiki/_state/lint-adjudications.json`.

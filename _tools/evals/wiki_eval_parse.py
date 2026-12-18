@@ -26,7 +26,9 @@ from _wiki_parse import (
     ParsedPage,
     canonical_authored_text,
     dangling_slugs,
+    extract_source_tokens,
     markdown_lines,
+    resolve_source_repo_references,
     split_frontmatter,
 )
 
@@ -60,9 +62,38 @@ class ParseAndFsTests(unittest.TestCase):
             '---\ntitle: "unclosed\n---\nbody\n',
             "---\ntitle: a\nno closing fence",
             "---\nsources: [alpha, beta\n---\nbody\n",
+            '---\ntags: ["foo" bar]\n---\nbody\n',
         ):
             with self.assertRaises(FrontmatterError):
                 split_frontmatter(bad)
+
+    def test_frontmatter_comment_links_masked_and_source_tokens_unified(self) -> None:
+        text = (
+            "---\n"
+            "title: X # comment with [[phantom-inline]]\n"
+            "# full comment with [[phantom-line]]\n"
+            "agent_use_cases:\n"
+            '  - "item" # [[phantom-list]]\n'
+            "---\n"
+            "Real [[real-link]].\n"
+        )
+        p = ParsedPage(Path("wiki/concepts/x.md"), text)
+        self.assertEqual(LINK_RE.findall(p.authored_link_view), ["real-link"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "raw/documents").mkdir(parents=True)
+            (root / "raw/documents/doc.md").write_text("hi\n", encoding="utf-8")
+            (root / "raw/documents/doc (2).md").write_text("hi2\n", encoding="utf-8")
+
+            raws, wikis, errs = extract_source_tokens("raw/documents/doc.md (original export)", repo_root=root)
+            self.assertEqual((raws, wikis, errs), (["raw/documents/doc.md"], [], []))
+            refs, rerrs = resolve_source_repo_references("raw/documents/doc.md (original export)", repo_root=root)
+            self.assertEqual((refs, rerrs), ([("raw", "raw/documents/doc.md")], []))
+
+            # Real filename containing parentheses stays intact when present on disk
+            refs2, rerrs2 = resolve_source_repo_references("raw/documents/doc (2).md", repo_root=root)
+            self.assertEqual((refs2, rerrs2), ([("raw", "raw/documents/doc (2).md")], []))
 
     def test_fences_comments_related_and_referenced_by_scoping(self) -> None:
         text = (

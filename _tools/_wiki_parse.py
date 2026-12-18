@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from _fs import HTTP_URL_RE, INTERNAL_WIKI_DIRS, RepoPathError, is_http_url, resolve_repo_path, validate_repo_path
 
 LINK_RE = re.compile(
     r"(?<!\\)\[\[(?:[^\[\]|#/\\]+/)*([^\[\]|#\\]+?)(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
@@ -21,12 +23,19 @@ FACTORY_RULE_PAGES: dict[str, str] = {
     "design-notes": "_meta/design-notes.md",
     "schema": "_meta/schema.md",
 }
-INTERNAL_WIKI_DIRS = frozenset({"_archive", "_state"})
 HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
+TRAILING_HASH_RE = re.compile(r"[ \t]+#+[ \t]*$")
 FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}(?=[^`\r\n]*$)|~{3,})([^\r\n]*)$")
 RAW_REPO_TOKEN_RE = re.compile(r"(?<![-A-Za-z0-9_./:\x00\x5c])raw/[^\s,\]\"')]+")
 WIKI_REPO_TOKEN_RE = re.compile(
     r"(?<![-A-Za-z0-9_./:\x00\x5c])wiki/[^\s,\])]+?\.md(?=$|[\s,\])}>\"'|]|[.;:](?=$|\s))"
+)
+SOURCE_NONSLUG_PREFIX_RE = re.compile(r"^(experience|web|deliverable|source)[:\s]", re.I)
+STATUS_RE = re.compile(r"\*\*Status(?: note)?\s*\((\d{4}-\d{2}-\d{2})\)")
+VOLATILE_STATUS_RE = re.compile(
+    r"\b(still (?:missing|open|pending|owed|outstanding)|remains? open|not yet|tentative(?:ly)?"
+    r"|awaiting|in progress|up in the air|yet to be|to be determined|unresolved|pending)\b",
+    re.IGNORECASE,
 )
 LOG_ENTRY_HEADER_RE = re.compile(
     r"^## (?:(?:\[(?P<bracketed>\d{4}-\d{2}-\d{2})\])|(?P<plain>\d{4}-\d{2}-\d{2}))"
@@ -34,12 +43,13 @@ LOG_ENTRY_HEADER_RE = re.compile(
 )
 
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
-_TRAILING_HASH_RE = re.compile(r"[ \t]+#+[ \t]*$")
 _FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
 _BLOCK_ITEM_RE = re.compile(r"^[ \t]+-\s+(.*)$")
 _TOKEN_JUMP_RE = re.compile(r"(?:^|(?<=[\r\n]))[ ]{0,3}(?:`{3,}|~{3,})[^\r\n]*|<!--|`+")
 _PARA_BREAK_RE = re.compile(r"(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)")
 _NON_EOL_RE = re.compile(r"[^\r\n]")
+_TRAILING_NOTE_RE = re.compile(r"\s+\([^)]*\)\s*$")
+_RAW_OR_WIKI_PREFIX_RE = re.compile(r"(?:raw|wiki)[\\/]", re.I)
 
 
 class FrontmatterError(ValueError):
@@ -155,17 +165,24 @@ def _parse_inline_list(key: str, value: str) -> list[str]:
     val = value.strip()
     if not val.endswith("]"):
         raise FrontmatterError(f"frontmatter inline list for {key} is missing closing ']'")
-    inner = val[1:-1]
+    inner, i, n = val[1:-1], 0, len(val) - 2
     items: list[str] = []
     cur: list[str] = []
-    i, n = 0, len(inner)
     while i < n:
         ch = inner[i]
         if ch in "\"'" and not "".join(cur).strip():
             sc = _scan_quoted(inner, i)
             if sc is None:
                 raise FrontmatterError(f"frontmatter inline list for {key} has mismatched quotes")
-            cur, i = [sc[0]], sc[1]
+            quoted_val, i = sc
+            while i < n and inner[i] in " \t":
+                i += 1
+            if i < n and inner[i] != ",":
+                raise FrontmatterError(f"frontmatter inline list for {key} has trailing characters after quote")
+            if s := quoted_val.strip():
+                items.append(s)
+            cur.clear()
+            i += int(i < n and inner[i] == ",")
             continue
         if ch == ",":
             if s := "".join(cur).strip():
@@ -192,9 +209,13 @@ def _parse_frontmatter(block: str) -> tuple[dict[str, str], dict[str, list[str]]
             if key in fm:
                 raise FrontmatterError(f"duplicate frontmatter key: {key}")
             raw_stripped = _strip_comment(km.group(2))
-            val = _unquote_scalar(key, km.group(2))
-            fm[key] = val
-            lists[key] = _parse_inline_list(key, raw_stripped) if raw_stripped.startswith("[") else ([val] if val else [])
+            if raw_stripped.startswith("["):
+                lists[key] = _parse_inline_list(key, raw_stripped)
+                fm[key] = raw_stripped
+            else:
+                val = _unquote_scalar(key, km.group(2))
+                fm[key] = val
+                lists[key] = [val] if val else []
             cur_key = key
         elif bm := _BLOCK_ITEM_RE.match(line):
             if cur_key is None:
@@ -204,6 +225,24 @@ def _parse_frontmatter(block: str) -> tuple[dict[str, str], dict[str, list[str]]
         elif line[0] not in " \t":
             raise FrontmatterError(f"malformed frontmatter line: {line}")
     return fm, lists
+
+
+def _mask_frontmatter_comments(fm_region: str) -> str:
+    """Replace YAML comment spans inside frontmatter with \\x00 while preserving offsets."""
+    out: list[str] = []
+    for raw_line in markdown_lines(fm_region):
+        line = _strip_eol(raw_line)
+        eol = raw_line[len(line) :]
+        if line.lstrip().startswith("#"):
+            out.append("\x00" * len(line) + eol)
+        elif (m := _FM_KEY_RE.match(line)) or (m := _BLOCK_ITEM_RE.match(line)):
+            idx = 2 if m.re is _FM_KEY_RE else 1
+            vraw = m.group(idx)
+            keep = m.start(idx) + (len(vraw) - len(vraw.lstrip())) + len(_strip_comment(vraw))
+            out.append((line[:keep] + "\x00" * (len(line) - keep) + eol) if keep < len(line) else raw_line)
+        else:
+            out.append(raw_line)
+    return "".join(out)
 
 
 def split_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
@@ -309,6 +348,113 @@ def canonical_authored_text(text: str) -> str:
     return canonical.rstrip("\r\n") + "\n" if canonical else ""
 
 
+def is_nonrepository_source_reference(value: str) -> bool:
+    return bool(SOURCE_NONSLUG_PREFIX_RE.match(value)) or is_http_url(value)
+
+
+def _valid_token(tok: str, prefix: str) -> bool:
+    try:
+        validate_repo_path(tok.rstrip("/") if prefix == "raw" else tok, allowed_prefixes=(prefix,))
+        return True
+    except RepoPathError:
+        return False
+
+
+def extract_source_tokens(
+    item: str,
+    *,
+    available_raw: Collection[str] | None = None,
+    repo_root: Path | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Single source of truth for parsing raw/ and wiki/*.md tokens from one frontmatter sources: item."""
+    if is_nonrepository_source_reference(item):
+        return [], [], []
+    if item.startswith("raw/"):
+        cand = item.rstrip(".,:")
+        exact = (available_raw is not None and cand in available_raw) or (
+            repo_root is not None and _valid_token(cand, "raw") and (repo_root / cand.rstrip("/")).exists()
+        )
+        if not exact and " (" in cand:
+            cand = _TRAILING_NOTE_RE.sub("", cand).rstrip(".,:")
+        return ([cand], [], []) if _valid_token(cand, "raw") else ([], [], [f"unsafe repository path expression in {item!r}"])
+
+    scan = HTTP_URL_RE.sub(lambda m: "\x00" * (m.end() - m.start()), item)
+    raw_matches = list(RAW_REPO_TOKEN_RE.finditer(scan))
+    wiki_matches = list(WIKI_REPO_TOKEN_RE.finditer(scan))
+    safe_spans = [m.span() for m in (*raw_matches, *wiki_matches)]
+    errors: list[str] = []
+    if any(not any(s <= m.start() < e for s, e in safe_spans) for m in _RAW_OR_WIKI_PREFIX_RE.finditer(scan)):
+        errors.append(f"unsafe repository path expression in {item!r}")
+    elif not raw_matches and not wiki_matches and (
+        "/" in scan or "\\" in scan or item.startswith((".", "~")) or (not any(c.isspace() for c in item) and Path(item).suffix)
+    ):
+        errors.append(f"unsafe provenance path expression: {item!r}")
+
+    raw_tokens: list[str] = []
+    wiki_tokens: list[str] = []
+    for tok, prefix, dest in (
+        *((m.group(0).rstrip(".,:"), "raw", raw_tokens) for m in raw_matches),
+        *((m.group(0), "wiki", wiki_tokens) for m in wiki_matches),
+    ):
+        if _valid_token(tok, prefix):
+            dest.append(tok)
+        else:
+            errors.append(f"unsafe repository path expression in {item!r}")
+    return raw_tokens, wiki_tokens, errors
+
+
+def resolve_source_repo_references(item: str, *, repo_root: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    """Extract and resolve raw/ and wiki/*.md provenance paths inside one sources: item."""
+    raw_tokens, wiki_tokens, errors = extract_source_tokens(item, repo_root=repo_root)
+    refs: list[tuple[str, str]] = []
+    for rref in raw_tokens:
+        try:
+            refs.append(("raw", resolve_repo_path(rref.rstrip("/"), repo_root=repo_root, allowed_prefixes=("raw",), require_file=False)))
+        except RepoPathError:
+            errors.append(f"'{rref}' does not exist or is unsafe")
+    for wref in wiki_tokens:
+        try:
+            refs.append(("wiki", resolve_repo_path(wref, repo_root=repo_root, allowed_prefixes=("wiki",))))
+        except RepoPathError:
+            errors.append(f"'{wref}' does not exist or is unsafe")
+    return refs, errors
+
+
+def read_meta(wiki_root: Path, name: str, meta_texts: dict[str, str] | None = None) -> tuple[str | None, str | None]:
+    if meta_texts is not None and name in meta_texts:
+        return meta_texts[name], None
+    path = wiki_root / f"{name}.md"
+    if not path.exists():
+        return None, None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"cannot read UTF-8: {exc}"
+    if meta_texts is not None:
+        meta_texts[name] = text
+    return text, None
+
+
+def normalize_quote(text: str) -> str:
+    for a, b in (("’", "'"), ("‘", "'"), ("“", '"'), ("”", '"'), ("—", " "), ("–", " ")):
+        text = text.replace(a, b)
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]+", " ", text.lower())).strip()
+
+
+def glossary_entry_lines(glossary_text: str | None) -> Iterator[tuple[str, str]]:
+    if glossary_text is None:
+        return
+    term: str | None = None
+    for raw in markdown_lines(authored_body_view(glossary_text)):
+        line = raw.rstrip("\r\n")
+        if line.startswith("### "):
+            term = line[4:].strip()
+        elif line.startswith(("# ", "## ")):
+            term = None
+        elif term is not None:
+            yield term, line
+
+
 def dangling_slugs(text: str, valid_slugs: Collection[str]) -> list[str]:
     return [s for s in LINK_RE.findall(ParsedPage(Path("<mem>"), text).authored_link_view) if not s.endswith("/") and s not in valid_slugs]
 
@@ -370,7 +516,7 @@ class ParsedPage:
             offset = 0
             for line in markdown_lines(self.masked):
                 if m := HEADING_RE.match(_strip_eol(line)):
-                    hs.append((offset, len(m.group(1)), _TRAILING_HASH_RE.sub("", m.group(2)).strip().casefold()))
+                    hs.append((offset, len(m.group(1)), TRAILING_HASH_RE.sub("", m.group(2)).strip().casefold()))
                 offset += len(line)
             self._headings = hs
         return self._headings
@@ -396,7 +542,7 @@ class ParsedPage:
     def authored_link_view(self) -> str:
         if self._link_view is None:
             off = 0 if self.fm_error else self._body_offset
-            combined = self.text[:off] + self.masked[off:] if off else self.masked
+            combined = _mask_frontmatter_comments(self.text[:off]) + self.masked[off:] if off else self.masked
             self._link_view = _splice(combined, self.section_spans("Referenced by")).replace("\x00", " ")
         return self._link_view
 

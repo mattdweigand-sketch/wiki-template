@@ -2,7 +2,7 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Design Notes
@@ -11,7 +11,7 @@ Durable reasons for the live wiki design.
 
 ## Factory apart from product (ICM layout)
 
-`AGENTS.md` is the sole Layer-0 entry catalog and task router (retiring the duplicate root `CONTEXT.md`). Factory references and static JSON schemas live in `_meta/` (with cross-referencing, lookup, and approval-gate contracts consolidated into `_meta/schema.md`), copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and flat task contracts live in `workflows/`. Mutable corpus ledgers live inside the product under `wiki/_state/`, rotated log slices live under `wiki/_archive/`, and runtime locks/caches/scratch stay in gitignored `tmp/`.
+`AGENTS.md` is the sole Layer-0 entry catalog and task router (retiring the duplicate root `CONTEXT.md`). Factory references and static JSON schemas live in `_meta/` (with cross-referencing, lookup, and approval-gate contracts consolidated into `_meta/schema.md`), copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and flat task contracts live in `workflows/`. Mutable corpus ledgers live inside the product under `wiki/_state/`, rotated log slices live under `wiki/_archive/`, and runtime caches/scratch stay in gitignored `tmp/`.
 
 ## Ready-to-use clone
 
@@ -49,4 +49,4 @@ Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slu
 
 ## SQLite FTS5 search and live evals
 
-`_tools/wiki_lookup.py` (`query`, `index`, `glossary`, `backlinks`) maintains an auto-invalidated SQLite FTS5 index (`tmp/wiki-search.sqlite`) with BM25 ranking, Porter stemming, and bidirectional alias expansion from `_meta/aliases.json`. `_tools/wiki-run` enforces Python 3.13+ execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.
+`_tools/wiki_lookup.py` (`query`, `glossary`, `backlinks`) maintains an auto-invalidated SQLite FTS5 index (`tmp/wiki-search.sqlite`) with BM25 ranking, Porter-stemmed section highlighting, and bidirectional alias expansion from `_meta/aliases.json`. `_tools/wiki-run` enforces Python 3.13+ execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.

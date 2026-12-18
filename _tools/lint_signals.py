@@ -6,21 +6,22 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from datetime import date
-from itertools import combinations
 from pathlib import Path
 from typing import Any, TypedDict
 
 from _fs import LOG_ROTATION_WARN_BYTES, LOG_ROTATION_WARN_LINES, parse_iso_date, parse_review_by
-from _wiki_parse import LINK_RE, ParsedPage, authored_body_view, markdown_lines, parse_log_entry_type
-from lint import (
+from _wiki_parse import (
+    LINK_RE,
     STATUS_RE,
     VOLATILE_STATUS_RE,
-    WIKI_ROOT,
-    Adjudications,
+    ParsedPage,
+    authored_body_view,
     glossary_entry_lines,
+    markdown_lines,
     normalize_quote,
+    parse_log_entry_type,
     read_meta,
-    source_repo_references,
+    resolve_source_repo_references,
 )
 
 SYNTHESIS_BURST_THRESHOLD = 8
@@ -29,68 +30,65 @@ QUOTED_CITATION_RE = re.compile(
     r'["“]((?:(?!\n[ \t]*\n)[^"“”]){20,}?)["”]\s*\((?:own[^)]*?, )?source[sd]?:?\s*([^)]*\[\[[^)]*)\)',
     re.IGNORECASE,
 )
-STOPWORDS = frozenset({
-    "the", "and", "that", "this", "with", "from", "into", "your", "you", "are", "for", "not", "but",
-    "what", "when", "where", "which", "they", "them", "then", "than", "have", "has", "had", "was",
-    "were", "will", "would", "can", "could", "should", "its", "it's", "their", "these", "those",
-    "there", "here", "page", "pages", "wiki", "type", "tags",
-})
-_TOKEN_STRIP_RE = re.compile(r"[`*#|>_\-\[\]()]")
-_TOKEN_WORD_RE = re.compile(r"[a-z][a-z0-9']+")
+_OWN_FRAMING_RE = re.compile(r"\bown\b[^()]*\bframing\b", re.IGNORECASE)
+
+Adjudications = dict[str, set[Any]]
+SignalResult = tuple[Sequence[str], int]
 
 
 class PageFacts(TypedDict):
     fm: dict[str, str]
     freshness: date | None
-    tokens: set[str]
     body_links: bool
     source_items: list[str]
-
-
-Tier2Item = str | tuple[float, str, str] | tuple[float, int, str, str]
-SignalResult = tuple[Sequence[Tier2Item], int]
 
 
 class Tier2Context:
     def __init__(
         self,
+        repo_root: Path,
         pages: list[Path],
         adjudicated: Adjudications,
         *,
         parsed_pages: dict[Path, ParsedPage] | None = None,
         meta_texts: dict[str, str] | None = None,
     ) -> None:
-        self.pages = pages
+        self.repo_root = repo_root.resolve()
+        self.wiki_root = self.repo_root / "wiki"
+        self.pages = [p if p.is_absolute() else (self.repo_root / p) for p in pages]
         self.data: dict[Path, PageFacts] = {}
-        self.inbound: dict[Path, int] = {p: 0 for p in pages}
+        self.inbound: dict[Path, int] = {p: 0 for p in self.pages}
         self.outbound: dict[Path, set[str]] = {}
-        self.parsed_pages = dict(parsed_pages) if parsed_pages else {}
+        self.parsed_pages: dict[Path, ParsedPage] = {
+            (k if k.is_absolute() else (self.repo_root / k)): v for k, v in (parsed_pages or {}).items()
+        }
         self.meta_texts = meta_texts
         self.adj = adjudicated
         self.adj_used: Adjudications = {k: set() for k in adjudicated}
 
-        for p in pages:
+        for p in self.pages:
             parsed = self.parsed_pages.get(p) or ParsedPage(p, p.read_text("utf-8"))
             self.parsed_pages[p] = parsed
             fm, ab = parsed.fm or {}, parsed.evidentiary_view
             status_dates = [d for v in STATUS_RE.findall(parsed.authored_link_view) if (d := parse_iso_date(v))]
             updated = parse_iso_date(fm["updated"]) if fm.get("updated") else None
             dates = [d for d in (updated, max(status_dates) if status_dates else None) if d is not None]
-            cleaned = _TOKEN_STRIP_RE.sub(" ", LINK_RE.sub(" ", ab)).lower()
             self.data[p] = {
                 "fm": fm,
                 "freshness": max(dates) if dates else None,
-                "tokens": {w for w in _TOKEN_WORD_RE.findall(cleaned) if len(w) >= 4 and w not in STOPWORDS},
                 "body_links": bool(LINK_RE.search(ab)),
                 "source_items": parsed.source_items,
             }
             self.outbound[p] = set(LINK_RE.findall(parsed.authored_link_view))
 
-        stems = {p.stem: p for p in pages}
-        for p in pages:
+        stems = {p.stem: p for p in self.pages}
+        for p in self.pages:
             for slug in self.outbound[p]:
                 if slug in stems and stems[slug] is not p:
                     self.inbound[stems[slug]] += 1
+
+    def rel(self, page: Path) -> str:
+        return page.relative_to(self.wiki_root).as_posix()
 
     def suppress(self, category: str, key: Any) -> bool:
         if key in self.adj[category]:
@@ -100,14 +98,18 @@ class Tier2Context:
 
 
 def _sig_quote_mismatch(ctx: Tier2Context) -> SignalResult:
-    by_stem, root = {p.stem: p for p in ctx.pages}, Path.cwd().resolve()
+    by_stem = {p.stem: p for p in ctx.pages}
     slug_cache: dict[str, list[str]] = {}
     raw_cache: dict[str, list[str]] = {}
 
     def raw_hs(canon: str) -> list[str]:
         if canon not in raw_cache:
-            rp = root.joinpath(*canon.split("/"))
-            targets = [rp] if rp.is_file() else (sorted(p for p in rp.rglob("*") if p.is_file() and not p.is_symlink()) if rp.is_dir() else [])
+            rp = ctx.repo_root.joinpath(*canon.split("/"))
+            targets = (
+                [rp]
+                if rp.is_file()
+                else (sorted(p for p in rp.rglob("*") if p.is_file() and not p.is_symlink()) if rp.is_dir() else [])
+            )
             found: list[str] = []
             for t in targets:
                 try:
@@ -125,20 +127,20 @@ def _sig_quote_mismatch(ctx: Tier2Context) -> SignalResult:
             cp = ctx.parsed_pages[cited]
             hs = [normalize_quote(cp.text)]
             for item in cp.source_items:
-                for kind, canon in source_repo_references(item, repo_root=root)[0]:
+                for kind, canon in resolve_source_repo_references(item, repo_root=ctx.repo_root)[0]:
                     if kind == "raw":
                         hs.extend(raw_hs(canon))
             slug_cache[slug] = hs
         return slug_cache[slug]
 
-    out: list[Tier2Item] = []
+    out: list[str] = []
     sup = 0
     for p in ctx.pages:
-        rel = str(p.relative_to(WIKI_ROOT))
+        rel = ctx.rel(p)
         for m in QUOTED_CITATION_RE.finditer(ctx.parsed_pages[p].evidentiary_view):
             qraw, cblob = m.group(1), m.group(2)
             frags = [f for part in re.split(r"\.\.\.|…|\[[^\]]*\]", qraw) if len((f := normalize_quote(part)).split()) >= 6]
-            if not frags or "own framing" in m.group(0).lower() or "own interview framing" in m.group(0).lower():
+            if not frags or _OWN_FRAMING_RE.search(m.group(0)):
                 continue
             hs = [h for slug in LINK_RE.findall(cblob) for h in haystacks(slug)]
             if not hs or any(all(f in h for f in frags) for h in hs):
@@ -151,9 +153,9 @@ def _sig_quote_mismatch(ctx: Tier2Context) -> SignalResult:
 
 
 def _sig_orphans(ctx: Tier2Context) -> SignalResult:
-    out: list[Tier2Item] = []
+    out: list[str] = []
     sup = 0
-    for o in sorted(str(p.relative_to(WIKI_ROOT)) for p in ctx.pages if ctx.inbound[p] == 0):
+    for o in sorted(ctx.rel(p) for p in ctx.pages if ctx.inbound[p] == 0):
         if ctx.suppress("orphans", o):
             sup += 1
         else:
@@ -161,63 +163,17 @@ def _sig_orphans(ctx: Tier2Context) -> SignalResult:
     return out, sup
 
 
-def _sig_near_duplicate(ctx: Tier2Context) -> SignalResult:
-    entries = [(len(ctx.data[p]["tokens"]), ctx.data[p]["tokens"], str(p.relative_to(WIKI_ROOT))) for p in ctx.pages if p.parent.name != "sources" and ctx.data[p]["tokens"]]
-    dups: list[tuple[float, str, str]] = []
-    sup = 0
-    for (la, ta, ra), (lb, tb, rb) in combinations(entries, 2):
-        if min(la, lb) < 0.35 * max(la, lb):
-            continue
-        inter = len(ta & tb)
-        if (j := inter / (la + lb - inter)) >= 0.35:
-            if ctx.suppress("duplicates", frozenset((ra, rb))):
-                sup += 1
-            else:
-                dups.append((j, ra, rb))
-    return sorted(dups, reverse=True)[:15], sup
-
-
 def _sig_uncited(ctx: Tier2Context) -> SignalResult:
-    return sorted(str(p.relative_to(WIKI_ROOT)) for p in ctx.pages if p.parent.name != "sources" and not ctx.data[p]["source_items"] and not ctx.data[p]["body_links"]), 0
-
-
-def _sig_confidence_upgrade(ctx: Tier2Context) -> SignalResult:
-    out: list[Tier2Item] = []
-    sup = 0
-    for p in ctx.pages:
-        if p.parent.name != "sources" and ctx.data[p]["fm"].get("confidence") == "low" and ctx.inbound[p] >= 2:
-            rel = str(p.relative_to(WIKI_ROOT))
-            if ctx.suppress("confidence", rel):
-                sup += 1
-            else:
-                out.append(f"{rel} ({ctx.inbound[p]} inbound)")
-    return sorted(out), sup
-
-
-def _sig_missing_related(ctx: Tier2Context) -> SignalResult:
-    cands = [(p.parent.name == "sources", p.stem, ctx.outbound[p] - {p.stem}, str(p.relative_to(WIKI_ROOT))) for p in ctx.pages if len(ctx.outbound[p] - {p.stem}) >= 3]
-    out: list[tuple[float, int, str, str]] = []
-    sup = 0
-    for (sa, st_a, oa, ra), (sb, st_b, ob, rb) in combinations(cands, 2):
-        if (sa and sb) or st_b in oa or st_a in ob or min(len(oa), len(ob)) * 2 < max(len(oa), len(ob)):
-            continue
-        shared = len(oa & ob)
-        if shared < 3 or (score := shared / (len(oa) + len(ob) - shared)) < 0.5:
-            continue
-        if any((ctx.suppress("hubs", ra), ctx.suppress("hubs", rb), ctx.suppress("pairs", frozenset((ra, rb))))):
-            sup += 1
-        else:
-            out.append((score, shared, ra, rb))
-    return list(sorted(out, reverse=True)), sup
+    return sorted(ctx.rel(p) for p in ctx.pages if p.parent.name != "sources" and not ctx.data[p]["source_items"] and not ctx.data[p]["body_links"]), 0
 
 
 def _sig_unconsumed_sources(ctx: Tier2Context) -> SignalResult:
     consumed: set[str] = {s for p in ctx.pages if p.parent.name != "sources" for s in ctx.outbound[p]}
-    out: list[Tier2Item] = []
+    out: list[str] = []
     sup = 0
     for p in sorted(ctx.pages):
         if p.parent.name == "sources" and p.stem not in consumed:
-            rel = str(p.relative_to(WIKI_ROOT))
+            rel = ctx.rel(p)
             if ctx.suppress("unconsumed_sources", rel) or ctx.suppress("orphans", rel):
                 sup += 1
             else:
@@ -226,7 +182,7 @@ def _sig_unconsumed_sources(ctx: Tier2Context) -> SignalResult:
 
 
 def _sig_log_rotation_due(ctx: Tier2Context) -> SignalResult:
-    if (text := read_meta("log", ctx.meta_texts)[0]) is None:
+    if (text := read_meta(ctx.wiki_root, "log", ctx.meta_texts)[0]) is None:
         return [], 0
     if (lines := len(markdown_lines(text))) > LOG_ROTATION_WARN_LINES:
         return [f"wiki/log.md has {lines} lines (threshold {LOG_ROTATION_WARN_LINES})"], 0
@@ -239,12 +195,12 @@ def _sig_recompile_candidates(ctx: Tier2Context) -> SignalResult:
     by_stem: dict[str, list[Path]] = {}
     for p in ctx.pages:
         by_stem.setdefault(p.stem, []).append(p)
-    out: list[Tier2Item] = []
+    out: list[str] = []
     sup = 0
     for p in sorted(ctx.pages):
         if p.parent.name == "sources" or (freshness := ctx.data[p]["freshness"]) is None:
             continue
-        rel = str(p.relative_to(WIKI_ROOT))
+        rel = ctx.rel(p)
         hits: list[str] = []
         for slug in sorted(ctx.outbound.get(p, set())):
             matches = by_stem.get(slug, [])
@@ -253,7 +209,7 @@ def _sig_recompile_candidates(ctx: Tier2Context) -> SignalResult:
             src = matches[0]
             if (su := parse_iso_date(ctx.data[src]["fm"].get("updated", ""))) is None or su <= freshness:
                 continue
-            srel = str(src.relative_to(WIKI_ROOT))
+            srel = ctx.rel(src)
             if ctx.suppress("recompile", (rel, srel)):
                 sup += 1
             else:
@@ -264,8 +220,8 @@ def _sig_recompile_candidates(ctx: Tier2Context) -> SignalResult:
 
 
 def _sig_glossary_volatile(ctx: Tier2Context) -> SignalResult:
-    gtext = ctx.meta_texts.get("glossary") if ctx.meta_texts is not None else None
-    out: list[Tier2Item] = []
+    gtext = read_meta(ctx.wiki_root, "glossary", ctx.meta_texts)[0]
+    out: list[str] = []
     sup = 0
     for key in dict.fromkeys((t, m.group(0).lower()) for t, line in glossary_entry_lines(gtext) for m in VOLATILE_STATUS_RE.finditer(line)):
         if ctx.suppress("glossary_volatile", key):
@@ -277,12 +233,16 @@ def _sig_glossary_volatile(ctx: Tier2Context) -> SignalResult:
 
 def _sig_review_due(ctx: Tier2Context) -> SignalResult:
     today = date.today()
-    due = sorted(((today - rb).days, str(p.relative_to(WIKI_ROOT)), rb.isoformat()) for p in ctx.pages if (rb := parse_review_by(ctx.data[p]["fm"])[0]) is not None and rb <= today)
+    due = sorted(
+        ((today - rb).days, ctx.rel(p), rb.isoformat())
+        for p in ctx.pages
+        if (rb := parse_review_by(ctx.data[p]["fm"])[0]) is not None and rb <= today
+    )
     return [f"{rel} (review_by {val}, {ov} day(s) overdue)" for ov, rel, val in reversed(due)], 0
 
 
 def _sig_synthesis_due(ctx: Tier2Context) -> SignalResult:
-    if (text := read_meta("log", ctx.meta_texts)[0]) is None:
+    if (text := read_meta(ctx.wiki_root, "log", ctx.meta_texts)[0]) is None:
         return [], 0
     ingests = 0
     for raw in markdown_lines(authored_body_view(text)):
@@ -292,16 +252,16 @@ def _sig_synthesis_due(ctx: Tier2Context) -> SignalResult:
 
 
 def _sig_bloated_entities(ctx: Tier2Context) -> SignalResult:
-    out: list[Tier2Item] = []
+    out: list[str] = []
     sup = 0
     for p in sorted(ctx.pages):
-        if p.parent.name in {"sources", "properties"}:
+        if p.parent.name == "sources":
             continue
         if ctx.data[p]["fm"].get("authority_freshness", "").strip() == "deprecated":
             continue
         size = len(ctx.parsed_pages[p].evidentiary_view.encode("utf-8"))
         if size > BLOATED_ENTITY_BYTES:
-            rel = str(p.relative_to(WIKI_ROOT))
+            rel = ctx.rel(p)
             if ctx.suppress("bloated_entities", rel):
                 sup += 1
             else:
@@ -311,16 +271,18 @@ def _sig_bloated_entities(ctx: Tier2Context) -> SignalResult:
 
 def _sig_adjudication_dead(ctx: Tier2Context) -> SignalResult:
     names = {
-        "orphans": "accepted_orphans", "pairs": "skipped_crossref_pairs", "confidence": "reviewed_confidence_low",
-        "duplicates": "reviewed_near_duplicates", "quotes": "reviewed_quotes", "recompile": "reviewed_recompile_candidates",
+        "orphans": "accepted_orphans",
+        "quotes": "reviewed_quotes",
+        "recompile": "reviewed_recompile_candidates",
         "recompile_inactive": "reviewed_recompile_candidates (outdated digests)",
-        "glossary_volatile": "reviewed_glossary_volatile", "unconsumed_sources": "reviewed_unconsumed_sources",
+        "glossary_volatile": "reviewed_glossary_volatile",
+        "unconsumed_sources": "reviewed_unconsumed_sources",
         "bloated_entities": "reviewed_bloated_entities",
     }
-    out: list[Tier2Item] = []
+    out: list[str] = []
     for key, cat in names.items():
         for e in sorted(ctx.adj[key] - ctx.adj_used[key], key=repr):
-            fmt = " ~ ".join(sorted(e)) if isinstance(e, frozenset) else (" -> ".join(str(x) for x in e) if isinstance(e, tuple) else str(e))
+            fmt = " -> ".join(str(x) for x in e) if isinstance(e, tuple) else str(e)
             out.append(f"{cat}: {fmt}")
     return sorted(out), 0
 
@@ -328,10 +290,7 @@ def _sig_adjudication_dead(ctx: Tier2Context) -> SignalResult:
 TIER2_SIGNALS: tuple[tuple[str, str, Callable[[Tier2Context], SignalResult]], ...] = (
     ("quote_mismatch", "quote mismatches (quoted text not verbatim in cited source)", _sig_quote_mismatch),
     ("orphans", "orphans (no inbound links)", _sig_orphans),
-    ("near_duplicate", "near-duplicate pairs (prefer updating over creating)", _sig_near_duplicate),
     ("uncited", "uncited (no sources, no body links)", _sig_uncited),
-    ("confidence_upgrade", "confidence:low with >=2 inbound (upgrade?)", _sig_confidence_upgrade),
-    ("missing_related", "missing cross-refs (link profiles >=50% overlapping, not linked)", _sig_missing_related),
     ("unconsumed_sources", "source pages not consumed by any non-source entity page", _sig_unconsumed_sources),
     ("log_rotation_due", "log rotation due", _sig_log_rotation_due),
     ("recompile_candidates", "compiled pages with newer source inputs", _sig_recompile_candidates),
@@ -347,11 +306,13 @@ def run_tier2_lint(
     entity_pages: Sequence[Path],
     adjudicated: Adjudications,
     *,
+    repo_root: Path | None = None,
     parsed_pages: dict[Path, ParsedPage] | None = None,
     meta_texts: dict[str, str] | None = None,
-) -> tuple[dict[str, list[Tier2Item]], int]:
-    ctx = Tier2Context(list(entity_pages), adjudicated, parsed_pages=parsed_pages, meta_texts=meta_texts)
-    out: dict[str, list[Tier2Item]] = {}
+) -> tuple[dict[str, list[str]], int]:
+    root = (repo_root or Path.cwd()).resolve()
+    ctx = Tier2Context(root, list(entity_pages), adjudicated, parsed_pages=parsed_pages, meta_texts=meta_texts)
+    out: dict[str, list[str]] = {}
     suppressed = 0
     for key, _label, sig in TIER2_SIGNALS:
         if sig is not _sig_adjudication_dead:

@@ -7,13 +7,11 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from _fs import (
-    HTTP_URL_RE,
-    INTERNAL_WIKI_DIRS,
     KEBAB_RE,
     SHA256_RE,
     URI_SCHEME_RE,
@@ -38,16 +36,22 @@ from _wiki_parse import (
     HEADING_RE,
     LINK_RE,
     META_PAGES,
-    RAW_REPO_TOKEN_RE,
-    WIKI_REPO_TOKEN_RE,
+    TRAILING_HASH_RE,
+    VOLATILE_STATUS_RE,
     ParsedPage,
     authored_body_view,
     canonical_authored_text,
     dangling_slugs,
     get_entity_pages,
+    glossary_entry_lines,
+    is_nonrepository_source_reference,
     markdown_lines,
+    normalize_quote,
     parse_log_entry_date,
+    read_meta,
+    resolve_source_repo_references,
 )
+from lint_signals import TIER2_SIGNALS, Adjudications, run_tier2_lint
 from wiki_evidence import EvidenceError, extract_evidence_source_slugs
 from wiki_provenance import (
     MANIFEST_PATH,
@@ -59,16 +63,13 @@ from wiki_provenance import (
 
 LintFailure = tuple[str, str, str]
 LintFailures = list[LintFailure]
-Adjudications = dict[str, set[Any]]
 
-WIKI_ROOT = Path("wiki")
 ADJUDICATIONS_PATH = state_relpath("lint-adjudications.json")
 ROOT_ALLOWED_FILES = frozenset({".gitignore", "AGENTS.md", "LICENSE", "README.md", "pyproject.toml"})
 ROOT_ALLOWED_DIRS = frozenset({
     ".agents", ".git", ".github", "_meta", "_templates", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
 })
 WIKI_ALLOWED_FILES = frozenset(f"{n}.md" for n in META_PAGES)
-WIKI_INTERNAL_DIRS = INTERNAL_WIKI_DIRS
 WIKI_STATE_ALLOWED_FILES = frozenset({"lint-adjudications.json", "raw-artifacts.json"})
 RAW_ALLOWED_FILES = frozenset({".gitkeep", "README.md"})
 AUTHORITY_ANCHOR_FIELDS = ("authority_ref", "authority_freshness", "verify_before_action", "last_verified")
@@ -76,14 +77,7 @@ AUTHORITY_METADATA_FIELDS = ("authority_kind",) + AUTHORITY_ANCHOR_FIELDS
 BASE_KEYS = frozenset({"title", "type", "created", "updated", "sources", "tags", "confidence"})
 _ALLOWED_LOCAL_PREFIXES = tuple(sorted(ROOT_ALLOWED_DIRS - {".git"}))
 
-STATUS_RE = re.compile(r"\*\*Status(?: note)?\s*\((\d{4}-\d{2}-\d{2})\)")
-VOLATILE_STATUS_RE = re.compile(
-    r"\b(still (?:missing|open|pending|owed|outstanding)|remains? open|not yet|tentative(?:ly)?"
-    r"|awaiting|in progress|up in the air|yet to be|to be determined|unresolved|pending)\b",
-    re.IGNORECASE,
-)
 DATE_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
-SOURCE_NONSLUG_PREFIX_RE = re.compile(r"^(experience|web|deliverable|source)[:\s]", re.I)
 STRAY_TAG_EXACT = frozenset({"</content>", "</invoke>"})
 _SYNTHESIS_CITE_RE = re.compile(r"\(\s*(?:[^()]*?[;,]\s*)?sources?:([^)]*)\)", re.I)
 _DISAGREEMENT_HEADING_RE = re.compile(r"^##+[ \t]+Disagreement\b", re.M | re.I)
@@ -94,83 +88,10 @@ _MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\)
 _WORKFLOW_REF_RE = re.compile(r"`(workflows/[A-Za-z0-9._/-]+\.md)`")
 _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
 
-_ADJ_PAGE_KEYS = (
-    "accepted_orphans", "hub_pages", "reviewed_confidence_low", "reviewed_unconsumed_sources", "reviewed_bloated_entities"
-)
-_ADJ_PAIR_KEYS = ("skipped_crossref_pairs", "reviewed_near_duplicates", "reviewed_recompile_candidates")
-_ADJ_ALL_KEYS = frozenset((*_ADJ_PAGE_KEYS, *_ADJ_PAIR_KEYS, "reviewed_quotes", "reviewed_glossary_volatile"))
+_ADJ_PAGE_KEYS = ("accepted_orphans", "reviewed_unconsumed_sources", "reviewed_bloated_entities")
+_ADJ_ALL_KEYS = frozenset((*_ADJ_PAGE_KEYS, "reviewed_recompile_candidates", "reviewed_quotes", "reviewed_glossary_volatile"))
 
-
-def normalize_quote(text: str) -> str:
-    for a, b in (("’", "'"), ("‘", "'"), ("“", '"'), ("”", '"'), ("—", " "), ("–", " ")):
-        text = text.replace(a, b)
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]+", " ", text.lower())).strip()
-
-
-def read_meta(name: str, meta_texts: dict[str, str] | None = None) -> tuple[str | None, str | None]:
-    if meta_texts is not None and name in meta_texts:
-        return meta_texts[name], None
-    path = WIKI_ROOT / f"{name}.md"
-    if not path.exists():
-        return None, None
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, f"cannot read UTF-8: {exc}"
-    if meta_texts is not None:
-        meta_texts[name] = text
-    return text, None
-
-
-def glossary_entry_lines(glossary_text: str | None = None) -> Iterator[tuple[str, str]]:
-    text = glossary_text if glossary_text is not None else read_meta("glossary")[0]
-    if text is None:
-        return
-    term: str | None = None
-    for raw in markdown_lines(authored_body_view(text)):
-        line = raw.rstrip("\r\n")
-        if line.startswith("### "):
-            term = line[4:].strip()
-        elif line.startswith(("# ", "## ")):
-            term = None
-        elif term is not None:
-            yield term, line
-
-
-def is_nonrepository_source_reference(value: str) -> bool:
-    return bool(SOURCE_NONSLUG_PREFIX_RE.match(value)) or is_http_url(value)
-
-
-def source_repo_references(item: str, *, repo_root: Path) -> tuple[list[tuple[str, str]], list[str]]:
-    """Resolve raw/ and wiki/*.md provenance paths inside one sources: item."""
-    if is_nonrepository_source_reference(item):
-        return [], []
-    whole_raw = item if item.startswith("raw/") else None
-    raw_matches = [] if whole_raw else list(RAW_REPO_TOKEN_RE.finditer(item))
-    wiki_matches = list(WIKI_REPO_TOKEN_RE.finditer(item))
-    safe_spans = [(0, len(item))] if whole_raw else [m.span() for m in (*raw_matches, *wiki_matches)]
-    scan = HTTP_URL_RE.sub(lambda m: "\x00" * (m.end() - m.start()), item)
-    errors: list[str] = []
-    if any(not any(s <= m.start() < e for s, e in safe_spans) for m in re.finditer(r"(?:raw|wiki)[\\/]", scan, re.I)):
-        errors.append(f"unsafe repository path expression in {item!r}")
-    elif not whole_raw and not raw_matches and not wiki_matches and (
-        "/" in item or "\\" in item or item.startswith((".", "~")) or (not any(c.isspace() for c in item) and Path(item).suffix)
-    ):
-        errors.append(f"unsafe provenance path expression: {item!r}")
-
-    refs: list[tuple[str, str]] = []
-    for rref in ([whole_raw] if whole_raw else [m.group(0).rstrip(".,:") for m in raw_matches]):
-        assert rref is not None
-        try:
-            refs.append(("raw", resolve_repo_path(rref.rstrip("/"), repo_root=repo_root, allowed_prefixes=("raw",), require_file=False)))
-        except RepoPathError:
-            errors.append(f"'{rref}' does not exist or is unsafe")
-    for m in wiki_matches:
-        try:
-            refs.append(("wiki", resolve_repo_path(m.group(0), repo_root=repo_root, allowed_prefixes=("wiki",))))
-        except RepoPathError:
-            errors.append(f"'{m.group(0)}' does not exist or is unsafe")
-    return refs, errors
+source_repo_references = resolve_source_repo_references
 
 
 # --------------------------- Tier-1 Page Checks ---------------------------
@@ -235,11 +156,12 @@ def _check_page(
     valid_slugs: Collection[str],
     source_slugs: Collection[str],
     repo_root: Path,
+    wiki_root: Path,
     folder_types: Mapping[str, str],
     vocab: SchemaVocabularies,
 ) -> LintFailures:
-    rel, stem = str(path.relative_to(WIKI_ROOT)), path.stem
-    folder = path.parent.name if path.parent != WIKI_ROOT else None
+    rel, stem = path.relative_to(wiki_root).as_posix(), path.stem
+    folder = path.parent.name if path.parent != wiki_root else None
     fails: LintFailures = []
     if not KEBAB_RE.match(stem):
         fails.append(("filename", rel, "not kebab-case"))
@@ -316,52 +238,73 @@ def _check_page(
 # --------------------------- Repo & Governance Checks ---------------------------
 
 
-def _check_folder_structure(cwd: Path, folder_types: Mapping[str, str]) -> LintFailures:
+def _check_folder_structure(repo_root: Path, folder_types: Mapping[str, str]) -> LintFailures:
     fails: LintFailures = []
-    skip = {".git", "raw", "tmp", "deliverables", ".venv", "__pycache__"}
-    for dirpath, dirnames, filenames in os.walk("."):
+    skip = {".git", "raw", "tmp", "deliverables", "__pycache__"}
+    for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = sorted(d for d in dirnames if d not in skip)
         if ".DS_Store" in filenames:
-            fails.append(("os-metadata", str(Path(dirpath) / ".DS_Store"), "remove Finder metadata file"))
+            rel_ds = (Path(dirpath) / ".DS_Store").relative_to(repo_root).as_posix()
+            fails.append(("os-metadata", rel_ds, "remove Finder metadata file"))
 
-    for p in sorted(Path(".").iterdir()):
+    for p in sorted(repo_root.iterdir()):
         if p.is_symlink() or (p.is_dir() and p.name not in ROOT_ALLOWED_DIRS) or (p.is_file() and p.name not in ROOT_ALLOWED_FILES):
             fails.append(("repo-structure", p.name, "unexpected top-level entry"))
         elif p.is_dir() and p.name == "_templates":
-            fails.extend(("repo-structure", str(e), "unexpected _templates/ symlink") for e in sorted(p.rglob("*")) if e.is_symlink())
+            fails.extend(
+                ("repo-structure", e.relative_to(repo_root).as_posix(), "unexpected _templates/ symlink")
+                for e in sorted(p.rglob("*"))
+                if e.is_symlink()
+            )
 
+    wiki_root = repo_root / "wiki"
     wiki_dirs = frozenset(folder_types)
-    if WIKI_ROOT.exists():
-        for p in sorted(WIKI_ROOT.iterdir()):
+    if wiki_root.exists():
+        for p in sorted(wiki_root.iterdir()):
+            rel_p = p.relative_to(repo_root).as_posix()
             if p.is_symlink() or (p.is_file() and p.name not in WIKI_ALLOWED_FILES):
-                fails.append(("wiki-structure", str(p), "unexpected wiki/ entry"))
+                fails.append(("wiki-structure", rel_p, "unexpected wiki/ entry"))
             elif p.is_dir():
                 if p.name == "_state":
-                    fails.extend(("wiki-structure", str(e), "unexpected wiki/_state/ entry") for e in sorted(p.iterdir()) if e.is_symlink() or not e.is_file() or e.name not in WIKI_STATE_ALLOWED_FILES)
+                    fails.extend(
+                        ("wiki-structure", e.relative_to(repo_root).as_posix(), "unexpected wiki/_state/ entry")
+                        for e in sorted(p.iterdir())
+                        if e.is_symlink() or not e.is_file() or e.name not in WIKI_STATE_ALLOWED_FILES
+                    )
                 elif p.name == "_archive":
-                    fails.extend(("wiki-structure", str(e), "unexpected wiki/_archive/ symlink") for e in sorted(p.rglob("*")) if e.is_symlink())
+                    fails.extend(
+                        ("wiki-structure", e.relative_to(repo_root).as_posix(), "unexpected wiki/_archive/ symlink")
+                        for e in sorted(p.rglob("*"))
+                        if e.is_symlink()
+                    )
                 elif p.name not in wiki_dirs:
-                    fails.append(("wiki-structure", str(p), "unexpected wiki/ folder"))
+                    fails.append(("wiki-structure", rel_p, "unexpected wiki/ folder"))
                 else:
-                    fails.extend(("wiki-structure", str(e), "entity folders may contain only direct .md files") for e in sorted(p.iterdir()) if e.is_symlink() or e.is_dir() or (e.name != ".gitkeep" and e.suffix != ".md"))
+                    fails.extend(
+                        ("wiki-structure", e.relative_to(repo_root).as_posix(), "entity folders may contain only direct .md files")
+                        for e in sorted(p.iterdir())
+                        if e.is_symlink() or e.is_dir() or (e.name != ".gitkeep" and e.suffix != ".md")
+                    )
 
-    fails.extend(("entity-configuration", "wiki/domain.md", problem) for problem in validate_configured_layout(cwd, folder_types))
+    fails.extend(("entity-configuration", "wiki/domain.md", problem) for problem in validate_configured_layout(repo_root, folder_types))
 
-    bpath = meta_relpath("raw-buckets.json")
+    bpath_rel = meta_relpath("raw-buckets.json")
     raw_allowed: set[str] | None = None
     try:
-        raw_allowed = set(load_json(bpath)["buckets"])
+        raw_allowed = set(load_json(repo_root / bpath_rel)["buckets"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        fails.append(("raw-buckets", str(bpath), f"invalid raw-buckets.json: {exc}"))
+        fails.append(("raw-buckets", bpath_rel.as_posix(), f"invalid raw-buckets.json: {exc}"))
     raw_present: set[str] = set()
-    if Path("raw").exists():
-        for p in sorted(Path("raw").iterdir()):
+    raw_root = repo_root / "raw"
+    if raw_root.exists():
+        for p in sorted(raw_root.iterdir()):
+            rel_p = p.relative_to(repo_root).as_posix()
             if p.is_symlink() or (p.is_file() and p.name not in RAW_ALLOWED_FILES):
-                fails.append(("raw-structure", str(p), "unexpected raw/ file or symlink"))
+                fails.append(("raw-structure", rel_p, "unexpected raw/ file or symlink"))
             elif p.is_dir():
                 raw_present.add(p.name)
                 if not KEBAB_RE.match(p.name) or (raw_allowed is not None and p.name not in raw_allowed):
-                    fails.append(("raw-structure", str(p), f"unregistered or non-kebab raw/ folder (see {bpath})"))
+                    fails.append(("raw-structure", rel_p, f"unregistered or non-kebab raw/ folder (see {bpath_rel.as_posix()})"))
     if raw_allowed is not None:
         fails.extend(("raw-structure", f"raw/{n}", "registered raw/ bucket is missing from disk") for n in sorted(raw_allowed - raw_present))
     return fails
@@ -370,7 +313,7 @@ def _check_folder_structure(cwd: Path, folder_types: Mapping[str, str]) -> LintF
 def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
     masked = ParsedPage(path, text).masked.replace("\x00", " ")
     return {
-        _GFM_STRIP_RE.sub("", re.sub(r"[ \t]+#+[ \t]*$", "", m.group(2)).strip().lower()).replace(" ", "-")
+        _GFM_STRIP_RE.sub("", TRAILING_HASH_RE.sub("", m.group(2)).strip().lower()).replace(" ", "-")
         for line in markdown_lines(masked)
         if (m := HEADING_RE.match(line.rstrip("\r\n")))
     }
@@ -416,10 +359,10 @@ def _check_workflow_links(repo_root: Path) -> LintFailures:
     return fails
 
 
-def _check_log_headers(meta_texts: dict[str, str]) -> LintFailures:
-    text, err = read_meta("log", meta_texts)
+def _check_log_headers(wiki_root: Path, meta_texts: dict[str, str]) -> LintFailures:
+    text, err = read_meta(wiki_root, "log", meta_texts)
     if err or text is None:
-        return [("log-entry-header", str(WIKI_ROOT / "log.md"), err)] if err else []
+        return [("log-entry-header", "wiki/log.md", err)] if err else []
     fails: LintFailures = []
     close_re: re.Pattern[str] | None = None
     for i, raw in enumerate(markdown_lines(text), 1):
@@ -436,8 +379,8 @@ def _check_log_headers(meta_texts: dict[str, str]) -> LintFailures:
     return fails
 
 
-def _check_contradictions_sections(meta_texts: dict[str, str]) -> LintFailures:
-    text, err = read_meta("contradictions", meta_texts)
+def _check_contradictions_sections(wiki_root: Path, meta_texts: dict[str, str]) -> LintFailures:
+    text, err = read_meta(wiki_root, "contradictions", meta_texts)
     if err or text is None:
         return []
     fails: LintFailures = []
@@ -484,20 +427,19 @@ def read_adjudications(path: Path = ADJUDICATIONS_PATH) -> tuple[dict[str, Any],
                 return {}, f"'{key}' entry needs non-empty reason and YYYY-MM-DD date"
             if key in _ADJ_PAGE_KEYS and not isinstance(e.get("page"), str):
                 return {}, f"'{key}' entry needs string page"
-            if key in _ADJ_PAIR_KEYS:
+            if key == "reviewed_recompile_candidates":
                 pair = e.get("pair")
                 if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
                     return {}, f"'{key}' entry needs 2-item string pair"
-                if key == "reviewed_recompile_candidates":
-                    for val in pair:
-                        try:
-                            if validate_repo_path(val).startswith("wiki/") or not val.endswith(".md"):
-                                raise RepoPathError("expected wiki-relative .md")
-                        except RepoPathError as exc:
-                            return {}, f"invalid recompile path {val!r}: {exc}"
-                    dkeys = ("compiled_sha256", "source_sha256")
-                    if any(k in e for k in dkeys) and not all(isinstance(e.get(k), str) and SHA256_RE.fullmatch(e[k]) for k in dkeys):
-                        return {}, "recompile review needs valid compiled_sha256 and source_sha256"
+                for val in pair:
+                    try:
+                        if validate_repo_path(val).startswith("wiki/") or not val.endswith(".md"):
+                            raise RepoPathError("expected wiki-relative .md")
+                    except RepoPathError as exc:
+                        return {}, f"invalid recompile path {val!r}: {exc}"
+                dkeys = ("compiled_sha256", "source_sha256")
+                if any(k in e for k in dkeys) and not all(isinstance(e.get(k), str) and SHA256_RE.fullmatch(e[k]) for k in dkeys):
+                    return {}, "recompile review needs valid compiled_sha256 and source_sha256"
             if key == "reviewed_quotes" and not (isinstance(e.get("page"), str) and isinstance(e.get("quote"), str)):
                 return {}, "reviewed_quotes needs page and quote"
             if key == "reviewed_glossary_volatile" and not (isinstance(e.get("term"), str) and isinstance(e.get("phrase"), str)):
@@ -505,14 +447,22 @@ def read_adjudications(path: Path = ADJUDICATIONS_PATH) -> tuple[dict[str, Any],
     return raw, None
 
 
-def _recompile_matches(entry: dict[str, Any], parsed_pages: dict[Path, ParsedPage] | None) -> bool:
-    root = Path.cwd().resolve()
+def _recompile_matches(entry: dict[str, Any], repo_root: Path, parsed_pages: dict[Path, ParsedPage] | None) -> bool:
     for page, key in zip(entry["pair"], ("compiled_sha256", "source_sha256"), strict=True):
         if key not in entry:
             return False
         try:
-            rel = Path(resolve_repo_path(f"wiki/{page}", repo_root=root, allowed_prefixes=("wiki",)))
-            text = parsed_pages[rel].text if (parsed_pages and rel in parsed_pages) else rel.read_text("utf-8")
+            canon = resolve_repo_path(f"wiki/{page}", repo_root=repo_root, allowed_prefixes=("wiki",))
+            abs_path = repo_root / canon
+            text = (
+                parsed_pages[abs_path].text
+                if (parsed_pages and abs_path in parsed_pages)
+                else (
+                    parsed_pages[Path(canon)].text
+                    if (parsed_pages and Path(canon) in parsed_pages)
+                    else abs_path.read_text("utf-8")
+                )
+            )
             if sha256_bytes(canonical_authored_text(text).encode("utf-8")) != entry[key]:
                 return False
         except (OSError, ValueError):
@@ -520,16 +470,18 @@ def _recompile_matches(entry: dict[str, Any], parsed_pages: dict[Path, ParsedPag
     return True
 
 
-def load_adjudications(parsed_pages: dict[Path, ParsedPage] | None = None, *, raw_adjudications: dict[str, Any] | None = None) -> Adjudications:
-    raw = raw_adjudications if raw_adjudications is not None else read_adjudications()[0]
+def load_adjudications(
+    parsed_pages: dict[Path, ParsedPage] | None = None,
+    *,
+    repo_root: Path | None = None,
+    raw_adjudications: dict[str, Any] | None = None,
+) -> Adjudications:
+    root = (repo_root or Path.cwd()).resolve()
+    raw = raw_adjudications if raw_adjudications is not None else read_adjudications(root / ADJUDICATIONS_PATH)[0]
     reviews = raw.get("reviewed_recompile_candidates", [])
-    current = {tuple(e["pair"]) for e in reviews if _recompile_matches(e, parsed_pages)}
+    current = {tuple(e["pair"]) for e in reviews if _recompile_matches(e, root, parsed_pages)}
     return {
         "orphans": {e["page"] for e in raw.get("accepted_orphans", [])},
-        "hubs": {e["page"] for e in raw.get("hub_pages", [])},
-        "pairs": {frozenset(e["pair"]) for e in raw.get("skipped_crossref_pairs", [])},
-        "confidence": {e["page"] for e in raw.get("reviewed_confidence_low", [])},
-        "duplicates": {frozenset(e["pair"]) for e in raw.get("reviewed_near_duplicates", [])},
         "quotes": {(e["page"], normalize_quote(e["quote"])) for e in raw.get("reviewed_quotes", [])},
         "recompile": current,
         "recompile_inactive": {tuple(e["pair"]) for e in reviews} - current,
@@ -539,42 +491,50 @@ def load_adjudications(parsed_pages: dict[Path, ParsedPage] | None = None, *, ra
     }
 
 
-def _check_adjudication_staleness(raw_adj: dict[str, Any], entity_rels: set[str], meta_texts: dict[str, str], adj_path: Path) -> LintFailures:
+def _check_adjudication_staleness(raw_adj: dict[str, Any], entity_rels: set[str], meta_texts: dict[str, str], adj_label: str) -> LintFailures:
     fails: LintFailures = []
     refd = [e["page"] for k in (*_ADJ_PAGE_KEYS, "reviewed_quotes") for e in raw_adj.get(k, [])]
-    refd += [p for k in ("skipped_crossref_pairs", "reviewed_near_duplicates") for e in raw_adj.get(k, []) for p in e["pair"]]
-    fails.extend(("adjudication-stale", str(adj_path), f"entry references missing page '{p}'") for p in sorted(set(refd) - entity_rels))
+    fails.extend(("adjudication-stale", adj_label, f"entry references missing page '{p}'") for p in sorted(set(refd) - entity_rels))
     for e in raw_adj.get("reviewed_recompile_candidates", []):
         comp, src = e["pair"]
         if comp not in entity_rels or Path(comp).parent.name == "sources":
-            fails.append(("adjudication-stale", str(adj_path), f"invalid compiled page '{comp}'"))
+            fails.append(("adjudication-stale", adj_label, f"invalid compiled page '{comp}'"))
         if src not in entity_rels or Path(src).parent.name != "sources":
-            fails.append(("adjudication-stale", str(adj_path), f"invalid source page '{src}'"))
+            fails.append(("adjudication-stale", adj_label, f"invalid source page '{src}'"))
     if gv := raw_adj.get("reviewed_glossary_volatile", []):
         terms = {t for t, _ in glossary_entry_lines(meta_texts.get("glossary"))}
-        fails.extend(("adjudication-stale", str(adj_path), f"invalid glossary_volatile entry {e['term']!r}") for e in gv if e["term"] not in terms or not VOLATILE_STATUS_RE.fullmatch(e["phrase"]))
+        fails.extend(("adjudication-stale", adj_label, f"invalid glossary_volatile entry {e['term']!r}") for e in gv if e["term"] not in terms or not VOLATILE_STATUS_RE.fullmatch(e["phrase"]))
     return fails
 
 
 def run_tier1_lint(
     entity_pages: Sequence[Path] | None = None,
     *,
+    repo_root: Path | None = None,
     provenance_view: str = "none",
     parsed_pages: dict[Path, ParsedPage] | None = None,
     meta_texts: dict[str, str] | None = None,
     adjudications_out: dict[str, Any] | None = None,
     preverified_raw_digests: Mapping[str, tuple[int, str]] | None = None,
 ) -> tuple[LintFailures, dict[Path, ParsedPage], dict[str, str]]:
-    cwd = Path.cwd().resolve()
+    root = (repo_root or Path.cwd()).resolve()
+    wiki_root = root / "wiki"
     try:
-        folder_types, vocab = load_folder_types(cwd), load_schema_vocabularies(cwd)
+        folder_types, vocab = load_folder_types(root), load_schema_vocabularies(root)
     except RegistryError as exc:
-        return [("entity-configuration", str(meta_relpath("entity-catalog.json")), str(exc))], {}, {}
+        return [("entity-configuration", meta_relpath("entity-catalog.json").as_posix(), str(exc))], {}, {}
 
-    local_parsed = parsed_pages if parsed_pages is not None else {}
+    local_parsed: dict[Path, ParsedPage] = (
+        {(k if k.is_absolute() else (root / k)): v for k, v in parsed_pages.items()} if parsed_pages is not None else {}
+    )
     local_meta = meta_texts if meta_texts is not None else {}
-    regular = [p for p in (entity_pages if entity_pages is not None else get_entity_pages(WIKI_ROOT)) if not p.is_symlink() and p.is_file()]
-    rule_slugs = {slug for slug, rel in FACTORY_RULE_PAGES.items() if (cwd / rel).is_file()}
+    raw_pages = (
+        [p if p.is_absolute() else (root / p) for p in entity_pages]
+        if entity_pages is not None
+        else get_entity_pages(wiki_root)
+    )
+    regular = [p for p in raw_pages if not p.is_symlink() and p.is_file()]
+    rule_slugs = {slug for slug, rel in FACTORY_RULE_PAGES.items() if (root / rel).is_file()}
     valid_slugs = {p.stem for p in regular} | META_PAGES | rule_slugs
     source_slugs = {p.stem for p in regular if p.parent.name == "sources"}
 
@@ -582,7 +542,7 @@ def run_tier1_lint(
     encoding_fails: dict[Path, LintFailure] = {}
     preloaded_sources: dict[str, bytes] = {}
     for p in regular:
-        rel = str(p.relative_to(WIKI_ROOT))
+        rel = p.relative_to(wiki_root).as_posix()
         if p in local_parsed:
             if p.parent.name == "sources":
                 preloaded_sources[f"wiki/{rel}"] = local_parsed[p].text.encode("utf-8")
@@ -595,43 +555,46 @@ def run_tier1_lint(
         except (OSError, UnicodeDecodeError) as exc:
             encoding_fails[p] = ("encoding", rel, f"not valid UTF-8: {exc}")
 
-    fails.extend(_check_folder_structure(cwd, folder_types))
-    fails.extend(("raw-tracked", "raw/", i) for i in tracked_raw_issues(cwd))
-    fails.extend(_check_workflow_links(cwd))
+    fails.extend(_check_folder_structure(root, folder_types))
+    if provenance_view in {"none", "live"}:
+        fails.extend(("raw-tracked", "raw/", i) for i in tracked_raw_issues(root))
+    fails.extend(_check_workflow_links(root))
     for name in sorted(META_PAGES):
-        if err := read_meta(name, local_meta)[1]:
-            fails.append(("meta-encoding", str(WIKI_ROOT / f"{name}.md"), err))
-    fails.extend(_check_log_headers(local_meta))
-    fails.extend(_check_contradictions_sections(local_meta))
+        if err := read_meta(wiki_root, name, local_meta)[1]:
+            fails.append(("meta-encoding", f"wiki/{name}.md", err))
+    fails.extend(_check_log_headers(wiki_root, local_meta))
+    fails.extend(_check_contradictions_sections(wiki_root, local_meta))
 
-    for p in sorted(set(local_parsed) | {WIKI_ROOT / f"{n}.md" for n in META_PAGES if (WIKI_ROOT / f"{n}.md").is_file()}):
-        p_text = local_parsed[p].text if p in local_parsed else (read_meta(p.stem, local_meta)[0] or "")
+    for p in sorted(set(local_parsed) | {wiki_root / f"{n}.md" for n in META_PAGES if (wiki_root / f"{n}.md").is_file()}):
+        p_text = local_parsed[p].text if p in local_parsed else (read_meta(wiki_root, p.stem, local_meta)[0] or "")
         if "</content>" in p_text or "</invoke>" in p_text or "<parameter" in p_text:
-            rel = str(p.relative_to(WIKI_ROOT))
+            rel = p.relative_to(wiki_root).as_posix()
             for i, line in enumerate(markdown_lines(authored_body_view(p_text)), 1):
                 if (s := line.strip()) in STRAY_TAG_EXACT or s.startswith("<parameter"):
                     fails.append(("stray-tag", rel, f"line {i}: stray tool-call artifact '{s}'"))
 
-    idx_text, idx_err = read_meta("index", local_meta)
+    idx_text, idx_err = read_meta(wiki_root, "index", local_meta)
     idx_targets: set[str] = set()
     idx_dups: set[str] = set()
     if idx_err:
-        fails.append(("index", str(WIKI_ROOT / "index.md"), idx_err))
+        fails.append(("index", "wiki/index.md", idx_err))
     elif idx_text is not None:
         for t in re.findall(r"\]\(([^)]+?\.md)\)", authored_body_view(idx_text)):
             (idx_dups if t in idx_targets else idx_targets).add(t)
 
     prov_issues: Sequence[str] = ()
     if provenance_view == "restored":
-        prov_issues = validate_restored_provenance(cwd, preverified_raw_digests=preverified_raw_digests)
+        prov_issues = validate_restored_provenance(root, preverified_raw_digests=preverified_raw_digests)
     elif provenance_view == "git":
-        prov_issues = validate_staged_provenance(cwd)
+        prov_issues = validate_staged_provenance(root)
     elif provenance_view == "live":
-        prov_issues = validate_live_provenance(cwd, preloaded_sources=preloaded_sources or None)
+        prov_issues = validate_live_provenance(
+            root, preloaded_sources=preloaded_sources or None, preverified_raw_digests=preverified_raw_digests
+        )
     fails.extend(("raw-provenance", MANIFEST_PATH, i) for i in prov_issues)
 
     for name in sorted(META_PAGES - {"log"}):
-        if (meta_text := read_meta(name, local_meta)[0]) is not None:
+        if (meta_text := read_meta(wiki_root, name, local_meta)[0]) is not None:
             fails.extend(("meta-dangling-link", f"{name}.md: [[{s}]]", "resolves to nothing") for s in sorted(set(dangling_slugs(meta_text, valid_slugs))))
 
     by_stem: dict[str, list[Path]] = {}
@@ -639,55 +602,53 @@ def run_tier1_lint(
         by_stem.setdefault(p.stem, []).append(p)
     for stem, ps in sorted(by_stem.items()):
         if len(ps) > 1:
-            others = ", ".join(str(q.relative_to(WIKI_ROOT)) for q in ps)
-            fails.extend(("duplicate-stem", str(p.relative_to(WIKI_ROOT)), f"stem '{stem}' shared by: {others}") for p in ps)
+            others = ", ".join(q.relative_to(wiki_root).as_posix() for q in ps)
+            fails.extend(("duplicate-stem", p.relative_to(wiki_root).as_posix(), f"stem '{stem}' shared by: {others}") for p in ps)
 
-    entity_rels = {str(p.relative_to(WIKI_ROOT)) for p in regular}
+    entity_rels = {p.relative_to(wiki_root).as_posix() for p in regular}
     for p in regular:
         if p in encoding_fails:
             fails.append(encoding_fails[p])
         else:
-            fails.extend(_check_page(p, local_parsed[p], valid_slugs, source_slugs, cwd, folder_types, vocab))
+            fails.extend(_check_page(p, local_parsed[p], valid_slugs, source_slugs, root, wiki_root, folder_types, vocab))
 
-    existing_meta = {n for n in WIKI_ALLOWED_FILES if (WIKI_ROOT / n).is_file()}
+    existing_meta = {n for n in WIKI_ALLOWED_FILES if (wiki_root / n).is_file()}
     if not idx_err:
         fails.extend(("index-missing", r, "no row in index.md") for r in sorted(entity_rels - idx_targets))
         fails.extend(("index-stale", t, "index.md row points to missing page") for t in sorted(idx_targets - entity_rels - existing_meta) if "://" not in t)
         fails.extend(("index-duplicate", t, "multiple index.md rows point to this page") for t in sorted(idx_dups) if "://" not in t and t not in existing_meta)
 
-    adj_path = state_relpath("lint-adjudications.json")
-    raw_adj, adj_err = read_adjudications(adj_path)
+    adj_file = root / ADJUDICATIONS_PATH
+    adj_label = ADJUDICATIONS_PATH.as_posix()
+    raw_adj, adj_err = read_adjudications(adj_file)
     if adjudications_out is not None and not adj_err:
         adjudications_out.update(raw_adj)
-    fails.extend([("adjudication-file", str(adj_path), adj_err)] if adj_err else _check_adjudication_staleness(raw_adj, entity_rels, local_meta, adj_path))
+    fails.extend([("adjudication-file", adj_label, adj_err)] if adj_err else _check_adjudication_staleness(raw_adj, entity_rels, local_meta, adj_label))
+    if parsed_pages is not None:
+        parsed_pages.update(local_parsed)
     return list(dict.fromkeys(fails)), local_parsed, local_meta
 
 
 def main(argv: list[str] | None = None) -> int:
-    from lint_signals import TIER2_SIGNALS, run_tier2_lint
-
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--strict", action="store_true")
     ap.add_argument("--tier1", action="store_true")
-    ap.add_argument("--restored-tree", action="store_true")
-    ap.add_argument("--git-view", action="store_true")
+    ap.add_argument("--repo-root", type=Path, default=Path.cwd())
     args = ap.parse_args(argv)
-    if (args.restored_tree or args.git_view) and not args.tier1:
-        ap.error("--restored-tree and --git-view require --tier1")
-    if args.restored_tree and args.git_view:
-        ap.error("--restored-tree and --git-view are mutually exclusive")
-    if not WIKI_ROOT.exists():
-        print(f"Error: 'wiki/' not found in {Path.cwd()}", file=sys.stderr)
+    root = args.repo_root.resolve()
+    wiki_root = root / "wiki"
+    if not wiki_root.exists():
+        print(f"Error: 'wiki/' not found in {root}", file=sys.stderr)
         return 2
 
-    entity_pages = [p for p in get_entity_pages(WIKI_ROOT) if not p.is_symlink() and p.is_file()]
+    entity_pages = [p for p in get_entity_pages(wiki_root) if not p.is_symlink() and p.is_file()]
     meta_texts: dict[str, str] = {}
     parsed_pages: dict[Path, ParsedPage] = {}
     raw_adj: dict[str, Any] = {}
     print(f"Wiki lint: {len(entity_pages)} entity pages\n")
     t1, _, _ = run_tier1_lint(
         entity_pages,
-        provenance_view="restored" if args.restored_tree else ("git" if args.git_view else "live"),
+        repo_root=root,
+        provenance_view="live",
         parsed_pages=parsed_pages,
         meta_texts=meta_texts,
         adjudications_out=raw_adj,
@@ -709,25 +670,26 @@ def main(argv: list[str] | None = None) -> int:
 
     t2_count = 0
     if not args.tier1:
-        t2, suppressed = run_tier2_lint(entity_pages, load_adjudications(parsed_pages, raw_adjudications=raw_adj), parsed_pages=parsed_pages, meta_texts=meta_texts)
+        t2, suppressed = run_tier2_lint(
+            entity_pages,
+            load_adjudications(parsed_pages, repo_root=root, raw_adjudications=raw_adj),
+            repo_root=root,
+            parsed_pages=parsed_pages,
+            meta_texts=meta_texts,
+        )
         print("TIER 2  (review; ranked candidates, judgment decides)")
         for key, label, _ in TIER2_SIGNALS:
             items = t2[key]
             t2_count += len(items)
             print(f"  {label}: {len(items)}")
             for it in items:
-                if key == "near_duplicate" and isinstance(it, tuple) and len(it) == 3:
-                    print(f"      {it[1]}  ~  {it[2]}  (jaccard {it[0]:.2f})")
-                elif key == "missing_related" and isinstance(it, tuple) and len(it) == 4:
-                    print(f"      {it[2]}  +  {it[3]}  (overlap {it[0]:.2f}, {it[1]} shared)")
-                else:
-                    print(f"      {it}")
+                print(f"      {it}")
         if suppressed:
             print(f"  (adjudicated, suppressed via {ADJUDICATIONS_PATH}: {suppressed})")
         print()
 
     print(f"Summary: {len(t1)} Tier-1 failure(s)" + ("" if args.tier1 else f"; {t2_count} Tier-2 candidate(s)"))
-    return 1 if t1 or (args.strict and t2_count > 0) else 0
+    return 1 if t1 else 0
 
 
 if __name__ == "__main__":

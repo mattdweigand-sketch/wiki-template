@@ -17,13 +17,15 @@ import zipfile
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import IO, Any
 
 from _fs import SHA256_RE, atomic_write_bytes, is_strict_int, load_json, sha256_bytes, validate_repo_path
-from wiki_provenance import is_forbidden_tracked_raw
+from lint import run_tier1_lint
+from wiki_provenance import is_forbidden_tracked_raw, validate_live_provenance
 
 BACKUP_MANIFEST_NAME = "BACKUP-MANIFEST.json"
 MANIFEST_SCHEMA_VERSION = 4
+SUPPORTED_SCHEMA_VERSIONS = frozenset({3, 4})
 EXPORT_ZIP_REL = "tmp/wiki-export.zip"
 RAW_MANIFEST_REPO_PATH = "wiki/_state/raw-artifacts.json"
 DEFAULT_RECEIPT_REL = Path("tmp/backup-receipt.json")
@@ -32,7 +34,7 @@ REQUIRED_PREFIXES = (
     ".agents/skills/", ".github/workflows/", ".git/", "_meta/", "_tools/",
     "deliverables/", "raw/", "wiki/", "wiki/_archive/", "wiki/_state/", "workflows/",
 )
-SKIP_DIRS = frozenset({"__pycache__", ".mypy_cache", ".ruff_cache"})
+SKIP_DIRS = frozenset({"tmp", "__pycache__", ".mypy_cache", ".ruff_cache"})
 SKIP_COMPRESS_EXTS = frozenset({
     ".pdf", ".png", ".jpg", ".jpeg", ".heic", ".webp", ".gif", ".mp4", ".mov",
     ".m4a", ".mp3", ".zip", ".gz", ".bz2", ".xz", ".7z", ".docx", ".xlsx", ".pptx",
@@ -84,15 +86,7 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             rel = p.relative_to(repo_root).as_posix()
             if p.is_symlink():
                 raise BackupError(f"tree contains symlink: {rel}")
-            if (
-                rel in {
-                    EXPORT_ZIP_REL,
-                    "tmp/wiki-search.sqlite",
-                    "tmp/raw-digest-cache.json",
-                }
-                or p.resolve() == out_abs
-                or (rel.startswith("tmp/.") and rel.endswith(".tmp"))
-            ):
+            if p.resolve() == out_abs:
                 continue
             if not p.is_file():
                 raise BackupError(f"tree contains special file: {rel}")
@@ -129,6 +123,9 @@ def _validate_structure(zf: zipfile.ZipFile) -> tuple[dict[str, Any], list[str],
     manifest = json.loads(zf.read(BACKUP_MANIFEST_NAME).decode("utf-8"))
     if not isinstance(manifest, dict) or not isinstance(manifest.get("members"), list):
         return {}, [*errors, "manifest must be a JSON object with members list"], name_set
+    sv = manifest.get("schema_version")
+    if not is_strict_int(sv) or sv not in SUPPORTED_SCHEMA_VERSIONS:
+        errors.append(f"unsupported manifest schema_version: {sv!r}")
     errors.extend(_check_coverage([n for n in names if n != BACKUP_MANIFEST_NAME]))
 
     expected: list[str] = []
@@ -169,6 +166,16 @@ def _validate_structure(zf: zipfile.ZipFile) -> tuple[dict[str, Any], list[str],
     return manifest, errors, name_set
 
 
+def _stream_sha256(src: IO[bytes], dst: IO[bytes] | None = None) -> tuple[int, str]:
+    digest, size = hashlib.sha256(), 0
+    while chunk := src.read(1024 * 1024):
+        if dst is not None:
+            dst.write(chunk)
+        digest.update(chunk)
+        size += len(chunk)
+    return size, digest.hexdigest()
+
+
 def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
     """Verify zip safety, required coverage, manifest shape, modes, and every member's SHA-256."""
     try:
@@ -177,13 +184,9 @@ def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
             for m in manifest.get("members", ()):
                 if not isinstance(m, dict) or not isinstance(m.get("path"), str) or m["path"] not in name_set or not is_strict_int(m.get("size")) or not isinstance(m.get("sha256"), str):
                     continue
-                count, md = 0, hashlib.sha256()
                 with zf.open(m["path"]) as f:
-                    while chunk := f.read(1024 * 1024):
-                        count += len(chunk)
-                        md.update(chunk)
-                if count != m["size"] or md.hexdigest() != m["sha256"]:
-                    errors.append(f"member hash/size mismatch: {m['path']}")
+                    if _stream_sha256(f) != (m["size"], m["sha256"]):
+                        errors.append(f"member hash/size mismatch: {m['path']}")
             return manifest, errors
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         return {}, [f"cannot verify archive: {exc}"]
@@ -194,6 +197,10 @@ def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool =
     items, dirs = _inventory(root, out)
     if errs := _check_coverage([rel for rel, _ in items]):
         raise BackupError("; ".join(errs))
+    # Fail fast on disallowed files (.env, .DS_Store, etc.) and Tier-1 violations before writing/uploading
+    t1 = run_tier1_lint(repo_root=root, provenance_view="live" if dry_run else "none")[0]
+    if t1:
+        raise BackupError("export Tier-1 lint failed: " + "; ".join(f"[{k}] {r}: {msg}" for k, r, msg in t1[:5]))
     if dry_run:
         return out, len(items), "", ""
 
@@ -204,19 +211,18 @@ def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool =
         os.fchmod(fd, 0o600)
         os.close(fd)
         members: list[dict[str, Any]] = []
+        verified_raw: dict[str, tuple[int, str]] = {}
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for rel, src in items:
                 zinfo = zipfile.ZipInfo(rel)
                 zinfo.compress_type = zipfile.ZIP_STORED if PurePosixPath(rel).suffix.lower() in SKIP_COMPRESS_EXTS else zipfile.ZIP_DEFLATED
                 mode = stat.S_IMODE(src.stat().st_mode) & 0o777
                 zinfo.external_attr = (stat.S_IFREG | mode) << 16
-                digest, size = hashlib.sha256(), 0
                 with src.open("rb") as f_in, zf.open(zinfo, "w", force_zip64=True) as f_out:
-                    while chunk := f_in.read(1024 * 1024):
-                        f_out.write(chunk)
-                        digest.update(chunk)
-                        size += len(chunk)
-                members.append({"path": rel, "size": size, "sha256": digest.hexdigest(), "mode": mode})
+                    size, sha_hex = _stream_sha256(f_in, f_out)
+                if is_forbidden_tracked_raw(rel):
+                    verified_raw[rel] = (size, sha_hex)
+                members.append({"path": rel, "size": size, "sha256": sha_hex, "mode": mode})
             manifest = {
                 "schema_version": MANIFEST_SCHEMA_VERSION,
                 "created_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -226,6 +232,8 @@ def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool =
             }
             zf.writestr(BACKUP_MANIFEST_NAME, json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
 
+        if prov_errs := validate_live_provenance(root, preverified_raw_digests=verified_raw):
+            raise BackupError("raw provenance verification failed: " + "; ".join(prov_errs[:5]))
         if errs := verify_archive(tmp_path)[1]:
             raise BackupError("post-build verification failed: " + "; ".join(errs))
         sha, md5, nbytes = hashlib.sha256(), hashlib.md5(), 0
@@ -342,27 +350,15 @@ def restore_archive(archive: Path, destination: Path) -> None:
                 rel = validate_repo_path(m["path"])
                 target = staged.joinpath(*rel.split("/"))
                 target.parent.mkdir(parents=True, exist_ok=True)
-                digest, actual_size = hashlib.sha256(), 0
                 with zf.open(rel) as src, target.open("wb") as out:
-                    while chunk := src.read(1024 * 1024):
-                        out.write(chunk)
-                        digest.update(chunk)
-                        actual_size += len(chunk)
-                actual_sha = digest.hexdigest()
+                    actual_size, actual_sha = _stream_sha256(src, out)
                 if actual_size != m["size"] or actual_sha != m["sha256"]:
                     raise BackupError(f"extracted member mismatch: {rel}")
                 if is_forbidden_tracked_raw(rel):
                     verified_raw[rel] = (actual_size, actual_sha)
                 file_modes.append((target, int(m.get("mode", 0o644)) & 0o777))
 
-        import lint
-
-        old_cwd = Path.cwd()
-        try:
-            os.chdir(staged)
-            t1 = lint.run_tier1_lint(provenance_view="restored", preverified_raw_digests=verified_raw)[0]
-        finally:
-            os.chdir(old_cwd)
+        t1 = run_tier1_lint(repo_root=staged, provenance_view="restored", preverified_raw_digests=verified_raw)[0]
         if t1:
             raise BackupError("restored Tier-1 lint failed: " + "; ".join(f"[{k}] {r}: {msg}" for k, r, msg in t1[:5]))
         for target, mode in file_modes:

@@ -27,7 +27,7 @@ from _fs import (
     sha256_file,
     validate_repo_path,
 )
-from _wiki_parse import FACTORY_RULE_PAGES, ParsedPage, get_entity_pages, markdown_lines
+from _wiki_parse import FACTORY_RULE_PAGES, ParsedPage, extract_source_tokens, get_entity_pages, markdown_lines
 from wiki_provenance import MANIFEST_PATH, SourceProvenanceSnapshot, load_live_provenance_snapshot
 
 VERDICTS = frozenset({"VERIFIED", "OVEREXTENDED", "CONFLATED", "MISMATCH", "NOT-FOUND"})
@@ -69,13 +69,10 @@ class EvidenceRunValidation:
     run_id: str
     manifest_sha256: str | None
     status: EvidenceRunStatus
-    structure: Literal["VALID", "INVALID"]
-    snapshot: Literal["CURRENT", "STALE"]
     review: Literal["CLEAR", "FLAGGED", "INCOMPLETE"]
     flagged_ids: tuple[str, ...]
     errors: tuple[str, ...]
     metrics: EvidenceRunMetrics | None
-    diagnostics: EvidenceRunMetrics | None = None
 
 
 def extract_evidence_source_slugs(visible_line: str) -> list[str]:
@@ -89,6 +86,10 @@ def extract_evidence_source_slugs(visible_line: str) -> list[str]:
             raise EvidenceError("singular source citation must name exactly one source")
         slugs.extend(cited)
     return list(dict.fromkeys(slugs))
+
+
+def _norm_claim_text(text: str) -> str:
+    return " ".join(text.split())
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -125,20 +126,40 @@ def _pages_by_slug(repo_root: Path) -> dict[str, list[Path]]:
     return pages
 
 
-def _walk_refs(repo_root: Path, page: Path) -> tuple[list[str], list[str]]:
+def _walk_refs(
+    repo_root: Path, page: Path, refs_cache: dict[Path, tuple[list[str], list[str]]] | None = None
+) -> tuple[list[str], list[str]]:
     """Return (slug_refs, raw_refs) referenced by a non-source entity page."""
+    if refs_cache is not None and page in refs_cache:
+        return refs_cache[page]
     rel = page.relative_to(repo_root).as_posix()
     if page.stem in FACTORY_RULE_PAGES and rel == FACTORY_RULE_PAGES[page.stem]:
-        return [], []
-    parsed = ParsedPage(page, page.read_text(encoding="utf-8"))
-    raws = [r for r in parsed.source_items if r.startswith("raw/")]
-    slugs = [r for r in parsed.source_items if not r.startswith("raw/") and SLUG_RE.fullmatch(r)]
-    for _, _, vis in parsed.evidentiary_line_views():
-        slugs.extend(extract_evidence_source_slugs(vis))
-    return slugs, raws
+        res: tuple[list[str], list[str]] = ([], [])
+    else:
+        parsed = ParsedPage(page, page.read_text(encoding="utf-8"))
+        raws: list[str] = []
+        slugs: list[str] = []
+        for item in parsed.source_items:
+            raw_tokens, wiki_tokens, _ = extract_source_tokens(item, repo_root=repo_root)
+            raws.extend(raw_tokens)
+            slugs.extend(Path(w).stem for w in wiki_tokens)
+            if not raw_tokens and not wiki_tokens and SLUG_RE.fullmatch(item):
+                slugs.append(item)
+        for _, _, vis in parsed.evidentiary_line_views():
+            slugs.extend(extract_evidence_source_slugs(vis))
+        res = (list(dict.fromkeys(slugs)), list(dict.fromkeys(raws)))
+    if refs_cache is not None:
+        refs_cache[page] = res
+    return res
 
 
-def _resolve_closure(repo_root: Path, prov: SourceProvenanceSnapshot, slug: str, pages: dict[str, list[Path]]) -> dict[str, Any]:
+def _resolve_closure(
+    repo_root: Path,
+    prov: SourceProvenanceSnapshot,
+    slug: str,
+    pages: dict[str, list[Path]],
+    refs_cache: dict[Path, tuple[list[str], list[str]]],
+) -> dict[str, Any]:
     def cited_page(name: str) -> Path:
         if len(matches := pages.get(name, [])) != 1:
             raise EvidenceError(f"cited page {name!r} must resolve exactly once")
@@ -167,7 +188,7 @@ def _resolve_closure(repo_root: Path, prov: SourceProvenanceSnapshot, slug: str,
         rel, raw = page.relative_to(repo_root).as_posix(), page.read_bytes()
         if rel != primary_rel:
             files[rel] = {"path": rel, "size": len(raw), "sha256": sha256_bytes(raw)}
-        slug_refs, raw_refs = _walk_refs(repo_root, page)
+        slug_refs, raw_refs = _walk_refs(repo_root, page, refs_cache)
         for r in raw_refs:
             owners = sorted(s.source_slug for s in prov.source_closures.values() if any(m.path == r or m.path.startswith(r.rstrip("/") + "/") for m in s.files))
             if not owners:
@@ -181,7 +202,12 @@ def _resolve_closure(repo_root: Path, prov: SourceProvenanceSnapshot, slug: str,
     return {"source_slug": slug, "source_path": primary_rel, "source_sha256": sha256_file(primary), "files": [files[p] for p in sorted(files)]}
 
 
-def _needed_sources(repo_root: Path, initial: Sequence[str], pages: dict[str, list[Path]]) -> set[str] | None:
+def _needed_sources(
+    repo_root: Path,
+    initial: Sequence[str],
+    pages: dict[str, list[Path]],
+    refs_cache: dict[Path, tuple[list[str], list[str]]],
+) -> set[str] | None:
     needed: set[str] = set()
     visited: set[str] = set()
     queue = list(initial)
@@ -193,7 +219,7 @@ def _needed_sources(repo_root: Path, initial: Sequence[str], pages: dict[str, li
         if matches[0].parent.name == "sources":
             needed.add(slug)
         else:
-            slug_refs, raw_refs = _walk_refs(repo_root, matches[0])
+            slug_refs, raw_refs = _walk_refs(repo_root, matches[0], refs_cache)
             if raw_refs:
                 return None
             queue.extend(slug_refs)
@@ -231,14 +257,15 @@ def create_evidence_sample(repo_root: Path, run_id: str, requested_count: int = 
     seed = secrets.randbits(64)
     chosen = list(candidates) if selected_paths is not None else random.Random(seed).sample(candidates, min(requested_count, len(candidates)))
     pages = _pages_by_slug(root)
-    needed = _needed_sources(root, [s for c in chosen for s in c["cited_slugs"]], pages) if selected_paths is not None else None
+    refs_cache: dict[Path, tuple[list[str], list[str]]] = {}
+    needed = _needed_sources(root, [s for c in chosen for s in c["cited_slugs"]], pages, refs_cache) if selected_paths is not None else None
     prov = load_live_provenance_snapshot(root, target_slugs=needed)
     cache: dict[str, dict[str, Any]] = {}
     for c in chosen:
         closures: list[dict[str, Any]] = []
         for s in c["cited_slugs"]:
             if s not in cache:
-                cache[s] = _resolve_closure(root, prov, s, pages)
+                cache[s] = _resolve_closure(root, prov, s, pages, refs_cache)
             closures.append(cache[s])
         c["source_closure"] = closures
 
@@ -280,25 +307,50 @@ def _validate_plant(plant: dict[str, Any], by_cid: dict[str, dict[str, Any]]) ->
     src = by_cid.get(str(plant.get("source_claim_id", "")))
     if src is None:
         return None
+    ptxt = plant.get("text")
+    stxt = src.get("line_text")
     ok = (
         is_strict_int(plant.get("schema_version")) and plant["schema_version"] == 1
         and isinstance(plant.get("plant_id"), str) and bool(plant["plant_id"].strip())
-        and isinstance(plant.get("text"), str) and bool(plant["text"].strip())
-        and plant["text"] != src.get("line_text")
+        and isinstance(ptxt, str) and bool(ptxt.strip())
+        and isinstance(stxt, str) and _norm_claim_text(ptxt) != _norm_claim_text(stxt)
         and all(plant.get(k) == src.get(k) for k in ("path", "line_number", "cited_slugs"))
         and plant.get("invalid_verdict") == "VERIFIED"
     )
     return src if ok else None
 
 
-def publish_evidence_batches(repo_root: Path, run_dir: Path, batch_count: int) -> int:
+def publish_evidence_batches(
+    repo_root: Path,
+    run_dir: Path,
+    batch_count: int,
+    *,
+    plant_claim_id: str | None = None,
+    plant_text: str | None = None,
+) -> int:
     if batch_count not in {2, 3}:
         raise EvidenceError("batch count must be 2 or 3")
+    if (plant_claim_id is None) != (plant_text is None):
+        raise EvidenceError("--plant-claim and --plant-text must be provided together")
     resolved = _safe_run_dir(repo_root.resolve(), run_dir.as_posix())
-    sample, plant = load_json(resolved / "sample.json"), load_json(resolved / "plant.json")
-    src_claim = _validate_plant(plant, {c["claim_id"]: c for c in sample["claims"]})
-    if src_claim is None:
-        raise EvidenceError("plant.json failed schema or source-claim validation")
+    sample = load_json(resolved / "sample.json")
+    by_cid = {c["claim_id"]: c for c in sample["claims"]}
+    plant_path = resolved / "plant.json"
+    if plant_claim_id is not None and plant_text is not None:
+        if plant_path.exists():
+            raise EvidenceError("plant.json already exists; omit --plant-claim/--plant-text or start a fresh run")
+        if (src_obj := by_cid.get(plant_claim_id)) is None:
+            raise EvidenceError(f"plant claim_id {plant_claim_id!r} not found in sample.json")
+        plant: dict[str, Any] = {
+            "schema_version": 1, "plant_id": "plant-01", "source_claim_id": plant_claim_id,
+            "path": src_obj["path"], "line_number": src_obj["line_number"], "cited_slugs": src_obj["cited_slugs"],
+            "text": plant_text, "invalid_verdict": "VERIFIED",
+        }
+    else:
+        plant = load_json(plant_path)
+    if (src_claim := _validate_plant(plant, by_cid)) is None:
+        raise EvidenceError("plant failed schema or substantive source-claim difference validation")
+
     items = [{"kind": "claim", "source_id": c["claim_id"], "path": c["path"], "line_number": c["line_number"], "text": c["line_text"], "cited_slugs": c["cited_slugs"]} for c in sample["claims"]]
     if len(items) + 1 < batch_count:
         raise EvidenceError("not enough items for requested batch count")
@@ -328,7 +380,10 @@ def publish_evidence_batches(repo_root: Path, run_dir: Path, batch_count: int) -
     bdir, pdir = resolved / "batches", resolved / "prompts"
     if bdir.exists() or pdir.exists():
         raise EvidenceError("batches or prompts already exist; start a fresh run")
+    wrote_plant = plant_claim_id is not None
     try:
+        if wrote_plant:
+            _write_json(plant_path, plant)
         bdir.mkdir()
         pdir.mkdir()
         for idx, b_items in enumerate(buckets, 1):
@@ -337,6 +392,8 @@ def publish_evidence_batches(repo_root: Path, run_dir: Path, batch_count: int) -
             _write_json(bdir / f"{bid}.json", batch)
             atomic_write_bytes(pdir / f"{bid}.md", render_prompt(batch).encode("utf-8"), mode=0o600)
     except OSError as exc:
+        if wrote_plant:
+            plant_path.unlink(missing_ok=True)
         shutil.rmtree(bdir, ignore_errors=True)
         shutil.rmtree(pdir, ignore_errors=True)
         raise EvidenceError(f"cannot write batch plan: {exc}") from exc
@@ -344,24 +401,35 @@ def publish_evidence_batches(repo_root: Path, run_dir: Path, batch_count: int) -
 
 
 def _check_snapshot(repo_root: Path, sample: dict[str, Any]) -> list[str]:
+    file_hashes: dict[str, tuple[int, str]] = {}
+    claim_files: dict[str, tuple[str, list[str]]] = {}
+
+    def file_stat_hash(canon: str) -> tuple[int, str]:
+        if canon not in file_hashes:
+            fp = repo_root / canon
+            file_hashes[canon] = (fp.stat().st_size, sha256_file(fp))
+        return file_hashes[canon]
+
     try:
         mpath = repo_root / MANIFEST_PATH
         if not mpath.is_file() or sha256_file(mpath) != sample["raw_manifest_sha256"]:
             return ["STALE SNAPSHOT: raw artifact manifest changed"]
         for c in sample["claims"]:
             cpath = resolve_repo_path(c["path"], repo_root=repo_root, allowed_prefixes=("wiki",))
-            data = (repo_root / cpath).read_bytes()
-            lines = markdown_lines(data.decode("utf-8"))
+            if cpath not in claim_files:
+                data = (repo_root / cpath).read_bytes()
+                claim_files[cpath] = (sha256_bytes(data), markdown_lines(data.decode("utf-8")))
+            fsha, lines = claim_files[cpath]
             ln = c["line_number"]
-            if sha256_bytes(data) != c["file_sha256"] or not is_strict_int(ln) or ln < 1 or ln > len(lines) or lines[ln - 1] != c["line_text"]:
+            if fsha != c["file_sha256"] or not is_strict_int(ln) or ln < 1 or ln > len(lines) or lines[ln - 1] != c["line_text"]:
                 return [f"STALE SNAPSHOT: claim changed: {cpath}:{c['line_number']}"]
             for sc in c["source_closure"]:
                 spath = resolve_repo_path(sc["source_path"], repo_root=repo_root, allowed_prefixes=("wiki", "_meta"))
-                if sha256_file(repo_root / spath) != sc["source_sha256"]:
+                if file_stat_hash(spath)[1] != sc["source_sha256"]:
                     return [f"STALE SNAPSHOT: source page changed: {spath}"]
                 for m in sc["files"]:
-                    mp = repo_root / resolve_repo_path(m["path"], repo_root=repo_root, allowed_prefixes=("raw", "wiki", "_meta"))
-                    if mp.stat().st_size != m["size"] or sha256_file(mp) != m["sha256"]:
+                    mcanon = resolve_repo_path(m["path"], repo_root=repo_root, allowed_prefixes=("raw", "wiki", "_meta"))
+                    if file_stat_hash(mcanon) != (m["size"], m["sha256"]):
                         return [f"STALE SNAPSHOT: evidence file changed: {m['path']}"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"STALE SNAPSHOT: {exc}"]
@@ -383,11 +451,9 @@ def _load_obj(path: Path, label: str, errors: list[str]) -> dict[str, Any] | Non
 def _finish(
     resolved: Path, run_id: str, msha: str | None, errors: list[str], stale: list[str], flagged: list[str], metrics: EvidenceRunMetrics | None
 ) -> EvidenceRunValidation:
-    structure: Literal["VALID", "INVALID"] = "VALID" if not errors else "INVALID"
-    snapshot: Literal["CURRENT", "STALE"] = "STALE" if stale else "CURRENT"
     review: Literal["CLEAR", "FLAGGED", "INCOMPLETE"] = "INCOMPLETE" if errors else ("FLAGGED" if flagged else "CLEAR")
     status: EvidenceRunStatus = "STALE SNAPSHOT" if stale else ("PASSED" if not errors else "FAILED")
-    res = EvidenceRunValidation(run_id, msha or None, status, structure, snapshot, review, tuple(dict.fromkeys(flagged)), tuple([*errors, *stale]), metrics if status == "PASSED" else None, metrics if status != "PASSED" else None)
+    res = EvidenceRunValidation(run_id, msha or None, status, review, tuple(dict.fromkeys(flagged)), tuple([*errors, *stale]), metrics)
     _write_json(resolved / "validation.json", {"schema_version": 1, **asdict(res)})
     return res
 
@@ -517,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--run-dir", required=True, type=Path)
         if name == "batches":
             p.add_argument("--batches", type=int, choices=(2, 3), required=True)
+            p.add_argument("--plant-claim", default=None, help="Sampled claim_id to generate plant.json from")
+            p.add_argument("--plant-text", default=None, help="Overstated paraphrase text for generated plant.json")
         p.add_argument("--repo-root", type=Path, default=repo_default, help=argparse.SUPPRESS)
 
     args = ap.parse_args(argv)
@@ -526,16 +594,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Created {mf.run_dir.relative_to(args.repo_root.resolve())}/sample.json with {mf.selected_count} claims; manifest {mf.manifest_sha256}")
             return 0
         if args.command == "batches":
-            print(f"Built {publish_evidence_batches(args.repo_root, args.run_dir, args.batches)} verifier batches in {args.run_dir}")
+            n = publish_evidence_batches(
+                args.repo_root, args.run_dir, args.batches, plant_claim_id=args.plant_claim, plant_text=args.plant_text
+            )
+            print(f"Built {n} verifier batches in {args.run_dir}")
             return 0
         v = validate_evidence_run(args.repo_root, args.run_dir)
     except (EvidenceError, OSError, ValueError) as exc:
         print(f"wiki_evidence.py: {exc}", file=sys.stderr)
         return 1
     print("Evidence run: VALID (FLAGGED claims require adjudication)" if (v.status == "PASSED" and v.review == "FLAGGED") else f"Evidence fidelity: {v.status}")
-    print(f"Structure: {v.structure}; snapshot: {v.snapshot}; review: {v.review}")
-    if counts := (v.metrics or v.diagnostics):
-        print(f"{'Counts' if v.metrics else 'Diagnostics'}: sampled={counts.sampled} verified={counts.verified} flagged={counts.flagged} missing={counts.missing} plant={counts.plant_verdict}")
+    print(f"Review: {v.review}")
+    if v.metrics:
+        print(f"{'Counts' if v.status == 'PASSED' else 'Diagnostics'}: sampled={v.metrics.sampled} verified={v.metrics.verified} flagged={v.metrics.flagged} missing={v.metrics.missing} plant={v.metrics.plant_verdict}")
     for cid in v.flagged_ids:
         print(f"Flagged claim: {cid}")
     for err in v.errors:

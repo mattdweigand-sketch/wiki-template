@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Behavior tests for wiki_ops.py (sync, index, log-append, rotate-log, review-due), wiki_lookup.py, and live skills."""
+"""Behavior tests for wiki_ops.py (sync, log-append, rotate-log, review-due), wiki_lookup.py, and live skills."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import tempfile
 import unittest
@@ -88,8 +90,9 @@ class OpsTests(unittest.TestCase):
             out_ref = wiki_lookup.lookup_wiki_query(root, "maintenance oil")
             self.assertIn("closest partial matches", out_ref)
 
-            idx_roof = wiki_lookup.lookup_wiki_index(root, "roof")
-            self.assertNotIn("z-article.md", idx_roof)
+            q_roof = wiki_lookup.lookup_wiki_query(root, "roof")
+            self.assertIn("turbine-guide.md", q_roof)
+            self.assertNotIn("z-article.md", q_roof)
 
             gl_roof = wiki_lookup.lookup_wiki_glossary(root, "roof")
             self.assertIn("Roof Deck", gl_roof)
@@ -119,6 +122,21 @@ class OpsTests(unittest.TestCase):
             due, bad = wiki_ops.collect_due_reviews(root / "wiki", date(2026, 6, 1))
             self.assertEqual(len(due), 1)
             self.assertEqual(bad, [])
+
+            # CLI review-due accepts --repo-root consistently with all other tools
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = wiki_ops.main(["review-due", "--repo-root", str(root), "--today", "2026-06-01"])
+            self.assertEqual(rc, 0)
+            self.assertIn("decisions/d1.md", buf.getvalue())
+
+            # rotate-log rejects symlinked log.md
+            outside = root / "outside.md"
+            outside.write_text("# Log\n", encoding="utf-8")
+            (root / "wiki/log.md").unlink()
+            (root / "wiki/log.md").symlink_to(outside)
+            with self.assertRaises(wiki_ops.OpsError):
+                wiki_ops.build_rotation_plan(root, target_lines=40, rotation_date="2026-06-01")
 
     def test_live_workflow_links_and_skill_wrappers_valid(self) -> None:
         self.assertEqual(lint._check_workflow_links(REPO_ROOT), [])
