@@ -359,13 +359,55 @@ class LookupTests(unittest.TestCase):
             db_path = root / "tmp/wiki-search.sqlite"
             before_stat = (db_path.stat().st_ino, db_path.stat().st_mtime_ns)
             (root / "_meta/aliases.json").write_text(
-                json.dumps({"groups": [["car", "auto", "jalopy"]]}),
+                json.dumps({"groups": [["car", "auto", "vehicle", "sedan", "jalopy"], ["house", "home", "dwelling"]]}),
                 encoding="utf-8",
             )
             out_alias = wiki_lookup.lookup_wiki_query(root, "jalopy insurance", limit=3)
             self.assertEqual(_extract_ranked_paths("query", out_alias)[0], "wiki/concepts/auto-insurance.md")
             after_stat = (db_path.stat().st_ino, db_path.stat().st_mtime_ns)
             self.assertEqual(before_stat, after_stat)
+
+            # 5. Source page with full title match must not outrank current-state entity owner on whole-wiki query,
+            #    while explicit --folder sources still surfaces it cleanly
+            (root / "wiki/concepts/benefits-profile.md").write_text(
+                "---\ntitle: Benefits Profile\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [dental-plan-renewal-2026]\ntags: [benefits, dental]\nauthority_freshness: current-state\n"
+                "confidence: high\nagent_use_cases:\n  - checking active dental plan coverage\n---\n"
+                "## Dental Plan\n\nActive dental plan policy is Acme Dental PPO.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/sources/dental-plan-renewal-2026.md").write_text(
+                "---\ntitle: Dental Plan Renewal 2026\ntype: source\nsource_type: statement\n"
+                "created: 2026-05-01\nupdated: 2026-05-01\nsources: [experience: self]\n"
+                "tags: [dental]\nconfidence: high\n---\n"
+                "Annual dental plan renewal statement.\n",
+                encoding="utf-8",
+            )
+            out_owner = wiki_lookup.lookup_wiki_query(root, "dental plan", limit=5)
+            self.assertEqual(_extract_ranked_paths("query", out_owner)[0], "wiki/concepts/benefits-profile.md")
+            out_src = wiki_lookup.lookup_wiki_query(root, "dental plan", folder="sources", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_src)[0], "wiki/sources/dental-plan-renewal-2026.md")
+
+            # 6. Partial alias hit in another page's title ("home" vs "house") must not beat dedicated equipment owner
+            (root / "wiki/concepts/home-operations.md").write_text(
+                "---\ntitle: Home Operations\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [home, ops]\nauthority_freshness: current-state\nconfidence: high\n"
+                "agent_use_cases:\n  - home operations routines\n---\n"
+                "Check house shutoff valves and seasonal water drainage checklists; heating reminders live in mechanical.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/mechanical-systems.md").write_text(
+                "---\ntitle: Mechanical Systems\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [mechanical, plumbing]\nauthority_freshness: current-state\n"
+                "confidence: high\nagent_use_cases:\n  - house heating and hot water equipment\n---\n"
+                "## Hot Water Heater\n\nCondensing tankless gas unit heats domestic hot water for the house.\n",
+                encoding="utf-8",
+            )
+            out_hw = wiki_lookup.lookup_wiki_query(root, "What heats the hot water at my house?", limit=5)
+            hw_paths = _extract_ranked_paths("query", out_hw)
+            self.assertEqual(hw_paths[0], "wiki/concepts/mechanical-systems.md")
+            self.assertIn("Hot Water Heater", out_hw)
+            self.assertIn("Condensing tankless gas unit", out_hw)
 
     def test_cache_invalidates_on_file_edit_and_handles_percent_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
