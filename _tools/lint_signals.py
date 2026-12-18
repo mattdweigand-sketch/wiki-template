@@ -55,13 +55,16 @@ class Tier2Context:
     ) -> None:
         self.repo_root = repo_root.resolve()
         self.wiki_root = self.repo_root / "wiki"
-        self.pages = [p if p.is_absolute() else (self.repo_root / p) for p in pages]
+
+        def _norm(p: Path) -> Path:
+            q = p if p.is_absolute() else (self.repo_root / p)
+            return q.parent.resolve() / q.name
+
+        self.pages = [_norm(p) for p in pages]
         self.data: dict[Path, PageFacts] = {}
         self.inbound: dict[Path, int] = {p: 0 for p in self.pages}
         self.outbound: dict[Path, set[str]] = {}
-        self.parsed_pages: dict[Path, ParsedPage] = {
-            (k if k.is_absolute() else (self.repo_root / k)): v for k, v in (parsed_pages or {}).items()
-        }
+        self.parsed_pages: dict[Path, ParsedPage] = {_norm(k): v for k, v in (parsed_pages or {}).items()}
         self.meta_texts = meta_texts
         self.adj = adjudicated
         self.adj_used: Adjudications = {k: set() for k in adjudicated}

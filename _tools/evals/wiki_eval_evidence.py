@@ -114,6 +114,12 @@ class EvidenceTests(unittest.TestCase):
             root = Path(td).resolve()
             _seed_repo(root)
             run_rel = self._setup_run(root, use_cli_plant=True)
+            # Verifier prompts normalize trailing newlines uniformly so plants cannot be distinguished by \n
+            for pp in sorted((root / run_rel / "prompts").glob("batch-*.md")):
+                text_body = pp.read_text("utf-8")
+                assigned_blob = text_body.split("Assigned items:\n", 1)[1].split("\n\nRequired output shape:", 1)[0]
+                for item in json.loads(assigned_blob):
+                    self.assertFalse(item["text"].endswith(("\n", "\r")))
             res = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res.status, "PASSED")
             assert res.metrics is not None
@@ -211,7 +217,9 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue((root / run_rel / "validation.json").is_file())
 
             (root / "wiki/concepts/c1.md").write_text("mutated\n", encoding="utf-8")
-            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "STALE SNAPSHOT")
+            stale_res = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(stale_res.status, "STALE SNAPSHOT")
+            self.assertEqual(stale_res.review, "INCOMPLETE")
 
     def test_rejects_symlink_run_dir_and_path_traversal_in_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as td:

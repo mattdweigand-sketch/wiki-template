@@ -285,7 +285,16 @@ def create_evidence_sample(repo_root: Path, run_id: str, requested_count: int = 
 
 
 def render_prompt(batch: dict[str, Any]) -> str:
-    public = [{k: it[k] for k in ("item_id", "path", "line_number", "text", "cited_slugs")} for it in batch["items"]]
+    public = [
+        {
+            "item_id": it["item_id"],
+            "path": it["path"],
+            "line_number": it["line_number"],
+            "text": str(it["text"]).rstrip("\r\n"),
+            "cited_slugs": it["cited_slugs"],
+        }
+        for it in batch["items"]
+    ]
     schema = {
         "schema_version": 1, "run_id": batch["run_id"], "batch_id": batch["batch_id"],
         "verdicts": [{"item_id": "exact assigned item ID", "verdict": "VERIFIED | OVEREXTENDED | CONFLATED | MISMATCH | NOT-FOUND", "decisive_quote": "quoted source text that decides the verdict", "evidence_paths": ["canonical/repo-relative/path"]}],
@@ -451,7 +460,7 @@ def _load_obj(path: Path, label: str, errors: list[str]) -> dict[str, Any] | Non
 def _finish(
     resolved: Path, run_id: str, msha: str | None, errors: list[str], stale: list[str], flagged: list[str], metrics: EvidenceRunMetrics | None
 ) -> EvidenceRunValidation:
-    review: Literal["CLEAR", "FLAGGED", "INCOMPLETE"] = "INCOMPLETE" if errors else ("FLAGGED" if flagged else "CLEAR")
+    review: Literal["CLEAR", "FLAGGED", "INCOMPLETE"] = "INCOMPLETE" if (errors or stale) else ("FLAGGED" if flagged else "CLEAR")
     status: EvidenceRunStatus = "STALE SNAPSHOT" if stale else ("PASSED" if not errors else "FAILED")
     res = EvidenceRunValidation(run_id, msha or None, status, review, tuple(dict.fromkeys(flagged)), tuple([*errors, *stale]), metrics)
     _write_json(resolved / "validation.json", {"schema_version": 1, **asdict(res)})

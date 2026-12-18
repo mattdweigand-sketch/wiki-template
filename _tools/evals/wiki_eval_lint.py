@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from eval_lib import REPO_ROOT, run_unittest
+from eval_lib import REPO_ROOT, git_run, init_git_repo, run_unittest
 from _fs import sha256_bytes
 from _wiki_parse import ParsedPage, get_entity_pages
 import lint
@@ -141,6 +141,20 @@ class LintTests(unittest.TestCase):
             )
             t1, _ = self._run_in(root, provenance_view="live")
             self.assertEqual(t1, [])
+
+    def test_unresolved_root_paths_and_restored_git_tracked_raw_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            raw_root = Path(td)  # intentionally unresolved (e.g. /var -> /private/var on macOS)
+            _make_mini_wiki(raw_root)
+            t1_unres, t2_unres = self._run_in(raw_root, provenance_view="live", preloaded=True)
+            self.assertEqual(t1_unres, [])
+            self.assertEqual(len(t2_unres["recompile_candidates"]), 1)
+
+            # Restored-tree lint must still catch raw/ files tracked in .git/index
+            init_git_repo(raw_root)
+            git_run(raw_root, "add", "-f", "raw/notes/sample.md")
+            t1_restored, _, _ = lint.run_tier1_lint([], repo_root=raw_root, provenance_view="restored")
+            self.assertTrue(any(c == "raw-tracked" for c, _, _ in t1_restored))
 
     def test_tier1_catches_dangling_citation_anchor_wrapper_domain_root_and_authority(self) -> None:
         with tempfile.TemporaryDirectory() as td:

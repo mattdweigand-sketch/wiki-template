@@ -123,7 +123,10 @@ def _scan_quoted(text: str, start: int) -> tuple[str, int] | None:
 
 
 def _strip_comment(raw: str) -> str:
-    val, depth, item_start, i, n = raw.strip(), 0, True, 0, len(raw.strip())
+    val = raw.strip()
+    if val.startswith("#"):
+        return ""
+    depth, item_start, i, n = 0, True, 0, len(val)
     while i < n:
         ch = val[i]
         if ch in "\"'" and (i == 0 or (depth > 0 and item_start)):
@@ -371,9 +374,10 @@ def extract_source_tokens(
         return [], [], []
     if item.startswith("raw/"):
         cand = item.rstrip(".,:")
-        exact = (available_raw is not None and cand in available_raw) or (
-            repo_root is not None and _valid_token(cand, "raw") and (repo_root / cand.rstrip("/")).exists()
-        )
+        prefix = cand.rstrip("/") + "/"
+        exact = (
+            available_raw is not None and (cand in available_raw or any(c.startswith(prefix) for c in available_raw))
+        ) or (repo_root is not None and _valid_token(cand, "raw") and (repo_root / cand.rstrip("/")).exists())
         if not exact and " (" in cand:
             cand = _TRAILING_NOTE_RE.sub("", cand).rstrip(".,:")
         return ([cand], [], []) if _valid_token(cand, "raw") else ([], [], [f"unsafe repository path expression in {item!r}"])

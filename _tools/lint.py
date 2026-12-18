@@ -524,15 +524,15 @@ def run_tier1_lint(
     except RegistryError as exc:
         return [("entity-configuration", meta_relpath("entity-catalog.json").as_posix(), str(exc))], {}, {}
 
+    def _norm(p: Path) -> Path:
+        q = p if p.is_absolute() else (root / p)
+        return q.parent.resolve() / q.name
+
     local_parsed: dict[Path, ParsedPage] = (
-        {(k if k.is_absolute() else (root / k)): v for k, v in parsed_pages.items()} if parsed_pages is not None else {}
+        {_norm(k): v for k, v in parsed_pages.items()} if parsed_pages is not None else {}
     )
     local_meta = meta_texts if meta_texts is not None else {}
-    raw_pages = (
-        [p if p.is_absolute() else (root / p) for p in entity_pages]
-        if entity_pages is not None
-        else get_entity_pages(wiki_root)
-    )
+    raw_pages = [_norm(p) for p in entity_pages] if entity_pages is not None else get_entity_pages(wiki_root)
     regular = [p for p in raw_pages if not p.is_symlink() and p.is_file()]
     rule_slugs = {slug for slug, rel in FACTORY_RULE_PAGES.items() if (root / rel).is_file()}
     valid_slugs = {p.stem for p in regular} | META_PAGES | rule_slugs
@@ -556,7 +556,7 @@ def run_tier1_lint(
             encoding_fails[p] = ("encoding", rel, f"not valid UTF-8: {exc}")
 
     fails.extend(_check_folder_structure(root, folder_types))
-    if provenance_view in {"none", "live"}:
+    if provenance_view != "git":
         fails.extend(("raw-tracked", "raw/", i) for i in tracked_raw_issues(root))
     fails.extend(_check_workflow_links(root))
     for name in sorted(META_PAGES):

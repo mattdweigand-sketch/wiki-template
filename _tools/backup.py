@@ -34,7 +34,7 @@ REQUIRED_PREFIXES = (
     ".agents/skills/", ".github/workflows/", ".git/", "_meta/", "_tools/",
     "deliverables/", "raw/", "wiki/", "wiki/_archive/", "wiki/_state/", "workflows/",
 )
-SKIP_DIRS = frozenset({"tmp", "__pycache__", ".mypy_cache", ".ruff_cache"})
+SKIP_DIRS = frozenset({"__pycache__", ".mypy_cache", ".ruff_cache"})
 SKIP_COMPRESS_EXTS = frozenset({
     ".pdf", ".png", ".jpg", ".jpeg", ".heic", ".webp", ".gif", ".mp4", ".mov",
     ".m4a", ".mp3", ".zip", ".gz", ".bz2", ".xz", ".7z", ".docx", ".xlsx", ".pptx",
@@ -77,7 +77,7 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             rel = dp.relative_to(repo_root).as_posix()
             if dp.is_symlink():
                 raise BackupError(f"tree contains symlink: {rel}")
-            if d not in SKIP_DIRS:
+            if rel != "tmp" and d not in SKIP_DIRS:
                 dirs.append((rel, stat.S_IMODE(dp.lstat().st_mode) & 0o777))
                 kept.append(d)
         dirnames[:] = kept

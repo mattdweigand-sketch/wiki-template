@@ -84,17 +84,21 @@ class BackupTests(unittest.TestCase):
             src.mkdir()
             _seed_exportable_repo(src)
 
-            # tmp/ scratch must never be packed into the backup archive
+            # Root tmp/ scratch is excluded, while nested deliverables/tmp/ is preserved
             (src / "tmp/evidence-check/run-1").mkdir(parents=True)
             (src / "tmp/evidence-check/run-1/sample.json").write_text("{}\n", encoding="utf-8")
             (src / "tmp/backup-receipt.json").write_text("{}\n", encoding="utf-8")
+            (src / "deliverables/tmp").mkdir(parents=True)
+            (src / "deliverables/tmp/nested.txt").write_text("keep nested tmp\n", encoding="utf-8")
 
             zip_file, nbytes, sha, md5 = backup.build_export(src)
             self.assertTrue(zip_file.is_file())
             manifest, errs = backup.verify_archive(zip_file)
             self.assertEqual(errs, [])
             self.assertGreater(len(manifest["members"]), 5)
-            self.assertFalse(any(m["path"].startswith("tmp/") for m in manifest["members"]))
+            member_paths = {m["path"] for m in manifest["members"]}
+            self.assertFalse(any(p.startswith("tmp/") for p in member_paths))
+            self.assertIn("deliverables/tmp/nested.txt", member_paths)
 
             # Disallowed .env or tampered raw bytes must fail export BEFORE overwriting existing archive
             prior_bytes = zip_file.read_bytes()
