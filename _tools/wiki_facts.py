@@ -269,6 +269,21 @@ def _selected_event(header: str, field: str) -> str:
     return _EVENT.get(label[1].casefold(), "") if label else ""
 
 
+def _require_fixed_cell(cells: list[str], headers: list[str], selected: int, amount: str) -> None:
+    """A qualifier anywhere in a row can change the amount. Other price headings do not."""
+    title = headers[selected] if headers else ""
+    if cells[selected] != amount or MONEY_QUALIFIER.search(title) or any(MONEY_QUALIFIER.search(c) for c in cells):
+        raise ValueError("calculation needs a standalone amount in an unqualified row")
+    for index, cell in enumerate(cells):
+        heading = headers[index] if headers else ""
+        if re.fullmatch(r"frequency|cadence|basis|rate|type", heading, re.I):
+            if not re.fullmatch(r"fixed|one[- ](?:time|off)|once", cell, re.I):
+                raise ValueError("calculation needs a fixed or one-time amount")
+        if index != selected and cell and (_NOTES_HEADER.fullmatch(heading) or (not headers and index)):
+            if not re.fullmatch(r"paid|confirmed|complete|settled|billed|charged", cell, re.I):
+                raise ValueError("review notes before using this amount")
+
+
 def _row(
     cells: list[str], headers: list[str], field: str, subject: str, period: str,
     historical: bool, value: str, *, fixed: bool,
@@ -346,16 +361,7 @@ def _row(
         result = _table_value(cells[j], value, field)
         if result:
             if fixed:
-                # Only the selected money cell, its labels and notes govern this input.
-                # Other money or percentage columns can describe separate line items.
-                labels = [row, headers[j] if headers else ""]
-                labels.extend(c for h, c in zip(headers, cells, strict=False) if _SUBJECT_HEADER.fullmatch(h))
-                if cells[j] != result or any(MONEY_QUALIFIER.search(label) for label in labels):
-                    raise ValueError("calculation needs a standalone amount in an unqualified column")
-                for k, cell in enumerate(cells[1:], 1):
-                    if k != j and cell and (not headers or _NOTES_HEADER.fullmatch(headers[k])):
-                        if not re.fullmatch(r"paid|confirmed|complete|settled|billed|charged", cell, re.I):
-                            raise ValueError("review notes before using this amount")
+                _require_fixed_cell(cells, headers, j, result)
             yield result
 
 

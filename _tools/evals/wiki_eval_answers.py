@@ -152,6 +152,34 @@ class AnswerTests(unittest.TestCase):
                    self.claims[1] | {"field": "Discount (10%)", "value": "-$8.10"}]
         self.assertIn("$72.90", render_answer(self.root, {self.page: ""}, charges, operation="sum"))
 
+    def test_arithmetic_checks_qualifiers_in_any_row_cell(self) -> None:
+        path = self.root / self.page
+        routes = {self.page: ""}
+        for header, row, qualifier in (
+            ("Item | Fee | Frequency", "Service | $10.10 | monthly", "monthly"),
+            ("Basis | Item | Fee", "per month | Service | $10.10", "per month"),
+            ("Item | Type | Fee", "Service | estimate | $10.10", "estimate"),
+            ("Item | Cadence | Fee", "Service | qtr | $10.10", "qtr"),
+            ("Rate | Item | Fee", "/mo | Service | $10.10", "/mo"),
+            ("Item | Fee | Basis", "Service | $10.10 | annual", "annual"),
+            ("Item | Fee | Terms", "Service | $10.10 | per-seat", "per-seat"),
+        ):
+            text = f"| {header} |\n|---|---|---|\n| {row} |\n\nRemainder $20.20.\n"
+            for field, subject in (("Fee", "Service"), ("Service", "Fee")):
+                claims = [self.claims[0] | {"field": field, "subject": subject}, self.claims[1]]
+                with self.subTest(header=header, field=field):
+                    for plain in ("fixed", "one-time"):
+                        path.write_text(text.replace(qualifier, plain))
+                        self.assertIn("$30.30", render_answer(self.root, routes, claims, operation="sum"))
+                    path.write_text(text)
+                    for operation in ("sum", "difference"):
+                        with self.assertRaises(ValueError):
+                            render_answer(self.root, routes, claims, operation=operation)
+        path.write_text("| Item | Date | Time | Fee each | Total |\n|---|---|---|---|---|\n"
+                        "| Service | 2025-02-03 | 09:30 AM | $5.05 | $10.10 |\n\nRemainder $20.20.\n")
+        fee = self.claims[0] | {"field": "Total", "subject": "Service", "period": "2025-02-03"}
+        self.assertIn("$30.30", render_answer(self.root, routes, [fee, self.claims[1]], operation="sum"))
+
     def test_live_cases_check_visible_words_and_document_links(self) -> None:
         row = {"id": "item", "query": "Juniper pump", "page": self.page, "basis": "document", "anchors": ["Deposit"]}
         (self.root / self.page).write_text("Deposit $10.10. <!-- never shipped -->\n")
