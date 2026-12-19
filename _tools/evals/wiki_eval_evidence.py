@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -111,6 +113,149 @@ class EvidenceTests(unittest.TestCase):
             )
         return run_rel
 
+    def test_check_all_chains_reports_each_fault_and_affected_claim(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            (root / "wiki/concepts/c2.md").write_text("Via another claim (source: [[c1]]).\n")
+            (root / "wiki/_maintenance/contradictions.md").write_text(
+                "# Contradictions\nBad (source: [[src-one]], extra).\nAlso (sources: [[absent]], [[missing]]).\n"
+            )
+            (root / "wiki/_maintenance/primer.md").write_text("Independent (source: [[src-one]], [[c1]]).\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(we.main(["check", "--repo-root", str(root)]), 1)
+            out = buf.getvalue()
+            for label in ("contradictions.md:2", "contradictions.md:3", "absent", "missing", "primer.md:1", "c2.md:1"):
+                self.assertIn(label, out)
+            self.assertIn("claims=3", out)
+            self.assertIn("affected=2", out)
+            self.assertFalse((root / "tmp").exists())
+
+    def test_historical_log_is_not_live_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            (root / "wiki/_maintenance/log.md").write_text("History (source: [[retired]]) and (source: verbal).\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.check_evidence(root), 0)
+
+    def test_web_source_snapshot_and_unregistered_raw(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            source = root / "wiki/sources/web-src.md"
+            base = (root / "wiki/sources/src-one.md").read_text()
+            source.write_text(base.replace("raw/notes/src.md", '"web: https://example.com"'))
+            page = "wiki/concepts/c1.md"
+            (root / page).write_text("Fact (source: [[web-src]]).\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.check_evidence(root), 0)
+            run = we.create_evidence_sample(root, "web", page_paths=[page])
+            sample = json.loads((run.run_dir / "sample.json").read_text())
+            closure = sample["claims"][0]["source_closure"][0]
+            self.assertEqual(closure["source_sha256"], sha256_bytes(source.read_bytes()))
+            self.assertEqual(closure["files"], [])
+            self.assertEqual(we._check_snapshot(root, sample), [])
+            source.write_text(base.replace("raw/notes/src.md", "src-one"))
+            self.assertTrue(we._check_snapshot(root, sample))
+            nested = we.create_evidence_sample(root, "nested", page_paths=[page])
+            linked = json.loads((nested.run_dir / "sample.json").read_text())
+            paths = {m["path"] for m in linked["claims"][0]["source_closure"][0]["files"]}
+            self.assertEqual(paths, {"wiki/sources/src-one.md", "raw/notes/src.md"})
+            source.write_text(base)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.check_evidence(root), 1)
+            with self.assertRaises(ValueError):
+                we.create_evidence_sample(root, "unregistered", page_paths=[page])
+
+    def test_registered_source_also_depends_on_other_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            page = root / "wiki/sources/src-one.md"
+            base = page.read_text()
+            page.write_text(base.replace("src.md]", "src.md, extra]"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(we.check_evidence(root), 1)
+            self.assertIn("affected=2", buf.getvalue())
+            extra = root / "wiki/sources/extra.md"
+            extra.write_text(base.replace("raw/notes/src.md", "https://example.com"))
+            run = we.create_evidence_sample(root, "both", page_paths=["wiki/concepts/c1.md"])
+            sample = json.loads((run.run_dir / "sample.json").read_text())
+            self.assertFalse(we._check_snapshot(root, sample))
+            extra.write_text(extra.read_text() + "Revision.\n")
+            self.assertTrue(we._check_snapshot(root, sample))
+
+    def test_damaged_file_does_not_report_zero_affected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            (root / "raw/notes/src.md").write_text("Damaged.\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(we.check_evidence(root), 1)
+            self.assertIn("affected=2", buf.getvalue())
+
+    def test_recheck_only_selected_current_citation_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            page = "wiki/concepts/c1.md"
+            line = next(i for i, s in enumerate((root / page).read_text().splitlines(), 1) if s.startswith("Alpha"))
+            target = f"{page}:{line}"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.main(["sample", "--repo-root", td, "--run-id", "fresh", "--line", target]), 0)
+            sample = json.loads((root / "tmp/evidence-check/fresh/sample.json").read_text())
+            self.assertEqual([c["line_number"] for c in sample["claims"]], [line])
+            self.assertEqual(we._check_snapshot(root, sample), [])
+            for bad in ([target, target], [target, f"{page}:1"], [f"{page}:999"], ["../outside.md:1"]):
+                with self.assertRaises(we.EvidenceError):
+                    we.create_evidence_sample(root, "bad", claim_lines=bad)
+                self.assertFalse((root / "tmp/evidence-check/bad").exists())
+
+    def test_review_freshness_is_read_only_and_advisory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            run = self._setup_run(root)
+            self.assertEqual(we.validate_evidence_run(root, run).status, "PASSED")
+            record = root / run / "validation.json"
+            original = record.read_bytes(), record.stat().st_mtime_ns
+
+            def check() -> str:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(we.main(["check", "--repo-root", str(root)]), 0)
+                self.assertEqual((record.read_bytes(), record.stat().st_mtime_ns), original)
+                return buf.getvalue()
+
+            self.assertIn("CURRENT", check())
+            prompt = root / run / "prompts/batch-01.md"
+            before = prompt.read_bytes()
+            prompt.unlink()
+            self.assertIn("INVALID", check())
+            prompt.write_text("Invalid prompt.\n")
+            self.assertIn("INVALID", check())
+            batch = json.loads((root / run / "batches/batch-01.json").read_text())
+            prompt.write_text(we.render_prompt(batch, legacy=True))
+            self.assertIn("STALE", check())
+            legacy = dict(json.loads(record.read_text()), snapshot="CURRENT", structure="VALID", diagnostics=None)
+            record.write_text(json.dumps(legacy))
+            original = record.read_bytes(), record.stat().st_mtime_ns
+            self.assertIn("STALE", check())
+            verdict = root / run / "verdicts/batch-01.json"
+            prior = verdict.read_bytes()
+            verdict.write_text("{}")
+            self.assertIn("INVALID", check())
+            verdict.write_bytes(prior)
+            prompt.write_bytes(before)
+            (root / "wiki/concepts/c1.md").write_text("Updated (source: [[src-one]]).\n")
+            self.assertIn("STALE", check())
+            (root / run / "sample.json").write_text("{invalid")
+            self.assertIn("INVALID", check())
+
     def test_valid_roundtrip_factory_rule_page_and_targeted_sample(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -177,6 +322,12 @@ class EvidenceTests(unittest.TestCase):
             res = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res.status, "FAILED")
             self.assertTrue(any("plant" in e for e in res.errors))
+
+            page = root / "wiki/concepts/c1.md"
+            before = page.read_text()
+            page.write_text(before + "Updated.\n")
+            self.assertEqual(dict(we._review_statuses(root))[run_rel.name], "INVALID")
+            page.write_text(before)
 
             pp = root / run_rel / "plant.json"
             pobj = json.loads(pp.read_text("utf-8"))

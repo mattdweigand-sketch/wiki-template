@@ -289,17 +289,21 @@ def _fts_term(phrase: str) -> str:
 
 
 def _build_term_groups(tokens: list[str], alias_groups: list[list[str]]) -> list[list[str]]:
+    # Normalize each alias exactly like the query, then consume the longest match.
     phrase_map = {
-        key: g for g in alias_groups for member in g if (key := " ".join(_TOKEN_RE.findall(member)))
+        key: group for group in alias_groups for member in group if (key := tuple(_tokenize(member)))
     }
+    lengths = sorted({len(key) for key in phrase_map}, reverse=True)
     groups: list[list[str]] = []
-    i, n = 0, len(tokens)
-    while i < n:
-        if i + 1 < n and (bg := f"{tokens[i]} {tokens[i + 1]}") in phrase_map:
-            groups.append(phrase_map[bg])
-            i += 2
+    i = 0
+    while i < len(tokens):
+        for size in lengths:
+            if i + size <= len(tokens) and (group := phrase_map.get(tuple(tokens[i : i + size]))):
+                groups.append(group)
+                i += size
+                break
         else:
-            groups.append(phrase_map.get(tokens[i], [tokens[i]]))
+            groups.append([tokens[i]])
             i += 1
     return list({tuple(g): g for g in groups}.values())
 
@@ -497,7 +501,7 @@ def _score_and_rank_docs(
                 score *= 1.15
             elif freshness == "current-state":
                 score *= 1.25
-        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title}))
+        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title, "partial": rel not in and_rels}))
 
     scored.sort(key=lambda item: (-item[0], item[1]["rel"]))
     return [item for _, item in scored], used_partial, groups
@@ -522,11 +526,12 @@ def lookup_wiki_query(
             _header("Matching pages", len(docs), offset, len(selected)),
             "Ranked via BM25+Porter FTS5 (entity & current-state owners prioritized over sources/deprecated).",
         ]
-        if used_partial and docs:
-            lines.append("No page matched all query terms; showing closest partial matches.")
+        if used_partial and selected:
+            lines.append("No page matched all query terms. Showing closest partial matches.")
         for doc in selected:
             st, en, heading, snippet = snippets[doc["rel"]]
-            lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}\n  {snippet}")
+            marker = " [partial match]" if doc["partial"] else ""
+            lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}{marker}\n  {snippet}")
         return _bounded(lines)
     finally:
         conn.close()
@@ -550,7 +555,11 @@ def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_R
     conn = _open_db(root, load_folder_types(root))
     try:
         sql = "SELECT line_no, section, term, body, bm25(glossary_fts, 0.0, 2.0, 12.0, 1.0) AS score FROM glossary_fts WHERE glossary_fts MATCH ? ORDER BY score"
-        rows = _fts_fetchall(conn, sql, [and_expr]) or (_fts_fetchall(conn, sql, [or_expr]) if len(groups) > 1 and or_expr else [])
+        rows = _fts_fetchall(conn, sql, [and_expr])
+        partial = not rows and len(groups) > 1 and bool(or_expr)
+        if partial:
+            rows = _fts_fetchall(conn, sql, [or_expr])
+        marker = " | [partial match]" if partial else ""
         norm_q = " ".join(tokens)
         scored_gl: list[tuple[float, str]] = []
         for ln, sec, term, body, raw_score in rows:
@@ -558,7 +567,7 @@ def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_R
             norm_term = " ".join(_TOKEN_RE.findall(term.casefold()))
             gscore *= 4.0 if norm_term == norm_q else (1.8 if norm_q in norm_term else 1.0)
             exc = body if len(body) <= MAX_EXCERPT_CHARS else body[: MAX_EXCERPT_CHARS - 20].rstrip() + " … [excerpt truncated]"
-            scored_gl.append((gscore, f"wiki/glossary.md:{ln} | {sec} | {term}\n  {exc}"))
+            scored_gl.append((gscore, f"wiki/glossary.md:{ln} | {sec} | {term}{marker}\n  {exc}"))
         scored_gl.sort(key=lambda item: (-item[0], item[1]))
         matches = [entry for _, entry in scored_gl]
         selected = matches[offset : offset + limit]

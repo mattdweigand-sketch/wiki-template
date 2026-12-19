@@ -24,6 +24,7 @@ Everything else (`AGENTS.md`, `workflows/`, `_meta/`, `_templates/`, `_tools/`) 
 1. Clone the repo and enable local hooks once per clone: `git config core.hooksPath _tools/hooks` (requires Python 3.13+, `rg`, plus `ruff` and `mypy` or `uv`/`uvx` for pushes).
 2. Point any file-reading agent at [`AGENTS.md`](AGENTS.md) and say `setup` (or invoke `/wiki-setup`) to fill in [`wiki/_maintenance/domain.md`](wiki/_maintenance/domain.md) and optionally connect GitHub and a private backup.
 3. Drop a source under a bucket in [`_meta/raw-buckets.json`](_meta/raw-buckets.json) and say `ingest`, or ask questions directly (`/wiki-ask`).
+4. Once a real page answers a user question, [set up the search benchmark](workflows/maintain.md#evals) with that question and the page you verified. Keep the empty template free of sample queries.
 
 ### Agent Clone Prompt
 

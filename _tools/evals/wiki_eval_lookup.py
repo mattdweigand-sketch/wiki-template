@@ -23,19 +23,29 @@ import wiki_ops
 BENCHMARK_REL = "_meta/lookup-benchmark.json"
 
 
+class EmptyBenchmark(ValueError):
+    """A configured benchmark must exercise at least one query."""
+
+
 def load_live_benchmark_queries(
     repo_root: Path = REPO_ROOT, bench_path: Path | None = None
 ) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
     """Load (mode, query, expected, expected_snippet) rows from _meta/lookup-benchmark.json (or bench_path)."""
     path = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
-    if not path.is_file():
+    try:
+        path.lstat()
+    except FileNotFoundError as exc:
         if bench_path is not None:
-            raise ValueError(f"benchmark file not found: {path}")
+            raise ValueError(f"benchmark file not found: {path}") from exc
         return []
+    if not path.is_file():
+        raise ValueError(f"expected a benchmark file at {path}")
     raw = json.loads(path.read_text(encoding="utf-8"))
     rows = raw.get("queries") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         raise ValueError(f"{path}: expected JSON object with 'queries' list")
+    if not rows:
+        raise EmptyBenchmark(f"{path}: configured benchmark contains no queries")
     out: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = []
     for idx, item in enumerate(rows):
         if not isinstance(item, dict):
@@ -44,7 +54,7 @@ def load_live_benchmark_queries(
         query = item.get("query")
         expected = item.get("expected")
         expected_snippet = item.get("expected_snippet")
-        if mode not in {"query", "glossary"} or not isinstance(query, str) or not query.strip():
+        if mode not in ("query", "glossary") or not isinstance(query, str) or not query.strip():
             raise ValueError(f"{path}: query #{idx} has invalid mode or query")
         if not isinstance(expected, list) or not expected or not all(isinstance(e, str) and e.strip() for e in expected):
             raise ValueError(f"{path}: query #{idx} must have nonempty string list 'expected'")
@@ -103,8 +113,7 @@ def _extract_path_snippets(mode: str, output: str) -> dict[str, str]:
 def run_live_benchmark(repo_root: Path = REPO_ROOT, bench_path: Path | None = None) -> dict[str, float]:
     queries = load_live_benchmark_queries(repo_root, bench_path=bench_path)
     if not queries:
-        target = bench_path if bench_path is not None else (repo_root / BENCHMARK_REL)
-        print(f"Live benchmark skipped: no queries configured at {target}")
+        print(f"Live benchmark skipped. No {BENCHMARK_REL} yet. Add the first real question once the wiki can answer it.")
         return {
             "queries": 0.0,
             "top1": 0.0,
@@ -271,6 +280,51 @@ def _build_fixture(root: Path) -> None:
 
 
 class LookupTests(unittest.TestCase):
+    def test_configured_aliases_expand_bidirectionally(self) -> None:
+        config = json.loads((REPO_ROOT / "_meta/aliases.json").read_text(encoding="utf-8"))
+        groups = wiki_lookup._load_alias_groups(REPO_ROOT)
+        self.assertEqual(len(groups), len(config["groups"]))
+        for idx, group in enumerate(groups):
+            self.assertEqual(len(group), len(config["groups"][idx]))
+            for pos, member in enumerate(group):
+                with self.subTest(group=idx, member=pos):
+                    tokens = wiki_lookup._tokenize(member)
+                    self.assertTrue(tokens)
+                    self.assertTrue(wiki_lookup._build_term_groups(tokens, groups) == [group])
+
+    def test_longest_alias_normalization(self) -> None:
+        aliases = [["ops", "operations"], ["ops for cloud teams", "harness"]]
+        tokens = wiki_lookup._tokenize("Agent OPS-for-cloud teams?")
+        self.assertEqual(wiki_lookup._build_term_groups(tokens, aliases), [["agent"], aliases[1]])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+            (root / "_meta/aliases.json").write_text(json.dumps({"groups": aliases}), encoding="utf-8")
+            expanded = wiki_lookup.lookup_wiki_query(root, "ops for cloud teams")
+            self.assertEqual(_extract_ranked_paths("query", expanded), _extract_ranked_paths(
+                "query", wiki_lookup.lookup_wiki_query(root, "harness")
+            ))
+            glossary = wiki_lookup.lookup_wiki_glossary(root, "ops for cloud teams")
+            self.assertEqual(_extract_ranked_paths("glossary", glossary)[0], "Agent Harness")
+
+    def test_mixed_partial_matches_and_pagination(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+            query = "agent harness runtime"
+            paths = _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(root, query))
+            full = "wiki/concepts/agent-harness.md"
+            self.assertIn(full, paths)
+            self.assertIn("wiki/sources/src-one.md", paths)
+            for offset, path in enumerate(paths):
+                page = wiki_lookup.lookup_wiki_query(root, query, offset=offset, limit=1)
+                self.assertEqual("[partial match]" in page, path != full)
+                self.assertNotIn("No page matched", page)
+            self.assertIn("[partial match]", wiki_lookup.lookup_wiki_query(root, "fleet uncatalogued"))
+            glossary = wiki_lookup.lookup_wiki_glossary(root, "harness uncatalogued")
+            self.assertEqual(glossary.count("[partial match]"), 2)
+            self.assertIn("Agent Harness", _extract_ranked_paths("glossary", glossary))
+
     def test_normalization_stemming_aliases_bm25_meta_and_deprecation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
@@ -448,6 +502,32 @@ class LookupTests(unittest.TestCase):
             p.write_text(p.read_text("utf-8") + "\nInstalled zirconium spark plugs.\n", encoding="utf-8")
             os.utime(p, (time.time() + 2, time.time() + 2))
             self.assertIn("wiki/concepts/fleet-vehicles.md", wiki_lookup.lookup_wiki_query(root, "zirconium"))
+
+    def test_strict_skips_only_an_absent_default_benchmark(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            config = root / BENCHMARK_REL
+            config.parent.mkdir()
+            args = ["--live-bench", "--strict"]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(main(args, repo_root=root), 0)
+            self.assertIn("Live benchmark skipped", buf.getvalue())
+            self.assertIn("first real question", buf.getvalue())
+            self.assertFalse(config.exists())
+            self.assertFalse((root / "tmp").exists())
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main([*args, "--bench-file", str(config)], repo_root=root), 2)
+                config.symlink_to(root / "missing.json")
+                self.assertEqual(main(args, repo_root=root), 2)
+                config.unlink()
+                config.mkdir()
+                self.assertEqual(main(args, repo_root=root), 2)
+                config.rmdir()
+                config.write_text("bad JSON")
+                self.assertEqual(main(args, repo_root=root), 2)
+                config.write_text('{"queries":[]}')
+                self.assertEqual(main(args, repo_root=root), 1)
 
     def test_live_benchmark_loader_and_absent_file_handling(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -702,12 +782,13 @@ def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
             ap.error(f"unrecognized arguments: {' '.join(rest)}")
         try:
             stats = run_live_benchmark(repo_root=repo_root, bench_path=args.bench_file)
+        except EmptyBenchmark as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if args.strict and (
-            stats["queries"] == 0 or stats["misses"] > 0 or stats["snippet_pass"] < stats["snippet_total"]
-        ):
+        if args.strict and (stats["misses"] > 0 or stats["snippet_pass"] < stats["snippet_total"]):
             return 1
         return 0
     return run_unittest(__name__)

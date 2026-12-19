@@ -77,7 +77,83 @@ def _seed_exportable_repo(root: Path) -> None:
     init_git_repo(root)
 
 
+def _replace_reviews(archive: Path, output: Path, payload: bytes) -> None:
+    """Reproduce earlier review registries without changing unrelated archive members."""
+    rel = "wiki/_state/lint-adjudications.json"
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(output, "w") as dest:
+        for entry in src.infolist():
+            data = src.read(entry)
+            if entry.filename == rel:
+                data = payload
+            elif entry.filename == backup.BACKUP_MANIFEST_NAME:
+                manifest = json.loads(data)
+                member = next(m for m in manifest["members"] if m["path"] == rel)
+                member.update(size=len(payload), sha256=sha256_bytes(payload))
+                data = json.dumps(manifest).encode()
+            dest.writestr(entry, data)
+
+
 class BackupTests(unittest.TestCase):
+    def test_retired_reviews_are_restore_only_and_byte_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            root = base / "repo"
+            root.mkdir()
+            _seed_exportable_repo(root)
+            archive = backup.build_export(root)[0]
+            old = base / "old.zip"
+            page = "sources/note-src.md"
+            review = {"reason": "reviewed", "date": "2026-05-02"}
+            payload = json.dumps({
+                "hub_pages": [{**review, "page": page}],
+                "reviewed_confidence_low": [{**review, "page": page}],
+                "skipped_crossref_pairs": [{**review, "pair": [page, page]}],
+                "reviewed_near_duplicates": [{**review, "pair": [page, page]}],
+            }).encode()
+            _replace_reviews(archive, old, payload)
+            self.assertEqual(backup.verify_archive(old)[1], [])
+            backup.restore_archive(old, base / "restored")
+            rel = "wiki/_state/lint-adjudications.json"
+            self.assertEqual((base / "restored" / rel).read_bytes(), payload)
+            (root / rel).write_bytes(payload)
+            with self.assertRaisesRegex(backup.BackupError, "unknown category"):
+                backup.build_export(root)
+
+    def test_verify_rejects_unrestorable_reviews_even_with_matching_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            root = base / "repo"
+            root.mkdir()
+            _seed_exportable_repo(root)
+            archive = backup.build_export(root)[0]
+            bad = base / "bad.zip"
+            review = {"reason": "reviewed", "date": "2026-05-02"}
+            for data, message in (
+                ({"other_key": []}, "unknown category"),
+                ({"hub_pages": [review]}, "string page"),
+                ({"reviewed_near_duplicates": [{**review, "pair": ["x"]}]}, "2-item string pair"),
+                ({"reviewed_confidence_low": [{**review, "page": "absent.md"}]}, "adjudication-stale"),
+            ):
+                with self.subTest(message=message):
+                    _replace_reviews(archive, bad, json.dumps(data).encode())
+                    self.assertIn(message, " ".join(backup.verify_archive(bad)[1]))
+                    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(backup.main(["verify", str(bad)]), 1)
+
+    def test_check_does_not_replace_local_archive_or_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_exportable_repo(root)
+            (root / "tmp").mkdir()
+            paths = [root / backup.EXPORT_ZIP_REL, root / backup.DEFAULT_RECEIPT_REL]
+            for p in paths:
+                p.write_bytes(b"existing")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(backup.main(["check", "--repo-root", str(root)]), 0)
+            self.assertCountEqual((root / "tmp").iterdir(), paths)
+            for p in paths:
+                self.assertEqual(p.read_bytes(), b"existing")
+
     def test_export_verify_restore_roundtrip_upload_and_receipt_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()

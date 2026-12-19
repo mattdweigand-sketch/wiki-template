@@ -55,7 +55,7 @@ from _wiki_parse import (
     resolve_source_repo_references,
 )
 from lint_signals import TIER2_SIGNALS, Adjudications, run_tier2_lint
-from wiki_evidence import EvidenceError, extract_evidence_source_slugs
+from wiki_evidence import citation_lines
 from wiki_provenance import (
     MANIFEST_PATH,
     tracked_raw_issues,
@@ -101,6 +101,8 @@ _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
 
 _ADJ_PAGE_KEYS = ("accepted_orphans", "reviewed_unconsumed_sources", "reviewed_bloated_entities")
 _ADJ_ALL_KEYS = frozenset((*_ADJ_PAGE_KEYS, "reviewed_recompile_candidates", "reviewed_quotes", "reviewed_glossary_volatile"))
+_RETIRED_PAGE_KEYS = ("hub_pages", "reviewed_confidence_low")
+_RETIRED_PAIR_KEYS = ("skipped_crossref_pairs", "reviewed_near_duplicates")
 
 source_repo_references = resolve_source_repo_references
 
@@ -227,11 +229,8 @@ def _check_page(
     if any("synthesis" in LINK_RE.findall(m.group(1)) for m in _SYNTHESIS_CITE_RE.finditer(ev)):
         fails.append(("synthesis-as-source", rel, "body cites [[synthesis]] as a source"))
     if folder != "sources":
-        for ln, _raw, vis in parsed.evidentiary_line_views():
-            try:
-                extract_evidence_source_slugs(vis)
-            except EvidenceError as exc:
-                fails.append(("citation-tag", rel, f"line {ln}: {exc}"))
+        for ln, _, errors in citation_lines(parsed):
+            fails.extend(("citation-tag", rel, f"line {ln}: {err}") for err in errors)
         if not _OPEN_QUESTIONS_HEADING_RE.search(ev):
             fails.append(("open-questions", rel, "missing Open questions / gaps section"))
     for body in parsed.masked_section_bodies("Related pages"):
@@ -373,7 +372,7 @@ def _check_workflow_links(repo_root: Path, *, restored: bool = False) -> LintFai
         if not restored:
             for lineno, line in enumerate(text.splitlines(), 1):
                 for ref in _OPERATIONAL_PATH_RE.findall(line):
-                    # Fresh clones create this file on the first search correction.
+                    # Fresh clones add the benchmark once real pages answer a user question.
                     if ref == "_meta/lookup-benchmark.json" and rel in {"workflows/ask.md", "workflows/maintain.md"}:
                         continue
                     if ".." in ref.split("/") or not (repo_root / ref).is_file():
@@ -459,7 +458,7 @@ def _check_contradictions_sections(
     return fails
 
 
-def read_adjudications(path: Path = ADJUDICATIONS_PATH) -> tuple[dict[str, Any], str | None]:
+def read_adjudications(path: Path = ADJUDICATIONS_PATH, *, restored: bool = False) -> tuple[dict[str, Any], str | None]:
     if not path.exists():
         return {}, None
     try:
@@ -468,21 +467,26 @@ def read_adjudications(path: Path = ADJUDICATIONS_PATH) -> tuple[dict[str, Any],
         return {}, f"unreadable JSON: {exc}"
     if not isinstance(raw, dict):
         return {}, "top level must be a JSON object"
-    if unknown := sorted(k for k in set(raw) - _ADJ_ALL_KEYS if not k.startswith("_")):
+    # Older archives contain retired review categories. Validate their original
+    # shape and references only during restore, without rewriting saved bytes.
+    allowed = _ADJ_ALL_KEYS.union(_RETIRED_PAGE_KEYS, _RETIRED_PAIR_KEYS) if restored else _ADJ_ALL_KEYS
+    if unknown := sorted(k for k in set(raw) - allowed if not k.startswith("_")):
         return {}, f"unknown category key(s): {', '.join(unknown)}"
-    for key in sorted(_ADJ_ALL_KEYS & set(raw)):
+    for key in sorted(allowed & set(raw)):
         entries = raw[key]
         if not isinstance(entries, list):
             return {}, f"'{key}' must be a list"
         for e in entries:
             if not isinstance(e, dict) or not isinstance(e.get("reason"), str) or not e["reason"].strip() or not isinstance(e.get("date"), str) or parse_iso_date(e["date"]) is None:
                 return {}, f"'{key}' entry needs non-empty reason and YYYY-MM-DD date"
-            if key in _ADJ_PAGE_KEYS and not isinstance(e.get("page"), str):
+            if key in (*_ADJ_PAGE_KEYS, *_RETIRED_PAGE_KEYS) and not isinstance(e.get("page"), str):
                 return {}, f"'{key}' entry needs string page"
-            if key == "reviewed_recompile_candidates":
+            if key in (*_RETIRED_PAIR_KEYS, "reviewed_recompile_candidates"):
                 pair = e.get("pair")
                 if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
                     return {}, f"'{key}' entry needs 2-item string pair"
+                if key in _RETIRED_PAIR_KEYS:
+                    continue
                 for val in pair:
                     try:
                         if validate_repo_path(val).startswith("wiki/") or not val.endswith(".md"):
@@ -545,7 +549,8 @@ def load_adjudications(
 
 def _check_adjudication_staleness(raw_adj: dict[str, Any], entity_rels: set[str], meta_texts: dict[str, str], adj_label: str) -> LintFailures:
     fails: LintFailures = []
-    refd = [e["page"] for k in (*_ADJ_PAGE_KEYS, "reviewed_quotes") for e in raw_adj.get(k, [])]
+    refd = [e["page"] for k in (*_ADJ_PAGE_KEYS, *_RETIRED_PAGE_KEYS, "reviewed_quotes") for e in raw_adj.get(k, [])]
+    refd.extend(p for k in _RETIRED_PAIR_KEYS for entry in raw_adj.get(k, []) for p in entry["pair"])
     fails.extend(("adjudication-stale", adj_label, f"entry references missing page '{p}'") for p in sorted(set(refd) - entity_rels))
     for e in raw_adj.get("reviewed_recompile_candidates", []):
         comp, src = e["pair"]
@@ -630,6 +635,10 @@ def run_tier1_lint(
             if p in local_parsed
             else (read_meta(wiki_root, p.stem, local_meta, allow_legacy_root=allow_legacy_root)[0] or "")
         )
+        # Older archives predate metadata citation checks. Live exports pass this check first.
+        if p in meta_paths and not allow_legacy_root:
+            for ln, _, errors in citation_lines(ParsedPage(p, p_text)):
+                fails.extend(("citation-tag", p.relative_to(wiki_root).as_posix(), f"line {ln}: {err}") for err in errors)
         if "</content>" in p_text or "</invoke>" in p_text or "<parameter" in p_text:
             rel = p.relative_to(wiki_root).as_posix()
             for i, line in enumerate(markdown_lines(authored_body_view(p_text)), 1):
@@ -687,7 +696,7 @@ def run_tier1_lint(
 
     adj_file = root / ADJUDICATIONS_PATH
     adj_label = ADJUDICATIONS_PATH.as_posix()
-    raw_adj, adj_err = read_adjudications(adj_file)
+    raw_adj, adj_err = read_adjudications(adj_file, restored=allow_legacy_root)
     if adjudications_out is not None and not adj_err:
         adjudications_out.update(raw_adj)
     fails.extend([("adjudication-file", adj_label, adj_err)] if adj_err else _check_adjudication_staleness(raw_adj, entity_rels, local_meta, adj_label))
