@@ -274,8 +274,15 @@ def _require_fixed_cell(cells: list[str], headers: list[str], selected: int, amo
     title = headers[selected] if headers else ""
     if cells[selected] != amount or MONEY_QUALIFIER.search(title) or any(MONEY_QUALIFIER.search(c) for c in cells):
         raise ValueError("calculation needs a standalone amount in an unqualified row")
+    total = re.fullmatch(r"(?:line(?: item)? )?total", title, re.I)
     for index, cell in enumerate(cells):
         heading = headers[index] if headers else ""
+        if total and index != selected:
+            # A separate numeric rate or cost category describes the line, not its payment schedule.
+            if heading.casefold() == "rate" and (FIXED_MONEY.fullmatch(cell) or re.fullmatch(r"\d+(?:\.\d+)?", cell)):
+                continue
+            if heading.casefold() == "type" and re.fullmatch(r"labou?r|services?|goods|materials?|parts?|supplies|equipment", cell, re.I):
+                continue
         if re.fullmatch(r"frequency|cadence|basis|rate|type", heading, re.I):
             if not re.fullmatch(r"fixed|one[- ](?:time|off)|once", cell, re.I):
                 raise ValueError("calculation needs a fixed or one-time amount")

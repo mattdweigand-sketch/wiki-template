@@ -180,6 +180,41 @@ class AnswerTests(unittest.TestCase):
         fee = self.claims[0] | {"field": "Total", "subject": "Service", "period": "2025-02-03"}
         self.assertIn("$30.30", render_answer(self.root, routes, [fee, self.claims[1]], operation="sum"))
 
+    def test_fixed_line_totals_are_distinct_from_rates_and_categories(self) -> None:
+        path = self.root / self.page
+        routes = {self.page: ""}
+        for heading, first, second, total in (
+            ("Rate", "$5", "$8", "Total"), ("Rate", "5.00", "8", "Line total"),
+            ("Type", "Labor", "Services", "Total"), ("Type", "Materials", "Parts", "Line item total"),
+        ):
+            path.write_text(f"| Item | Hours | {heading} | {total} |\n|---|---|---|---|\n"
+                            f"| Repairs | 2 | {first} | $10 |\n| Cleaning | 3 | {second} | $24 |\n")
+            for reverse in (False, True):
+                axes = ("subject", "field") if reverse else ("field", "subject")
+                claims = [self.claims[0] | {axes[0]: total, axes[1]: label, "value": value}
+                          for label, value in (("Repairs", "$10"), ("Cleaning", "$24"))]
+                for op, result in (("sum", "$34.00"), ("difference", "-$14.00")):
+                    with self.subTest(first=first, reverse=reverse, op=op):
+                        self.assertTrue(render_answer(self.root, routes, claims, operation=op).endswith("= " + result))
+                        if first == "$5":
+                            rates = [c | {axes[0]: "Rate", "value": v} for c, v in zip(claims, ("$5", "$8"), strict=True)]
+                            with self.assertRaises(ValueError):
+                                render_answer(self.root, routes, rates, operation=op)
+
+    def test_total_still_requires_an_unqualified_row(self) -> None:
+        path = self.root / self.page
+        claims = [self.claims[0] | {"field": "Total", "subject": "Repairs"}, self.claims[1]]
+        for heading, cell in (
+            ("Rate", "/mo"), ("Rate", "$5 per hour"), ("Rate", "5 to 8"), ("Type", "Annual"),
+            ("Type", "qtr"), ("Type", "/mo"), ("Type", "estimate"), ("Type", "monthly"),
+            ("Type", "Recurring"), ("Type", "Conditional"), ("Frequency", "qtr"),
+            ("Basis", "Services"), ("Cadence", "5"),
+        ):
+            path.write_text(f"| {heading} | Item | Total |\n|---|---|---|\n"
+                            f"| {cell} | Repairs | $10.10 |\n\nRemainder $20.20.\n")
+            with self.subTest(heading=heading, cell=cell), self.assertRaises(ValueError):
+                render_answer(self.root, {self.page: ""}, claims, operation="sum")
+
     def test_live_cases_check_visible_words_and_document_links(self) -> None:
         row = {"id": "item", "query": "Juniper pump", "page": self.page, "basis": "document", "anchors": ["Deposit"]}
         (self.root / self.page).write_text("Deposit $10.10. <!-- never shipped -->\n")
