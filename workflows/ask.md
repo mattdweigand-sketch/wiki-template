@@ -12,8 +12,20 @@ Default answer contract (`wiki-ask` shortcut). For explicit `wiki-research`, use
 Choose the intent from the question. Use the same query command above. The default (`auto`) recognizes exact paths, filenames with extensions, hyphenated page slugs and specific titles.
 
 - **Document** Use `--intent document` with the name alone, including short titles, single-word slugs and extensionless files. Use a description if the name is unknown. To list a source page’s files, run the same command with `--intent originals --query wiki/sources/<slug>.md`. Return the wiki link and requested registered path when available. A registry match locates a file without reading or verifying it. Show choices for ambiguous matches. Label historical records. Never substitute a similar file for a missing one.
-- **Specific fact** Use `--intent fact` to find the page responsible for the fact. Read the relevant lines. For numbers or dates run `_tools/wiki-run python3 _tools/wiki_facts.py --page wiki/<folder>/<file>.md --field '<label>' --value '<full literal with sign and unit>'` and add `--period '<period>'` when time matters. Use `--historical` only for dated history. Cite the matched line and quote the value. This checks literal support on one wiki line. Check the subject, status (billed or paid), qualifiers and conflicting sources before answering. If support is missing, ambiguous or disputed, state the gap or ask.
+- **Specific fact** Use `--intent fact` to find the responsible page. If it lacks support, run `_tools/wiki-run python3 _tools/wiki_answer.py --query "<question>" --find "<field>"`. This searches the top five results and one level of linked pages. Read the matching lines in context, including table headers and footnotes. A lead alone proves nothing.
 - **General question** Use `--intent general` to prioritize the current summary. Read related pages as needed.
+
+## Check the answer
+
+For a number or date, run `_tools/wiki-run python3 _tools/wiki_facts.py --page wiki/<folder>/<file>.md --field '<label>' --value '<full literal with sign and unit>'`. Use `--subject` for the other table axis or an explicit prose subject. Add `--period` when time matters. Use `--historical` only for dated history. Keep limits, ranges and conditions. Match the subject, status, date and unit. A bill, a payment and a zero balance answer different questions.
+
+Check each claim in the finished draft against its cited line and any conflicting records. A page update date alone cannot establish that an old observation is current. Label owner reports, inferences and mixed evidence. If support is missing or disputed, give the supported part and the gap. A linked source is a pointer. Only explicit `wiki-research` performs independent verification.
+
+For amounts that need a condition, include `context` in the claim with a distinct phrase from the same line. The result points to the full passage for review and cannot supply a standalone value or calculation. Read the complete condition before answering.
+
+For multiple values or calculations, use `_tools/wiki-run python3 _tools/wiki_answer.py --query "<question>" --claim '<JSON>'` once with a separate `--claim` per input. Each object needs `page`, `field`, `value` and `basis` (`document`, `owner`, `inference` or `mixed`). Optional keys are `subject`, `period`, `historical` (boolean) and `source` (registered slug for a document linked on the cited line). Use a registered source page directly when possible. Choose the basis from the evidence. The tool checks document links and literal support. It cannot infer intent or grade free prose.
+
+Use `--operation sum` or `--operation difference` only for distinct, comparable money amounts in the same currency. Exclude duplicate transactions and overlapping totals. Show the calculation and cite each input. Use `--final` with the exact rendered text to recheck it after editing. For prose, compare the final wording with every checked claim before sending. Never present a failed check as a confirmed fact.
 
 ## Answer Contract
 

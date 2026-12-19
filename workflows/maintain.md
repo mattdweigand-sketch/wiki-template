@@ -57,11 +57,21 @@ Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_ma
 
 ## Evals
 
-- **Full local and pre-push:** `_tools/wiki-run python3 _tools/wiki_eval.py` runs the regression suites, Tier 1, every citation chain, a temporary backup and restore, the configured search benchmark, and every indexed page name and registered file identifier. The document sweep skips an empty wiki. CI runs portable suites, Ruff, mypy and provenance checks.
-- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|documents|facts|document_live|tier1|citations|recovery|benchmark>`.
+- **Full local and pre-push:** `_tools/wiki-run python3 _tools/wiki_eval.py` runs the regression suites, Tier 1, every citation chain, a temporary backup and restore, the configured search and answer benchmarks, and every indexed page name and registered file identifier. The document sweep skips an empty wiki. CI runs portable suites, Ruff, mypy and provenance checks.
+- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|documents|facts|answers|answer_live|document_live|tier1|citations|recovery|benchmark>`.
 - **First use.** Once real pages answer a user’s question, create `_meta/lookup-benchmark.json` with a nonempty `queries` list. Use the actual question as `query` and a list of verified repo paths as `expected`. Add stable phrases from the answer as `expected_snippet` when the excerpt matters. For a number or date, add `"expected_fact": {"field": "<label>", "snippet": 0}` to the query. The zero-based index points to the complete literal in `expected_snippet`. Add `period` and `historical` when applicable. Keep the file absent until a real case exists.
 - **Check retrieval.** Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict`. A missing default file reports a skip. Configured questions must return an expected first hit and every required excerpt. Empty or invalid configurations and missing explicit files fail the check.
 - When a real tool bug repeats or risks regression, add one focused behavior test that fails before the fix and passes after.
+
+### Answer checks
+
+`_tools/wiki-run python3 _tools/evals/wiki_eval_answers.py --live --details` runs the cases in [the answer benchmark](../_meta/answer-benchmark.json). Use `--split development` while editing. Freeze the candidate before `--split holdout`. Record the first result before making further changes. Rotate unseen cases after using them.
+
+Add one object per distinct question. Include `id`, `query`, expected `page`, literal `anchors` and `basis` (`document`, `owner`, `mixed`, `inference` or `gap`). Optional keys are `alternate`, `sources` (registered slugs), `holdout` and `fact` (`field`, `value`, optional `period`, `subject` and `historical`). Use `abstain` with a fact only when accepting that proposal would be wrong. Keep private originals and audit notes outside Git.
+
+Use `context` with a fact when the full passage is essential. Supply a qualifying phrase from the same line. The suite checks that the phrase and complete quantity occur together, reports declined literals separately and never counts these as standalone literal passes. Use `--strict` to fail on those declines too.
+
+Report passage retrieval, literal checks, justified refusals and misses separately. These tests do not grade prose or source truth. For independent audits, record answers before opening originals, verify file identity and inspect the relevant page, table or image. Record the locator, limitations and verdict. An empty template has zero live cases.
 
 ## Audit Governance Docs
 

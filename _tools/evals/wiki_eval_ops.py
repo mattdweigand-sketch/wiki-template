@@ -154,16 +154,17 @@ class OpsTests(unittest.TestCase):
     def test_release_checks_and_portable_scope(self) -> None:
         full = wiki_eval.suite_commands_for_profile("full")
         portable = wiki_eval.suite_commands_for_profile("portable")
-        self.assertEqual(full.keys() - portable.keys(), {"tier1", "citations", "recovery", "benchmark", "document_live"})
+        self.assertEqual(full.keys() - portable.keys(), {"tier1", "citations", "recovery", "benchmark", "document_live", "answer_live"})
         self.assertEqual(full["citations"][1:], ["_tools/wiki_evidence.py", "check"])
         self.assertEqual(full["recovery"][1:], ["_tools/backup.py", "check"])
         self.assertEqual(full["benchmark"][1:3], ["_tools/evals/wiki_eval_lookup.py", "--live-bench"])
         self.assertIn("--strict", full["benchmark"])
+        self.assertEqual(full["answer_live"][1:], ["_tools/evals/wiki_eval_answers.py", "--live"])
         self.assertEqual(wiki_eval.unregistered_suites(), [])
         hook = (REPO_ROOT / "_tools/hooks/pre-push").read_text(encoding="utf-8")
         self.assertIn("if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile full; then", hook)
         with contextlib.redirect_stdout(io.StringIO()):
-            for name in ("citations", "recovery", "benchmark", "document_live"):
+            for name in ("citations", "recovery", "benchmark", "document_live", "answer_live"):
                 self.assertEqual(wiki_eval.main(["--profile", "portable", "--suite", name]), 2)
 
     def test_live_workflow_links_and_skill_wrappers_valid(self) -> None:
