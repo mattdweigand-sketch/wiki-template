@@ -492,6 +492,16 @@ class FactTests(unittest.TestCase):
         self.write("Paid $10 on February 29.")
         self.assertIn("$10", check_fact(self.root, self.page, "Paid", "$10", period="February 29"))
 
+    def test_month_named_rows_are_not_ambiguous_dates(self) -> None:
+        header = "| Line item | Amount |\n|---|---|\n"
+        self.write(header + "| July dues | $25 |\n")
+        self.assertIn("$25", check_fact(self.root, self.page, "July dues", "$25"))
+        self.assertIn("$25", check_fact(self.root, self.page, "Amount", "$25", subject="July dues"))
+        for title in ("May to June dues", "May through June dues", "2024-03-01 or 2024-04-01 dues"):
+            self.write(header + f"| {title} | $25 |\n")
+            with self.subTest(title=title), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, title, "$25")
+
     def test_live_answers(self) -> None:
         bench = REPO_ROOT / "_meta/lookup-benchmark.json"
         if not bench.exists():

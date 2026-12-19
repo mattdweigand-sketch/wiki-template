@@ -275,7 +275,11 @@ def _row(
         yield from _cell_prose(cells, headers, field, subject, period, historical)
         return
     if row_stamp and row[row_stamp.end():].strip(" )"):
-        raise ValueError("ambiguous date in the row label")
+        # A single leading month can be part of an exact name such as "July dues".
+        named = row.casefold() in {field.casefold(), subject.casefold()}
+        if not named or row_stamp.start() or not row_stamp[0].isalpha() or STAMP.search(row, row_stamp.end()):
+            raise ValueError("ambiguous date in the row label")
+        row_stamp = None
     if len(columns) > 1 and not all(STAMP.fullmatch(headers[j]) for j in columns):
         raise ValueError("ambiguous table heading")
     for j in columns:
