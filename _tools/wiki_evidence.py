@@ -15,7 +15,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from _fs import (
     META_PAGES,
@@ -29,7 +29,14 @@ from _fs import (
     sha256_file,
     validate_repo_path,
 )
-from _wiki_parse import FACTORY_RULE_PAGES, ParsedPage, extract_source_tokens, get_entity_pages, markdown_lines
+from _wiki_parse import (
+    FACTORY_RULE_PAGES,
+    ParsedPage,
+    extract_source_tokens,
+    get_entity_pages,
+    is_nonrepository_source_reference,
+    markdown_lines,
+)
 from wiki_provenance import MANIFEST_PATH, SourceProvenanceSnapshot, load_live_provenance_snapshot
 
 VERDICTS = frozenset({"VERIFIED", "OVEREXTENDED", "CONFLATED", "MISMATCH", "NOT-FOUND"})
@@ -155,7 +162,32 @@ def _pages_by_slug(repo_root: Path) -> dict[str, list[Path]]:
     return pages
 
 
-def _declared_refs(repo_root: Path, page: ParsedPage) -> tuple[list[str], list[str]]:
+class _Refs(NamedTuple):
+    slugs: list[str]
+    raws: list[str]
+    external: bool = False
+
+
+def _propagate_to_parents(marked: set[str], parents: dict[str, set[str]]) -> None:
+    pending = list(marked)
+    while pending:
+        for parent in parents.get(pending.pop(), set()) - marked:
+            marked.add(parent)
+            pending.append(parent)
+
+
+def _unsupported_sources(sources: dict[str, _Refs]) -> set[str]:
+    """Follow source links backwards from independent evidence, even through cycles."""
+    parents: dict[str, set[str]] = {}
+    supported = {slug for slug, refs in sources.items() if refs.raws or refs.external}
+    for slug, refs in sources.items():
+        for target in refs.slugs:
+            parents.setdefault(target, set()).add(slug)
+    _propagate_to_parents(supported, parents)
+    return sources.keys() - supported
+
+
+def _declared_refs(repo_root: Path, page: ParsedPage) -> _Refs:
     if page.path.parent.name == "sources" and (
         page.fm_error or not page.fm or page.fm.get("type") != "source" or not page.source_items
     ):
@@ -170,7 +202,7 @@ def _declared_refs(repo_root: Path, page: ParsedPage) -> tuple[list[str], list[s
         slugs.extend(Path(w).stem for w in wiki_tokens)
         if not raw_tokens and not wiki_tokens and SLUG_RE.fullmatch(item):
             slugs.append(item)
-    return slugs, raws
+    return _Refs(slugs, raws, any(is_nonrepository_source_reference(item) for item in page.source_items))
 
 
 def _raw_owners(prov: SourceProvenanceSnapshot, path: str) -> list[str]:
@@ -179,23 +211,23 @@ def _raw_owners(prov: SourceProvenanceSnapshot, path: str) -> list[str]:
 
 
 def _walk_refs(
-    repo_root: Path, page: Path, refs_cache: dict[Path, tuple[list[str], list[str]]] | None = None
-) -> tuple[list[str], list[str]]:
+    repo_root: Path, page: Path, refs_cache: dict[Path, _Refs] | None = None
+) -> _Refs:
     """Return declared references and visible citations, treating source bodies as evidence."""
     if refs_cache is not None and page in refs_cache:
         return refs_cache[page]
     rel = page.relative_to(repo_root).as_posix()
     if page.stem in FACTORY_RULE_PAGES and rel == FACTORY_RULE_PAGES[page.stem]:
-        res: tuple[list[str], list[str]] = ([], [])
+        res = _Refs([], [])
     else:
         parsed = ParsedPage(page, page.read_text(encoding="utf-8"))
-        slugs, raws = _declared_refs(repo_root, parsed)
+        slugs, raws, external = _declared_refs(repo_root, parsed)
         if page.parent.name != "sources":
             for ln, cited, issues in citation_lines(parsed):
                 if issues:
                     raise EvidenceError(f"{rel}:{ln}: {issues[0]}")
                 slugs.extend(cited)
-        res = (list(dict.fromkeys(slugs)), list(dict.fromkeys(raws)))
+        res = _Refs(list(dict.fromkeys(slugs)), list(dict.fromkeys(raws)), external)
     if refs_cache is not None:
         refs_cache[page] = res
     return res
@@ -206,7 +238,7 @@ def _resolve_closure(
     prov: SourceProvenanceSnapshot,
     slug: str,
     pages: dict[str, list[Path]],
-    refs_cache: dict[Path, tuple[list[str], list[str]]],
+    refs_cache: dict[Path, _Refs],
 ) -> dict[str, Any]:
     def cited_page(name: str) -> Path:
         if len(matches := pages.get(name, [])) != 1:
@@ -217,6 +249,7 @@ def _resolve_closure(
     primary_rel = primary.relative_to(repo_root).as_posix()
     files: dict[str, dict[str, Any]] = {}
     visited: set[str] = set()
+    sources: dict[str, _Refs] = {}
 
     def visit(name: str) -> None:
         if name in visited:
@@ -226,22 +259,25 @@ def _resolve_closure(
         rel, raw = page.relative_to(repo_root).as_posix(), page.read_bytes()
         if rel != primary_rel:
             files[rel] = {"path": rel, "size": len(raw), "sha256": sha256_bytes(raw)}
-        slug_refs, raw_refs = _walk_refs(repo_root, page, refs_cache)
-        if page.parent.name == "sources" and raw_refs:
-            for m in prov.resolve_source_closure(name).files:
-                files[m.path] = asdict(m)
-            # A raw-backed source may also depend on other source pages.
-            raw_refs = []
-        for r in raw_refs:
-            owners = _raw_owners(prov, r)
-            if not owners:
-                raise EvidenceError(f"declared raw evidence has no owner: {r}")
-            for owner in owners:
-                visit(owner)
-        for ref in slug_refs:
+        refs = _walk_refs(repo_root, page, refs_cache)
+        if page.parent.name == "sources":
+            sources[name] = refs
+            if refs.raws:
+                for m in prov.resolve_source_closure(name).files:
+                    files[m.path] = asdict(m)
+        else:
+            for r in refs.raws:
+                owners = _raw_owners(prov, r)
+                if not owners:
+                    raise EvidenceError(f"declared raw evidence has no owner: {r}")
+                for owner in owners:
+                    visit(owner)
+        for ref in refs.slugs:
             visit(ref)
 
     visit(slug)
+    if unsupported := _unsupported_sources(sources):
+        raise EvidenceError("no independent evidence for source(s): " + ", ".join(sorted(unsupported)))
     return {"source_slug": slug, "source_path": primary_rel, "source_sha256": sha256_file(primary), "files": [files[p] for p in sorted(files)]}
 
 
@@ -249,7 +285,7 @@ def _needed_sources(
     repo_root: Path,
     initial: Sequence[str],
     pages: dict[str, list[Path]],
-    refs_cache: dict[Path, tuple[list[str], list[str]]],
+    refs_cache: dict[Path, _Refs],
 ) -> set[str] | None:
     needed: set[str] = set()
     visited: set[str] = set()
@@ -259,12 +295,12 @@ def _needed_sources(
         if slug in visited or len(matches := pages.get(slug, [])) != 1:
             continue
         visited.add(slug)
-        slug_refs, raw_refs = _walk_refs(repo_root, matches[0], refs_cache)
+        refs = _walk_refs(repo_root, matches[0], refs_cache)
         if matches[0].parent.name == "sources":
             needed.add(slug)
-        elif raw_refs:
+        elif refs.raws:
             return None
-        queue.extend(slug_refs)
+        queue.extend(refs.slugs)
     return needed
 
 
@@ -314,7 +350,7 @@ def create_evidence_sample(
     seed = secrets.randbits(64)
     chosen = list(candidates) if selected_paths is not None else random.Random(seed).sample(candidates, min(requested_count, len(candidates)))
     pages = _pages_by_slug(root)
-    refs_cache: dict[Path, tuple[list[str], list[str]]] = {}
+    refs_cache: dict[Path, _Refs] = {}
     needed = _needed_sources(root, [s for c in chosen for s in c["cited_slugs"]], pages, refs_cache) if selected_paths is not None else None
     prov = load_live_provenance_snapshot(root, target_slugs=needed)
     cache: dict[str, dict[str, Any]] = {}
@@ -711,6 +747,7 @@ def check_evidence(repo_root: Path) -> int:
             broken = _failed_sources(root, sorted(p.stem for ps in pages.values() for p in ps if p.parent.name == "sources"))
     incoming: dict[str, set[str]] = {}
     claims: dict[str, list[str]] = {}
+    sources: dict[str, _Refs] = {}
     malformed: set[str] = set()
     for page in sorted({p for paths in pages.values() for p in paths}):
         source = page.parent.name == "sources"
@@ -720,7 +757,10 @@ def check_evidence(repo_root: Path) -> int:
         try:
             path = resolve_repo_path(rel, repo_root=root, allowed_prefixes=("wiki",))
             parsed = ParsedPage(page, (root / path).read_text(encoding="utf-8"))
-            declared, raw = _declared_refs(root, parsed)
+            links = _declared_refs(root, parsed)
+            if source:
+                sources[page.stem] = links
+            declared, raw = links.slugs, links.raws
             if source and raw and prov is not None and page.stem not in prov.source_closures:
                 raise EvidenceError(f"source {page.stem!r} has no raw artifact record")
         except (OSError, ValueError) as exc:
@@ -751,11 +791,10 @@ def check_evidence(repo_root: Path) -> int:
                     broken.add(slug)
         if len(errors) != before:
             broken.add(page.stem)
-    pending = list(broken)
-    while pending:
-        for parent in incoming.get(pending.pop(), set()) - broken:
-            broken.add(parent)
-            pending.append(parent)
+    for slug in sorted(_unsupported_sources(sources) - broken):
+        errors.append(f"wiki/sources/{slug}.md: no independent evidence for source")
+        broken.add(slug)
+    _propagate_to_parents(broken, incoming)
     affected = [loc for loc, slugs in claims.items() if loc in malformed or broken.intersection(slugs)]
     impact = str(len(affected)) if prov is not None else (f"{len(affected)}+ (partial)" if affected else "unknown")
     print(f"Citation chains: claims={len(claims)} affected={impact} errors={len(errors)}")

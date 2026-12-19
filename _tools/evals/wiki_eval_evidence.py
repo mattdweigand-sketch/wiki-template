@@ -140,6 +140,34 @@ class EvidenceTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(we.check_evidence(root), 0)
 
+    def test_source_references_must_reach_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            page = "wiki/concepts/c1.md"
+            (root / page).write_text("Claim (source: [[first]]).\n")
+            base = (root / "wiki/sources/src-one.md").read_text()
+            first = root / "wiki/sources/first.md"
+            second = root / "wiki/sources/second.md"
+            for ref in ("first", "second", "unclassified text"):
+                first.write_text(base.replace("raw/notes/src.md", ref))
+                second.write_text(base.replace("raw/notes/src.md", "first"))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(we.check_evidence(root), 1)
+                self.assertIn("affected=1", buf.getvalue())
+                with self.assertRaises(we.EvidenceError):
+                    we.create_evidence_sample(root, "invalid", page_paths=[page])
+            first.write_text(base.replace("raw/notes/src.md", "second"))
+            second.write_text(base.replace("raw/notes/src.md", "first, src-one"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.check_evidence(root), 0)
+            self.assertEqual(we.create_evidence_sample(root, "valid", page_paths=[page]).selected_count, 1)
+            second.write_text(base.replace("raw/notes/src.md", 'first, "web: https://example.com"'))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(we.check_evidence(root), 0)
+            self.assertEqual(we.create_evidence_sample(root, "external", page_paths=[page]).selected_count, 1)
+
     def test_web_source_snapshot_and_unregistered_raw(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
