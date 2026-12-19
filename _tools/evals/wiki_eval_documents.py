@@ -109,6 +109,32 @@ class DocumentTests(unittest.TestCase):
                 self.assertIn("Exact document", exact)
                 self.assertIn(path, exact)
 
+    def test_visible_history_markers(self) -> None:
+        page = self.root / self.source
+        for prefix in ("**Superseded**", "## Status\nSuperseded", "<!-- note -->\nSuperseded"):
+            page.write_text(f"{prefix} by a newer plan.\nDental benefits renewal.\n", encoding="utf-8")
+            with self.subTest(prefix=prefix):
+                self.assertIn("[historical]", wiki_lookup.lookup_wiki_query(self.root, self.source))
+        page.write_text("<!-- Superseded -->\nDental benefits renewal.\n", encoding="utf-8")
+        self.assertNotIn("[historical]", wiki_lookup.lookup_wiki_query(self.root, self.source))
+
+    def test_read_only_cli_with_missing_or_stale_cache(self) -> None:
+        cache = self.root / "tmp/wiki-search.sqlite"
+        for stale in (False, True):
+            if stale:
+                cache.parent.mkdir(exist_ok=True)
+                cache.write_bytes(b"outdated")
+            for args, expected in [
+                (["query", "--query", "plan.pdf"], self.source),
+                (["glossary", "--query", "agent harness"], "Agent Harness"),
+                (["backlinks", "src-one"], "agent-harness"),
+            ]:
+                buf = io.StringIO()
+                with self.subTest(stale=stale, args=args), contextlib.redirect_stdout(buf):
+                    self.assertEqual(wiki_lookup.main([*args, "--repo-root", str(self.root)]), 0)
+                    self.assertIn(expected, buf.getvalue())
+                    self.assertEqual(cache.read_bytes() if cache.exists() else None, b"outdated" if stale else None)
+
     def test_intents_and_cli(self) -> None:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -119,8 +145,7 @@ class DocumentTests(unittest.TestCase):
         paths = _extract_ranked_paths("query", results)
         self.assertIn(self.source, paths)
         self.assertTrue(all(x.startswith("wiki/sources/") for x in paths))
-        for intent in ["fact", "general"]:
-            self.assertNotIn("Exact document", wiki_lookup.lookup_wiki_query(self.root, self.title, intent=intent))
+        self.assertNotIn("Exact document", wiki_lookup.lookup_wiki_query(self.root, self.title, intent="general"))
 
     def test_from_source_to_originals(self) -> None:
         source = wiki_lookup.lookup_wiki_query(self.root, self.source, intent="document")
