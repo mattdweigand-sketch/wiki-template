@@ -10,7 +10,17 @@ from datetime import date
 from pathlib import Path
 
 from _fs import load_folder_types, parse_review_by, resolve_repo_path
-from _quantities import PERIOD, QUANTITY, STAMP, check_remainder, measured_list, period_matches, valid_dates
+from _quantities import (
+    FIXED_MONEY,
+    MONEY_QUALIFIER,
+    PERIOD,
+    QUANTITY,
+    STAMP,
+    check_remainder,
+    measured_list,
+    period_matches,
+    valid_dates,
+)
 from _wiki_parse import HEADING_RE, ParsedPage
 
 _BEFORE = re.compile(rf"(?<![\w$£€¥])({PERIOD})[,:\s]*(?:at the (?:quoted|stated) *)?$", re.I)
@@ -25,13 +35,13 @@ _NEGATED = re.compile(
 _STALE = re.compile(r"\b(?:superseded|obsolete|outdated|expired|previously|formerly|replaced|stale|deprecated)\b", re.I)
 _DIVIDER = re.compile(r":?-+:?")
 _TIME_HEADER = re.compile(r"date|as of|period|year|month|quarter|service period", re.I)
-_EVENT_DATES = {
-    "payment date": r"paid|payment",
-    "paid date": r"paid|payment",
-    "billing date": r"billed|billing",
-    "billed date": r"billed|billing",
-    "invoice date": r"invoiced|invoice",
+_EVENT = {
+    "paid": "payment", "payment": "payment",
+    "billed": "billing", "billing": "billing",
+    "invoiced": "invoice", "invoice": "invoice",
+    "issued": "issue", "shipped": "shipment",
 }
+_EVENT_DATES = {f"{label} date": event for label, event in _EVENT.items()}
 _NOTES_HEADER = re.compile(r"status|notes?|details?|payment", re.I)
 _DATED_NOTE = re.compile(rf"(?:paid|billed|issued|shipped|dated|as of)(?: on)? +({PERIOD})(?![\w/-])", re.I)
 
@@ -139,7 +149,9 @@ def _count_context(
     return left, right
 
 
-def _prose(clause: str, anchor: re.Pattern[str], subject: str, period: str, historical: bool) -> Iterator[str]:
+def _prose(
+    clause: str, anchor: re.Pattern[str], subject: str, period: str, historical: bool, *, fixed: bool,
+) -> Iterator[str]:
     clause = re.sub(r"^[-*] +(?=[A-Za-z])", "", clause.strip())
     # A subject before a labelled pair governs both events, but not the next sentence.
     if subject:
@@ -192,7 +204,13 @@ def _prose(clause: str, anchor: re.Pattern[str], subject: str, period: str, hist
             if not _current(clause, historical):
                 continue
             left, right = _count_context(amount, label, left, right, bool(separator and "(" in separator[0]))
-            check_remainder(left, right)
+            # An explicit annual salary and its payout schedule are different quantities.
+            if (not fixed and re.fullmatch(r"annual (?:base )?(?:pay|salary|compensation)", label[0], re.I)
+                    and re.fullmatch(r" +paid (?:twice )?(?:monthly|weekly|biweekly|semimonthly)", right, re.I)):
+                right = ""
+            check_remainder(left, right, amount)
+            if fixed and (len(events) != 1 or left.strip(" :") or right.strip()):
+                raise ValueError("calculation needs an unqualified field and amount")
             yield amount
 
 
@@ -217,7 +235,7 @@ def _table_value(cell: str, value: str, field: str) -> str | None:
         return None
     suffix = cell[match.end():]
     if not (STAMP.fullmatch(match[0]) and re.fullmatch(r"(?:,| +at) +(?:1[0-2]|0?[1-9]):[0-5]\d +[AP]M", suffix, re.I)):
-        check_remainder("", suffix)
+        check_remainder("", suffix, match[0])
     return match[0]
 
 
@@ -240,12 +258,20 @@ def _cell_prose(
         if not _current(status, historical):
             continue
         for clause in _CLAUSES.split(cell):
-            yield from _prose(clause, anchor, "", period, historical)
+            yield from _prose(clause, anchor, "", period, historical, fixed=False)
+
+
+def _selected_event(header: str, field: str) -> str:
+    """Date metadata qualifies the selected column, never an incidental word in a name."""
+    if not header or header.casefold() in {"amount", "value", "total"}:
+        header = field
+    label = re.fullmatch(r"(?:(?:amount|total) +)?(\w+)(?: +(?:amount|total))?", header, re.I)
+    return _EVENT.get(label[1].casefold(), "") if label else ""
 
 
 def _row(
     cells: list[str], headers: list[str], field: str, subject: str, period: str,
-    historical: bool, value: str,
+    historical: bool, value: str, *, fixed: bool,
 ) -> Iterator[str]:
     """Select a single intersection before reading values. Never search across a row."""
     if len(cells) < 2 or (headers and len(headers) != len(cells)):
@@ -253,13 +279,13 @@ def _row(
     row, rest = cells[0], cells[1:]
     row_stamp = STAMP.search(row)
     row_name = row[:row_stamp.start()].rstrip(" ,(") if row_stamp else row
+    names = {row.casefold(), row_name.casefold()}
+    names.update(c.casefold() for h, c in zip(headers, cells, strict=False) if _SUBJECT_HEADER.fullmatch(h))
     columns = [j for j, name in enumerate(headers) if name.casefold() == field.casefold()]
     if columns:
-        names = {row.casefold(), row_name.casefold()}
-        names.update(c.casefold() for h, c in zip(headers, cells, strict=True) if _SUBJECT_HEADER.fullmatch(h))
         if subject and subject.casefold() not in names:
             return
-    elif row_name.casefold() == field.casefold() or row.casefold() == field.casefold():
+    elif field.casefold() in names:
         if subject:
             columns = [j for j, name in enumerate(headers) if name.casefold() == subject.casefold()]
         elif len(rest) == 1:
@@ -272,7 +298,10 @@ def _row(
         elif len(rest) == 2 and _DATED_NOTE.match(rest[-1]):
             columns = [1]
     if not columns:
-        yield from _cell_prose(cells, headers, field, subject, period, historical)
+        for amount in _cell_prose(cells, headers, field, subject, period, historical):
+            if fixed:
+                raise ValueError("calculation needs a standalone table amount")
+            yield amount
         return
     if row_stamp and row[row_stamp.end():].strip(" )"):
         # A single leading month can be part of an exact name such as "July dues".
@@ -283,6 +312,7 @@ def _row(
     if len(columns) > 1 and not all(STAMP.fullmatch(headers[j]) for j in columns):
         raise ValueError("ambiguous table heading")
     for j in columns:
+        selected = _selected_event(headers[j] if headers else "", field)
         stamps = [row_stamp[0]] if row_stamp and j and not (headers and headers[0].casefold() in _EVENT_DATES) else []
         if headers and STAMP.fullmatch(headers[j]):
             stamps.append(headers[j])
@@ -291,16 +321,19 @@ def _row(
             if k == j or (k == 0 and heading.casefold() not in _EVENT_DATES):
                 continue
             event = _EVENT_DATES.get(heading.casefold())
-            if event and not re.search(rf"\b(?:{event})\b", headers[j] + " " + field, re.I):
+            if event and event != selected:
                 continue
             if event or _TIME_HEADER.fullmatch(heading):
                 if cell and not STAMP.fullmatch(cell):
                     raise ValueError("unclear row date")
                 stamps.append(cell)
             elif (not headers or _NOTES_HEADER.fullmatch(headers[k])) and (note := _DATED_NOTE.match(cell)):
-                state = note[0].split()[0].casefold()
-                if {state, field.casefold()} == {"paid", "billed"}:
-                    raise ValueError("different event date")
+                noted_event = _EVENT.get(note[0].split()[0].casefold())
+                if noted_event and selected != noted_event:
+                    if selected:
+                        raise ValueError("different event date")
+                    if headers and any(_selected_event(h, "") for h in headers):
+                        continue
                 residual = re.sub(r"\b(?:invoice|receipt|order) *#?\d+\b", "", cell[note.end():], flags=re.I)
                 check_remainder("", residual.rstrip("."))
                 stamps.append(note[1])
@@ -312,17 +345,31 @@ def _row(
             continue
         result = _table_value(cells[j], value, field)
         if result:
+            if fixed:
+                # Only the selected money cell, its labels and notes govern this input.
+                # Other money or percentage columns can describe separate line items.
+                labels = [row, headers[j] if headers else ""]
+                labels.extend(c for h, c in zip(headers, cells, strict=False) if _SUBJECT_HEADER.fullmatch(h))
+                if cells[j] != result or any(MONEY_QUALIFIER.search(label) for label in labels):
+                    raise ValueError("calculation needs a standalone amount in an unqualified column")
+                for k, cell in enumerate(cells[1:], 1):
+                    if k != j and cell and (not headers or _NOTES_HEADER.fullmatch(headers[k])):
+                        if not re.fullmatch(r"paid|confirmed|complete|settled|billed|charged", cell, re.I):
+                            raise ValueError("review notes before using this amount")
             yield result
 
 
 def check_fact(
     root: Path, page: str, field: str, value: str, *, period: str = "", historical: bool = False, subject: str = "",
+    fixed: bool = False,
 ) -> str:
     """Return a cited passage for a literal with an unambiguous subject, field and period."""
     if not field.strip() or not QUANTITY.fullmatch(value) or not valid_dates(value):
         raise ValueError("use an exact label and a complete recorded quantity or date")
     if (period and not STAMP.fullmatch(period)) or (subject and not subject.strip()):
         raise ValueError("use an explicit subject and a complete period")
+    if fixed and (not FIXED_MONEY.fullmatch(value) or MONEY_QUALIFIER.search(f"{subject} {field}")):
+        raise ValueError("calculation requires fixed money, without estimates, limits or rates")
     parsed = _read_page(root, page, historical)
     anchor = _anchor(field)
     matches: dict[str, tuple[int, str]] = {}
@@ -350,11 +397,13 @@ def check_fact(
             if len(below) == len(cells) and all(_DIVIDER.fullmatch(cell) for cell in below):
                 headers, header_quote = cells, f"\n  {page}:{i} {quote}"
                 continue
-            for amount in _row(cells, headers, field, subject, period, historical, value):
+            for amount in _row(cells, headers, field, subject, period, historical, value, fixed=fixed):
                 matches.setdefault(amount, (i, quote + (header_quote if headers else "")))
         else:
             for clause in _CLAUSES.split(line):
-                for amount in _prose(clause, anchor, subject, period, historical):
+                for amount in _prose(clause, anchor, subject, period, historical, fixed=fixed):
+                    if fixed and MONEY_QUALIFIER.search(line):
+                        raise ValueError("qualified amount cannot enter an exact total")
                     matches.setdefault(amount, (i, quote))
     if len(matches) > 1:
         raise ValueError("conflicting values, narrow the label, subject or period")

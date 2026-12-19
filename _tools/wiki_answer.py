@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from _fs import load_folder_types, resolve_repo_path
-from _quantities import QUANTITY
+from _quantities import FIXED_MONEY, QUANTITY
 from _wiki_parse import LINK_RE, ParsedPage
 from wiki_documents import _originals
 from wiki_facts import check_fact
@@ -20,13 +20,6 @@ from wiki_lookup import _load_alias_groups, _open_db, _score_and_rank_docs
 
 BASES = {"document", "owner", "inference", "mixed", "gap"}
 _FIELDS = {"page", "field", "value", "period", "subject", "historical", "basis", "source", "context"}
-_MONEY = re.compile(r"([+-]?)([$€£¥])(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?")
-_QUALIFIER = re.compile(
-    r"\b(?:up to|at (?:most|least)|below|above|over|under|less than|more than|about|around|"
-    r"approx(?:imate(?:ly)?)?|estimat(?:e|ed)|limit|cap|ceiling|minimum|maximum|"
-    r"per|(?:a|an) (?:day|month|week|year|hour)|daily|monthly|weekly|yearly|if|unless)\b|[~≈<>≤≥]",
-    re.I,
-)
 
 
 def answer_routes(root: Path, query: str, *, cache: bool = False) -> dict[str, str]:
@@ -105,7 +98,7 @@ def _amount(values: list[str], op: str) -> str:
     currency = ""
     parts: list[Decimal] = []
     for text in values:
-        match = _MONEY.fullmatch(text)
+        match = FIXED_MONEY.fullmatch(text)
         if not match or (currency and match[2] != currency):
             raise ValueError("use complete amounts in one currency, without rates, ranges or estimates")
         currency = match[2]
@@ -141,10 +134,8 @@ def _claim(root: Path, routes: dict[str, str], item: dict[str, Any], *, calculat
         location = f"{page}:{qualified_line(parsed, item, item['context'])}"
         return location, f"Read full passage at {location} ({item['context']}). Standalone value unverified."
     proof = check_fact(root, page, item["field"], item["value"], period=item.get("period", ""),
-                       historical=item.get("historical", False), subject=item.get("subject", ""))
+                       historical=item.get("historical", False), subject=item.get("subject", ""), fixed=calculating)
     first, _, quote = proof.partition("\n")
-    if calculating and _QUALIFIER.search(quote):
-        raise ValueError("qualified amount or rate cannot enter an exact total")
     location = first.split(" [", 1)[0]
     source = item.get("source")
     if source and basis != "document":

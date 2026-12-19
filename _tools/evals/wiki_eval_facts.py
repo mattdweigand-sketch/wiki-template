@@ -502,6 +502,38 @@ class FactTests(unittest.TestCase):
             with self.subTest(title=title), self.assertRaises(ValueError):
                 check_fact(self.root, self.page, title, "$25")
 
+    def test_unit_prices_and_qualified_amounts_are_not_fixed_fees(self) -> None:
+        for suffix in ("each", "for each unit", "every quarter", "quarterly", "per unit", "yearly", "hourly"):
+            self.write(f"Fee $10 {suffix}.")
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(ValueError):
+                    check_fact(self.root, self.page, "Fee", "$10")
+                value = f"$10 {suffix}"
+                self.assertIn(value, check_fact(self.root, self.page, "Fee", value))
+        for label in ("Projected", "Roughly", "Quarterly", "Estimated", "Expected", "Maximum"):
+            self.write(f"{label} fee $10.")
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Fee", "$10")
+
+    def test_only_the_selected_event_can_use_an_event_date(self) -> None:
+        stamp = "2025-02-03"
+        for headings, row in (
+            ("Item | Billed | Paid | Payment date", "Payment processing | $10 | $15 | 2025-02-03"),
+            ("Payment date | Item | Billed | Paid", "2025-02-03 | Payment processing | $10 | $15"),
+            ("Item | Billed | Paid | Notes", "Payment processing | $10 | $15 | Paid 2025-02-03"),
+        ):
+            self.write(f"| {headings} |\n|---|---|---|---|\n| {row} |\n")
+            for reverse in (False, True):
+                paid = ("Payment processing", "Paid") if reverse else ("Paid", "Payment processing")
+                billed = ("Payment processing", "Billed") if reverse else ("Billed", "Payment processing")
+                with self.subTest(headings=headings, reverse=reverse):
+                    self.assertIn("$15", check_fact(self.root, self.page, paid[0], "$15", subject=paid[1], period=stamp))
+                    with self.assertRaises(ValueError):
+                        check_fact(self.root, self.page, billed[0], "$10", subject=billed[1], period=stamp)
+        self.write("| Item | Paid | Billing date |\n|---|---|---|\n| Billing records | $15 | 2025-02-03 |\n")
+        with self.assertRaises(ValueError):
+            check_fact(self.root, self.page, "Billing records", "$15", subject="Paid", period=stamp)
+
     def test_live_answers(self) -> None:
         bench = REPO_ROOT / "_meta/lookup-benchmark.json"
         if not bench.exists():

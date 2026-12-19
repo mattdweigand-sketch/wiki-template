@@ -32,11 +32,22 @@ _STOP = (
 _WORD = rf"(?!(?:{_STOP})\b)°?[^\W\d_]+"
 _UNIT = rf"(?:most +)?{_WORD}(?: +{_WORD})?"
 _RATE = rf"(?:(?: */ *| +per +){_UNIT})+"
+_FREQUENCY = r"(?:hourly|daily|nightly|(?:bi)?weekly|monthly|quarterly|yearly|(?:semi)?annually)"
+_BOUND = (
+    r"(?:up to|at (?:most|least)|below|above|over|under|less than|more than|about|around|roughly|"
+    r"approx(?:imate(?:ly)?)?|estimated?|projected|expected|forecast|proposed|limit|cap|ceiling|minimum|maximum)"
+)
+# One policy for exact money labels, source context and calculation inputs.
+MONEY_QUALIFIER = re.compile(
+    rf"\b(?:{_BOUND}|{_FREQUENCY}|per|each|every|(?:an?) (?:day|month|week|year|hour)|"
+    r"if|unless|subject to|unit price|unit rate|recurring|times)\b|[~≈<>≤≥]", re.I,
+)
+FIXED_MONEY = re.compile(r"([+-]?)([$€£¥])(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?")
 # Monetary amounts take a scale or denomination, not the verb or object after them.
 _CURRENCY = (
     rf"{_PRICE}(?:{_RANGE}{_AMOUNT})?(?: *{_SCALE})?(?: +{_MONEY})?"
-    rf"(?: +(?:deductible|fee)(?= +per ))?(?:{_RATE}| +(?:monthly|annually|weekly|daily)"
-    rf"| +(?:an?|each|every) +{_UNIT})?"
+    rf"(?: +(?:deductible|fee)(?= +per ))?(?:{_RATE}| +{_FREQUENCY}"
+    rf"| +an? +{_UNIT}| +(?:for +)?(?:each|every)(?: +{_UNIT})?)?"
 )
 _PLAIN = rf"{_AMOUNT}(?:%?{_RANGE}{_AMOUNT})?\+?(?: *%|-{_WORD}| *{_UNIT})?(?:{_RATE})?"
 # Atomic choice prevents a failed boundary from shortening the unit or a range.
@@ -82,10 +93,11 @@ def period_matches(stamp: str, period: str) -> bool:
     return bool(re.fullmatch(r"\d{4}", period) and set(re.findall(r"\b\d{4}\b", stamp)) == {period})
 
 
-def check_remainder(left: str, right: str) -> None:
+def check_remainder(left: str, right: str, amount: str = "") -> None:
     """Reject partial values, arithmetic and unknown attached suffixes."""
-    limit = r"(?:up to|at (?:least|most)|(?:more|less) than|approx(?:imately)?|about|around|roughly|estimated?|maximum|minimum|projected)"
-    if re.search(rf"\b{limit}\s*$", left, re.I) or re.match(rf"[ ,()]*{limit}\b", right, re.I):
+    if FIXED_MONEY.fullmatch(amount) and MONEY_QUALIFIER.search(f"{left} {right}"):
+        raise ValueError("preserve the rate, limit or estimate")
+    if re.search(rf"\b{_BOUND}\s*$", left, re.I) or re.match(rf"[ ,()]*{_BOUND}\b", right, re.I):
         raise ValueError("preserve the limit or estimate in the label")
     if right and not right[0].isspace() and right[0] not in ",):":
         raise ValueError("unparsed quantity suffix")

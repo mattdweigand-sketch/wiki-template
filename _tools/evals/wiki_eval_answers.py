@@ -97,6 +97,61 @@ class AnswerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_answer(self.root, {self.page: ""}, [bounded, self.claims[1]], operation="sum")
 
+    def test_calculations_require_fixed_amounts_on_each_line(self) -> None:
+        for field, line in (
+            ("Projected fee", "Projected fee $10.10"), ("Roughly", "Roughly $10.10"),
+            ("Fee", "Fee $10.10 each"), ("Fee", "Fee $10.10 for each unit"),
+            ("Fee", "Fee $10.10 quarterly"), ("Fee", "Fee $10.10 per unit"),
+            ("Fee", "Fee $10.10 subject to approval"), ("Fee", "Fee $10.10 times the count"),
+            ("Projected fee", "| Projected fee | $10.10 |"),
+            ("Fee", "| Fee | $10.10 | Quarterly |"),
+            ("Fee", "| Fee | $10.10 | Charge multiplied by runs |"),
+            ("Fee", "| Fee | $10.10 each |"),
+        ):
+            (self.root / self.page).write_text(line + "\nRemainder $20.20.\n")
+            claims = [self.claims[0] | {"field": field}, self.claims[1]]
+            for operation in ("sum", "difference"):
+                with self.subTest(line=line, operation=operation), self.assertRaises(ValueError):
+                    render_answer(self.root, {self.page: ""}, claims, operation=operation)
+        (self.root / self.page).write_text("| Item | Amount |\n|---|---|\n| Deposit | **$10.10** |\n| Remainder | $20.20 |\n")
+        result = render_answer(self.root, {self.page: ""}, self.claims, operation="sum")
+        self.assertIn("$30.30", result)
+
+    def test_fixed_mode_cannot_hide_conflicts_in_table_prose(self) -> None:
+        (self.root / self.page).write_text("Deposit $10.10.\n| Memo | Deposit $15 |\nRemainder $20.20.\n")
+        for operation in ("", "sum", "difference"):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                render_answer(self.root, {self.page: ""}, self.claims, operation=operation)
+
+    def test_annual_pay_keeps_its_label_and_installment_schedule(self) -> None:
+        (self.root / self.page).write_text("Annual base pay is $42,000 paid twice monthly.\nRemainder $20.20.\n")
+        pay = self.claims[0] | {"field": "Annual base pay", "value": "$42,000"}
+        routes = {self.page: ""}
+        self.assertIn("Annual base pay = $42,000", render_answer(self.root, routes, [pay]))
+        with self.assertRaises(ValueError):
+            render_answer(self.root, routes, [pay | {"field": "base pay"}])
+        with self.assertRaises(ValueError):
+            render_answer(self.root, routes, [pay, self.claims[1]], operation="sum")
+
+    def test_arithmetic_uses_only_the_selected_fixed_column(self) -> None:
+        path = self.root / self.page
+        header = "| Item | Number | Time | Fee each | Tax | Total |\n|---|---|---|---|---|---|\n"
+        rows = "| 12 | 8 | 4 | $10.10 | $0.15 | $81.00 |\n| 19 | 1 | 6 | $20.20 | $0.10 | $20.30 |\n"
+        path.write_text(header + rows)
+        claims = [
+            self.claims[0] | {"subject": "12", "field": "Total", "value": "$81.00"},
+            self.claims[1] | {"subject": "19", "field": "Total", "value": "$20.30"},
+        ]
+        self.assertIn("$101.30", render_answer(self.root, {self.page: ""}, claims, operation="sum"))
+        for title in ("Projected total", "Total per unit", "Quarterly total"):
+            path.write_text(header.replace("Total", title) + rows)
+            with self.subTest(title=title), self.assertRaises(ValueError):
+                render_answer(self.root, {self.page: ""}, [c | {"field": title} for c in claims], operation="sum")
+        path.write_text("| Cost | $81.00 |\n| Discount (10%) | -$8.10 |\n")
+        charges = [self.claims[0] | {"field": "Cost", "value": "$81.00"},
+                   self.claims[1] | {"field": "Discount (10%)", "value": "-$8.10"}]
+        self.assertIn("$72.90", render_answer(self.root, {self.page: ""}, charges, operation="sum"))
+
     def test_live_cases_check_visible_words_and_document_links(self) -> None:
         row = {"id": "item", "query": "Juniper pump", "page": self.page, "basis": "document", "anchors": ["Deposit"]}
         (self.root / self.page).write_text("Deposit $10.10. <!-- never shipped -->\n")
