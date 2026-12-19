@@ -406,6 +406,16 @@ class FactTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 check_fact(self.root, self.page, field, value)
 
+    def test_table_calendar_date_with_time(self) -> None:
+        for suffix in (" at 1:48 PM", ", 9:05 am", " at 12:00 AM"):
+            self.write(f"| Event date | 2030-06-14{suffix} |")
+            with self.subTest(suffix=suffix):
+                self.assertIn("2030-06-14", check_fact(self.root, self.page, "Event date", "2030-06-14"))
+        for suffix in (" at 13:30 PM", " at 9:65 AM", " at 0:00 PM", " at 1:48 PM or $15", " at 1:48 PM, 2030-07-08"):
+            self.write(f"| Event date | 2030-06-14{suffix} |")
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Event date", "2030-06-14")
+
     def test_live_answers(self) -> None:
         bench = REPO_ROOT / "_meta/lookup-benchmark.json"
         if not bench.exists():

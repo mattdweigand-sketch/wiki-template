@@ -197,7 +197,7 @@ def _table_value(cell: str, value: str, field: str) -> str | None:
     if not match:
         return None
     suffix = cell[match.end():]
-    if not (STAMP.fullmatch(match[0]) and re.fullmatch(r", +(1[0-2]|0?[1-9]):[0-5]\d +[AP]M", suffix, re.I)):
+    if not (STAMP.fullmatch(match[0]) and re.fullmatch(r"(?:,| +at) +(?:1[0-2]|0?[1-9]):[0-5]\d +[AP]M", suffix, re.I)):
         check_remainder("", suffix)
     return match[0]
 
