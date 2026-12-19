@@ -194,6 +194,54 @@ def _is_cache_fresh(db_path: Path, watched: dict[str, tuple[int, int]]) -> bool:
         return False
 
 
+def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[int, int]]) -> None:
+    conn.executescript(_SCHEMA_SQL)
+    conn.execute("INSERT INTO meta(k, v) VALUES ('schema_version', ?)", (_SCHEMA_VERSION,))
+    conn.executemany("INSERT INTO files VALUES (?, ?, ?)", [(r, mt, sz) for r, (mt, sz) in watched.items()])
+
+    docs_rows: list[tuple[Any, ...]] = []
+    fts_rows: list[tuple[Any, ...]] = []
+    sec_rows: list[tuple[Any, ...]] = []
+    link_rows: list[tuple[str, str, str, str]] = []
+    for rel in sorted(watched):
+        if rel == "wiki/glossary.md":
+            continue
+        path = root / rel
+        parsed = ParsedPage(path, path.read_text(encoding="utf-8"))
+        fm = parsed.fm or {}
+        stem = path.stem
+        parts = rel[len("wiki/") :].split("/")
+        is_meta = int(len(parts) == 1 or parts[0] == "_maintenance")
+        folder = "wiki root" if len(parts) == 1 else parts[0]
+        title = fm.get("title", "").strip() or stem
+        summary = fm.get("summary", "").strip()
+        freshness = fm.get("authority_freshness", "").strip().casefold()
+        sections = _extract_sections(parsed, title)
+        is_dep = int(is_deprecated(parsed))
+        docs_rows.append((rel, folder, stem, title, freshness, is_meta, int(folder == "sources"), is_dep))
+        fts_rows.append((
+            rel, stem.replace("-", " "), title,
+            " ".join(parsed.fm_lists.get("aliases", ())),
+            " ".join(parsed.fm_lists.get("tags", ())),
+            " ".join(parsed.fm_lists.get("agent_use_cases", ())),
+            " ".join(h for h, _, _, _ in sections), summary,
+            "\n".join(t for _, _, _, t in sections),
+        ))
+        sec_rows.extend((rel, sidx, st, en, h, stext) for sidx, (h, st, en, stext) in enumerate(sections))
+        link_rows.extend(
+            (rel, folder, stem, dst)
+            for dst in set(LINK_RE.findall(parsed.authored_link_view))
+            if dst != stem and not dst.endswith("/")
+        )
+
+    conn.executemany("INSERT INTO docs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", docs_rows)
+    conn.executemany("INSERT INTO docs_fts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", fts_rows)
+    conn.executemany("INSERT INTO sections_fts VALUES (?, ?, ?, ?, ?, ?)", sec_rows)
+    conn.executemany("INSERT INTO links VALUES (?, ?, ?, ?)", link_rows)
+    conn.executemany("INSERT INTO glossary_fts VALUES (?, ?, ?, ?)", _parse_glossary_entries(root))
+    conn.commit()
+
+
 def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]]) -> None:
     if db_path.parent.is_symlink() or db_path.is_symlink():
         raise ValueError(f"symlink not permitted for search cache: {_CACHE_REL}")
@@ -205,51 +253,7 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
 
     conn = sqlite3.connect(tmp_path)
     try:
-        conn.executescript(_SCHEMA_SQL)
-        conn.execute("INSERT INTO meta(k, v) VALUES ('schema_version', ?)", (_SCHEMA_VERSION,))
-        conn.executemany("INSERT INTO files VALUES (?, ?, ?)", [(r, mt, sz) for r, (mt, sz) in watched.items()])
-
-        docs_rows: list[tuple[Any, ...]] = []
-        fts_rows: list[tuple[Any, ...]] = []
-        sec_rows: list[tuple[Any, ...]] = []
-        link_rows: list[tuple[str, str, str, str]] = []
-        for rel in sorted(watched):
-            if rel == "wiki/glossary.md":
-                continue
-            path = root / rel
-            parsed = ParsedPage(path, path.read_text(encoding="utf-8"))
-            fm = parsed.fm or {}
-            stem = path.stem
-            parts = rel[len("wiki/") :].split("/")
-            is_meta = int(len(parts) == 1 or parts[0] == "_maintenance")
-            folder = "wiki root" if len(parts) == 1 else parts[0]
-            title = fm.get("title", "").strip() or stem
-            summary = fm.get("summary", "").strip()
-            freshness = fm.get("authority_freshness", "").strip().casefold()
-            sections = _extract_sections(parsed, title)
-            is_dep = int(is_deprecated(parsed))
-            docs_rows.append((rel, folder, stem, title, freshness, is_meta, int(folder == "sources"), is_dep))
-            fts_rows.append((
-                rel, stem.replace("-", " "), title,
-                " ".join(parsed.fm_lists.get("aliases", ())),
-                " ".join(parsed.fm_lists.get("tags", ())),
-                " ".join(parsed.fm_lists.get("agent_use_cases", ())),
-                " ".join(h for h, _, _, _ in sections), summary,
-                "\n".join(t for _, _, _, t in sections),
-            ))
-            sec_rows.extend((rel, sidx, st, en, h, stext) for sidx, (h, st, en, stext) in enumerate(sections))
-            link_rows.extend(
-                (rel, folder, stem, dst)
-                for dst in set(LINK_RE.findall(parsed.authored_link_view))
-                if dst != stem and not dst.endswith("/")
-            )
-
-        conn.executemany("INSERT INTO docs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", docs_rows)
-        conn.executemany("INSERT INTO docs_fts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", fts_rows)
-        conn.executemany("INSERT INTO sections_fts VALUES (?, ?, ?, ?, ?, ?)", sec_rows)
-        conn.executemany("INSERT INTO links VALUES (?, ?, ?, ?)", link_rows)
-        conn.executemany("INSERT INTO glossary_fts VALUES (?, ?, ?, ?)", _parse_glossary_entries(root))
-        conn.commit()
+        _populate_db(conn, root, watched)
     except BaseException:
         conn.close()
         tmp_path.unlink(missing_ok=True)
@@ -258,12 +262,24 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
     os.replace(tmp_path, db_path)
 
 
-def _open_db(root: Path, folders: dict[str, str]) -> sqlite3.Connection:
+def _build_memory_db(root: Path, watched: dict[str, tuple[int, int]]) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    try:
+        _populate_db(conn, root, watched)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _open_db(root: Path, folders: dict[str, str], *, allow_rebuild: bool = True) -> sqlite3.Connection:
     db_path = root / _CACHE_REL
     if db_path.parent.is_symlink() or db_path.is_symlink():
         raise ValueError(f"symlink not permitted for search cache: {_CACHE_REL}")
     watched = _collect_watched_files(root, folders)
     if not _is_cache_fresh(db_path, watched):
+        if not allow_rebuild:
+            return _build_memory_db(root, watched)
         _rebuild_cache(root, db_path, watched)
     return sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
 
