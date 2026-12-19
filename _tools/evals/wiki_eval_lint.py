@@ -188,6 +188,14 @@ class LintTests(unittest.TestCase):
             self.assertTrue(any(p == "wiki/overview.md" for c, p, _ in t1 if c == "workflow-link"))
             self.assertTrue(any(p == "_templates/bad-link.md" and "symlink" in d for c, p, d in t1 if c == "repo-structure"))
 
+    def test_restored_layout_rejects_duplicate_maintenance_pages(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(root, "wiki/domain.md", (root / "wiki/_maintenance/domain.md").read_text("utf-8"))
+            fails, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
+            self.assertIn(("wiki-structure", "wiki/domain.md", "duplicate maintenance file at wiki/ root and wiki/_maintenance/"), fails)
+
     def test_source_repo_references_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()

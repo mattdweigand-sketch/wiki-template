@@ -217,7 +217,7 @@ def _build_fixture(root: Path) -> None:
     )
     (root / "wiki/_maintenance").mkdir(parents=True, exist_ok=True)
     (root / "wiki/_maintenance/contradictions.md").write_text(
-        "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n## Open\n\nPolicy clause conflict.\n",
+        "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n## Open\n\nPolicy clause conflict. See [[overview]].\n",
         encoding="utf-8",
     )
     (root / "wiki/concepts/agent-harness.md").write_text(
@@ -309,6 +309,7 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(_extract_ranked_paths("query", out_uc)[0], "wiki/concepts/fleet-vehicles.md")
 
             # Instant backlinks lookup
+            self.assertIn("_maintenance/: [[contradictions]]", wiki_lookup.lookup_wiki_backlinks(root, "overview"))
             out_bl = wiki_lookup.lookup_wiki_backlinks(root, "agent-harness")
             self.assertIn("[[alpha-unrelated-harness]]", out_bl)
             self.assertNotIn("[[src-one]]", out_bl)

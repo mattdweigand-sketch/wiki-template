@@ -117,6 +117,7 @@ class BackupTests(unittest.TestCase):
 
             dest = base / "restored"
             backup.restore_archive(zip_file, dest)
+            self.assertTrue((dest / "wiki/_maintenance/domain.md").is_file())
             self.assertEqual((dest / "raw/notes/note.md").read_bytes(), b"private raw note\n")
             with self.assertRaises(backup.BackupError):
                 backup.restore_archive(zip_file, dest)
@@ -160,7 +161,7 @@ class BackupTests(unittest.TestCase):
             legacy_rpath.write_text(json.dumps(legacy_data), encoding="utf-8")
             self.assertEqual(backup.receipt_status(legacy_rpath)[0], "fresh")
 
-    def test_empty_dirs_v3_dot_restored_registries_and_symlink_rejection(self) -> None:
+    def test_legacy_restores_empty_dirs_registries_and_symlink_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()
             src = base / "repo"
@@ -189,26 +190,28 @@ class BackupTests(unittest.TestCase):
             (src / "raw/empty-bucket").mkdir()
             zip_file, _, _, _ = backup.build_export(src)
 
-            v3_zip = base / "v3.zip"
-            with zipfile.ZipFile(zip_file, "r") as zin, zipfile.ZipFile(v3_zip, "w") as zout:
-                for info in zin.infolist():
-                    data = zin.read(info.filename)
-                    if info.filename == backup.BACKUP_MANIFEST_NAME:
-                        mf = json.loads(data.decode("utf-8"))
-                        mf["schema_version"] = 3
-                        mf["directories"] = [{"path": ".", "mode": 0o755}, *mf["directories"]]
-                        for m in mf["members"]:
-                            if m["path"] == "wiki/_maintenance/domain.md":
-                                m["path"] = "wiki/domain.md"
-                        mf["directories"] = [d for d in mf["directories"] if d["path"] != "wiki/_maintenance"]
-                        data = (json.dumps(mf, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-                    out_name = "wiki/domain.md" if info.filename == "wiki/_maintenance/domain.md" else info.filename
-                    zout.writestr(out_name, data)
-            dest = base / "restored"
-            backup.restore_archive(v3_zip, dest)
-            self.assertTrue((dest / "raw/empty-bucket").is_dir())
-            self.assertTrue((dest / "wiki/labs/exp-one.md").is_file())
-            self.assertTrue((dest / "wiki/domain.md").is_file())
+            for version in (3, 4):
+                legacy_zip = base / f"v{version}.zip"
+                with zipfile.ZipFile(zip_file, "r") as zin, zipfile.ZipFile(legacy_zip, "w") as zout:
+                    for info in zin.infolist():
+                        data = zin.read(info.filename)
+                        if info.filename == backup.BACKUP_MANIFEST_NAME:
+                            mf = json.loads(data.decode("utf-8"))
+                            mf["schema_version"] = version
+                            if version == 3:
+                                mf["directories"] = [{"path": ".", "mode": 0o755}, *mf["directories"]]
+                            for m in mf["members"]:
+                                if m["path"] == "wiki/_maintenance/domain.md":
+                                    m["path"] = "wiki/domain.md"
+                            mf["directories"] = [d for d in mf["directories"] if d["path"] != "wiki/_maintenance"]
+                            data = (json.dumps(mf, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+                        out_name = "wiki/domain.md" if info.filename == "wiki/_maintenance/domain.md" else info.filename
+                        zout.writestr(out_name, data)
+                dest = base / f"restored-{version}"
+                backup.restore_archive(legacy_zip, dest)
+                self.assertTrue((dest / "raw/empty-bucket").is_dir())
+                self.assertTrue((dest / "wiki/labs/exp-one.md").is_file())
+                self.assertTrue((dest / "wiki/domain.md").is_file())
 
             outside = base / "outside"
             outside.mkdir()
