@@ -4,7 +4,7 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
 
 ## Load / Skip
 
-- **Load:** wiki pages as needed, `wiki/contradictions.md`, `wiki/sourcing-queue.md`, and [Ingest Step 4](ingest.md#steps) for superseded claims. Verifier agents may read only raw files cited by their assigned claims.
+- **Load:** wiki pages as needed, `wiki/_maintenance/contradictions.md`, `wiki/_maintenance/sourcing-queue.md`, and [Ingest Step 4](ingest.md#steps) for superseded claims. Verifier agents may read only raw files cited by their assigned claims.
 - **Skip:** unrelated `raw/` sources and other workflow files.
 
 ## Steps
@@ -13,13 +13,13 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
    - **Tier 1** exits non-zero; fix all Tier-1 failures.
    - **Tier 2** (`TIER2_SIGNALS` in `_tools/lint_signals.py`) is a ranked review worklist. Adjudicate durable no-changes in `wiki/_state/lint-adjudications.json` only after the user confirms (with `reason` + `date`; `reviewed_recompile_candidates` binds `compiled_sha256` and `source_sha256` of `canonical_authored_text`).
    - Signal routes: `unconsumed_sources` -> link from owner page or adjudicate; `recompile_candidates` -> classify (No change / Small update / Recompile / Contradiction / False positive); `bloated_entities` -> distill or adjudicate; `glossary_volatile_status` -> rewrite as dated fact or delegate to owner; `review_due` -> [Outcome Review](maintain.md#outcome-review); `log_rotation_due` -> [Rotate Log](maintain.md#rotate-log).
-2. **Judgment checks:** Contradictions between pages (flag in `wiki/contradictions.md` before changing claims), superseded claims presented as current, repeated concepts lacking a page, or inconsistent terminology.
+2. **Judgment checks:** Contradictions between pages (flag in `wiki/_maintenance/contradictions.md` before changing claims), superseded claims presented as current, repeated concepts lacking a page, or inconsistent terminology.
 3. **Sampled claim-evidence check:**
    ```bash
    _tools/wiki-run python3 _tools/wiki_evidence.py sample --run-id YYYYMMDD-HHMMSS
    ```
    Run [Claim Evidence Review](#claim-evidence-review) below on `tmp/evidence-check/<run-id>/`.
-4. Propose Tier-2 and judgment fixes; apply approved fixes, then update `wiki/contradictions.md` and `wiki/sourcing-queue.md`. Leave other runs' scratch files alone; never delete `deliverables/`.
+4. Propose Tier-2 and judgment fixes; apply approved fixes, then update `wiki/_maintenance/contradictions.md` and `wiki/_maintenance/sourcing-queue.md`. Leave other runs' scratch files alone; never delete `deliverables/`.
 5. Log, sync, and re-verify:
    ```bash
    _tools/wiki-run python3 _tools/wiki_ops.py log-append --type lint --title "Wiki lint" \

@@ -2,7 +2,7 @@
 title: Synthesis Ledger
 type: synthesis
 created: 2026-06-13
-updated: 2026-06-26
+updated: 2026-12-18
 status: draft
 ---
 
@@ -18,17 +18,4 @@ This page tracks approved synthesis runs. The current-state section is a pointer
 
 ## Run ledger
 
-Add approved synthesis runs here in oldest-first append order.
-
-Template:
-
-```text
-### YYYY-MM-DD - <short run name>
-Inputs: <log range or pages considered>
-Drafts: <pages drafted>
-Approved: <pages promoted or none>
-Rejected: <pages rejected or none>
-Questions opened: <list or none>
-Questions closed: <list or none>
-Notes: <one-line summary>
-```
+Add approved synthesis runs here in oldest-first append order (entry format: [`_meta/schema.md#maintenance-entry-shapes`](../../_meta/schema.md#maintenance-entry-shapes)).

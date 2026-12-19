@@ -9,15 +9,20 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from _fs import HTTP_URL_RE, INTERNAL_WIKI_DIRS, RepoPathError, is_http_url, resolve_repo_path, validate_repo_path
+from _fs import (
+    HTTP_URL_RE,
+    INTERNAL_WIKI_DIRS,
+    META_PAGES,
+    RepoPathError,
+    find_meta_path,
+    is_http_url,
+    resolve_repo_path,
+    validate_repo_path,
+)
 
 LINK_RE = re.compile(
     r"(?<!\\)\[\[(?:[^\[\]|#/\\]+/)*([^\[\]|#\\]+?)(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
 )
-META_PAGES = frozenset({
-    "index", "log", "overview", "glossary", "primer",
-    "sourcing-queue", "contradictions", "synthesis", "domain",
-})
 FACTORY_RULE_PAGES: dict[str, str] = {
     "SCHEMA": "_meta/schema.md",
     "design-notes": "_meta/design-notes.md",
@@ -424,10 +429,16 @@ def resolve_source_repo_references(item: str, *, repo_root: Path) -> tuple[list[
     return refs, errors
 
 
-def read_meta(wiki_root: Path, name: str, meta_texts: dict[str, str] | None = None) -> tuple[str | None, str | None]:
+def read_meta(
+    wiki_root: Path,
+    name: str,
+    meta_texts: dict[str, str] | None = None,
+    *,
+    allow_legacy_root: bool = False,
+) -> tuple[str | None, str | None]:
     if meta_texts is not None and name in meta_texts:
         return meta_texts[name], None
-    path = wiki_root / f"{name}.md"
+    path = find_meta_path(wiki_root, name, allow_legacy_root=allow_legacy_root)
     if not path.exists():
         return None, None
     try:

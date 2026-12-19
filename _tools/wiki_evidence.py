@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from _fs import (
+    META_PAGES,
     RepoPathError,
     atomic_write_bytes,
+    find_meta_path,
     is_strict_int,
     load_json,
     resolve_repo_path,
@@ -118,7 +120,12 @@ def _safe_run_dir(repo_root: Path, run_dir_str: str, *, create: bool = False) ->
 def _pages_by_slug(repo_root: Path) -> dict[str, list[Path]]:
     wiki = repo_root / "wiki"
     pages: dict[str, list[Path]] = {}
-    for p in set(get_entity_pages(wiki)) | set(wiki.glob("*.md")):
+    meta_files = {
+        p
+        for name in META_PAGES
+        if (p := find_meta_path(wiki, name, allow_legacy_root=True)).is_file() and not p.is_symlink()
+    }
+    for p in set(get_entity_pages(wiki)) | set(wiki.glob("*.md")) | meta_files:
         pages.setdefault(p.stem, []).append(p)
     for slug, rel in FACTORY_RULE_PAGES.items():
         if (fp := repo_root / rel).is_file() and not fp.is_symlink():

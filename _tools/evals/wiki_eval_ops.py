@@ -21,9 +21,12 @@ class OpsTests(unittest.TestCase):
     def test_log_append_validation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
-            wiki = root / "wiki"
-            wiki.mkdir(parents=True)
-            (wiki / "log.md").write_text("# Wiki Log\n", encoding="utf-8")
+            maint = root / "wiki/_maintenance"
+            maint.mkdir(parents=True)
+            (maint / "log.md").write_text(
+                "---\ntitle: Activity Log\ntype: log\ncreated: 2026-05-17\nupdated: 2026-12-01\n---\n\n# Wiki Log\n",
+                encoding="utf-8",
+            )
             entry = wiki_ops.append_log_entry(
                 root,
                 entry_type="capture",
@@ -32,7 +35,9 @@ class OpsTests(unittest.TestCase):
                 entry_date="2026-12-12",
             )
             self.assertIn("## [2026-12-12] capture | Test decision", entry)
-            self.assertIn("Page updated: wiki/concepts/beta.md", (wiki / "log.md").read_text("utf-8"))
+            log_text = (maint / "log.md").read_text("utf-8")
+            self.assertIn("updated: 2026-12-12", log_text)
+            self.assertIn("Page updated: wiki/concepts/beta.md", log_text)
             with self.assertRaises(wiki_ops.OpsError):
                 wiki_ops.append_log_entry(root, entry_type="capture", title="Bad", fields=["## injected"], entry_date="2026-12-12")
 
@@ -74,6 +79,7 @@ class OpsTests(unittest.TestCase):
                 set(added),
                 {"concepts/broken-fm.md", "concepts/turbine-guide.md", "decisions/owner-choice.md", "sources/z-article.md"},
             )
+            self.assertLess(rendered.index("concepts/broken-fm.md"), rendered.index("concepts/turbine-guide.md"))
             (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
 
             out = wiki_lookup.lookup_wiki_query(root, "turbine")
@@ -102,18 +108,24 @@ class OpsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             (root / "wiki/decisions").mkdir(parents=True)
+            (root / "wiki/_maintenance").mkdir(parents=True)
             entries = "\n".join(
                 f"## [2026-05-{i:02d}] ingest | Entry {i}\nLine 1\nLine 2\nLine 3\n"
                 for i in range(1, 25)
             )
-            (root / "wiki/log.md").write_text("# Log\n\n" + entries, encoding="utf-8")
-            plan = wiki_ops.build_rotation_plan(root, target_lines=40, rotation_date="2026-06-01")
+            (root / "wiki/_maintenance/log.md").write_text(
+                "---\ntitle: Log\ntype: log\ncreated: 2026-05-01\nupdated: 2026-05-01\n---\n\n# Log\n\n" + entries,
+                encoding="utf-8",
+            )
+            plan = wiki_ops.build_rotation_plan(root, target_lines=45, rotation_date="2026-06-01")
             self.assertFalse(plan.no_op)
             wiki_ops.apply_rotation_plan(root, plan)
             assert plan.archive_path is not None
             self.assertTrue(plan.archive_path.is_file())
             self.assertIn("wiki/_archive/wiki-log/", plan.archive_path.as_posix())
-            self.assertLessEqual(len((root / "wiki/log.md").read_text("utf-8").splitlines()), 40)
+            rotated_text = (root / "wiki/_maintenance/log.md").read_text("utf-8")
+            self.assertLessEqual(len(rotated_text.splitlines()), 45)
+            self.assertIn("updated: 2026-06-01", rotated_text)
 
             (root / "wiki/decisions/d1.md").write_text(
                 "---\ntitle: D1\ntype: decision\nreview_by: 2026-05-01\n---\nBody.\n",
@@ -133,8 +145,8 @@ class OpsTests(unittest.TestCase):
             # rotate-log rejects symlinked log.md
             outside = root / "outside.md"
             outside.write_text("# Log\n", encoding="utf-8")
-            (root / "wiki/log.md").unlink()
-            (root / "wiki/log.md").symlink_to(outside)
+            (root / "wiki/_maintenance/log.md").unlink()
+            (root / "wiki/_maintenance/log.md").symlink_to(outside)
             with self.assertRaises(wiki_ops.OpsError):
                 wiki_ops.build_rotation_plan(root, target_lines=40, rotation_date="2026-06-01")
 

@@ -13,11 +13,15 @@ from typing import Any
 
 from _fs import (
     KEBAB_RE,
+    MAINTENANCE_META_PAGES,
+    META_PAGES,
+    ROOT_META_PAGES,
     SHA256_RE,
     URI_SCHEME_RE,
     RegistryError,
     RepoPathError,
     SchemaVocabularies,
+    find_meta_path,
     is_http_url,
     load_folder_types,
     load_json,
@@ -35,7 +39,6 @@ from _wiki_parse import (
     FENCE_OPEN_RE,
     HEADING_RE,
     LINK_RE,
-    META_PAGES,
     TRAILING_HASH_RE,
     VOLATILE_STATUS_RE,
     ParsedPage,
@@ -69,7 +72,9 @@ ROOT_ALLOWED_FILES = frozenset({".gitignore", "AGENTS.md", "LICENSE", "README.md
 ROOT_ALLOWED_DIRS = frozenset({
     ".agents", ".git", ".github", "_meta", "_templates", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
 })
-WIKI_ALLOWED_FILES = frozenset(f"{n}.md" for n in META_PAGES)
+WIKI_ALLOWED_FILES = frozenset(f"{n}.md" for n in ROOT_META_PAGES)
+WIKI_MAINTENANCE_ALLOWED_FILES = frozenset(f"{n}.md" for n in MAINTENANCE_META_PAGES)
+WIKI_LEGACY_ALLOWED_FILES = WIKI_ALLOWED_FILES | WIKI_MAINTENANCE_ALLOWED_FILES
 WIKI_STATE_ALLOWED_FILES = frozenset({"lint-adjudications.json", "raw-artifacts.json"})
 RAW_ALLOWED_FILES = frozenset({".gitkeep", "README.md"})
 AUTHORITY_ANCHOR_FIELDS = ("authority_ref", "authority_freshness", "verify_before_action", "last_verified")
@@ -198,7 +203,7 @@ def _check_page(
     fails.extend(_check_authority(rel, folder, fm, repo_root, vocab))
 
     for item in parsed.source_items:
-        if item in {"synthesis", "wiki/synthesis.md"} or "synthesis" in LINK_RE.findall(item):
+        if item in {"synthesis", "wiki/synthesis.md", "wiki/_maintenance/synthesis.md"} or "synthesis" in LINK_RE.findall(item):
             fails.append(("synthesis-as-source", rel, "sources: cites synthesis ledger; cite original pages"))
         if is_nonrepository_source_reference(item):
             continue
@@ -238,7 +243,9 @@ def _check_page(
 # --------------------------- Repo & Governance Checks ---------------------------
 
 
-def _check_folder_structure(repo_root: Path, folder_types: Mapping[str, str]) -> LintFailures:
+def _check_folder_structure(
+    repo_root: Path, folder_types: Mapping[str, str], *, allow_legacy_root: bool = False
+) -> LintFailures:
     fails: LintFailures = []
     skip = {".git", "raw", "tmp", "deliverables", "__pycache__"}
     for dirpath, dirnames, filenames in os.walk(repo_root):
@@ -259,10 +266,11 @@ def _check_folder_structure(repo_root: Path, folder_types: Mapping[str, str]) ->
 
     wiki_root = repo_root / "wiki"
     wiki_dirs = frozenset(folder_types)
+    root_allowed = WIKI_LEGACY_ALLOWED_FILES if allow_legacy_root else WIKI_ALLOWED_FILES
     if wiki_root.exists():
         for p in sorted(wiki_root.iterdir()):
             rel_p = p.relative_to(repo_root).as_posix()
-            if p.is_symlink() or (p.is_file() and p.name not in WIKI_ALLOWED_FILES):
+            if p.is_symlink() or (p.is_file() and p.name not in root_allowed):
                 fails.append(("wiki-structure", rel_p, "unexpected wiki/ entry"))
             elif p.is_dir():
                 if p.name == "_state":
@@ -270,6 +278,12 @@ def _check_folder_structure(repo_root: Path, folder_types: Mapping[str, str]) ->
                         ("wiki-structure", e.relative_to(repo_root).as_posix(), "unexpected wiki/_state/ entry")
                         for e in sorted(p.iterdir())
                         if e.is_symlink() or not e.is_file() or e.name not in WIKI_STATE_ALLOWED_FILES
+                    )
+                elif p.name == "_maintenance":
+                    fails.extend(
+                        ("wiki-structure", e.relative_to(repo_root).as_posix(), "unexpected wiki/_maintenance/ entry")
+                        for e in sorted(p.iterdir())
+                        if e.is_symlink() or not e.is_file() or e.name not in WIKI_MAINTENANCE_ALLOWED_FILES
                     )
                 elif p.name == "_archive":
                     fails.extend(
@@ -285,8 +299,16 @@ def _check_folder_structure(repo_root: Path, folder_types: Mapping[str, str]) ->
                         for e in sorted(p.iterdir())
                         if e.is_symlink() or e.is_dir() or (e.name != ".gitkeep" and e.suffix != ".md")
                     )
+        if allow_legacy_root and (wiki_root / "_maintenance").is_dir():
+            for name in sorted(MAINTENANCE_META_PAGES):
+                if (wiki_root / f"{name}.md").exists() and (wiki_root / "_maintenance" / f"{name}.md").exists():
+                    fails.append(("wiki-structure", f"wiki/{name}.md", "duplicate maintenance file at wiki/ root and wiki/_maintenance/"))
 
-    fails.extend(("entity-configuration", "wiki/domain.md", problem) for problem in validate_configured_layout(repo_root, folder_types))
+    domain_rel = find_meta_path(wiki_root, "domain", allow_legacy_root=allow_legacy_root).relative_to(repo_root).as_posix()
+    fails.extend(
+        ("entity-configuration", domain_rel, problem)
+        for problem in validate_configured_layout(repo_root, folder_types, allow_legacy_root=allow_legacy_root)
+    )
 
     bpath_rel = meta_relpath("raw-buckets.json")
     raw_allowed: set[str] | None = None
@@ -321,7 +343,18 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
 
 def _check_workflow_links(repo_root: Path) -> LintFailures:
     fails: LintFailures = []
-    docs = [repo_root / n for n in ("AGENTS.md", "README.md", "_meta/schema.md") if (repo_root / n).is_file()]
+    docs = [
+        repo_root / n
+        for n in (
+            "AGENTS.md",
+            "README.md",
+            "_meta/schema.md",
+            "_meta/design-notes.md",
+            "wiki/overview.md",
+            "wiki/_maintenance/primer.md",
+        )
+        if (repo_root / n).is_file()
+    ]
     if (repo_root / "workflows").is_dir():
         docs.extend(sorted((repo_root / "workflows").rglob("*.md")))
     skill_docs = sorted((repo_root / ".agents/skills").glob("wiki-*/SKILL.md")) if (repo_root / ".agents/skills").is_dir() else []
@@ -359,10 +392,11 @@ def _check_workflow_links(repo_root: Path) -> LintFailures:
     return fails
 
 
-def _check_log_headers(wiki_root: Path, meta_texts: dict[str, str]) -> LintFailures:
-    text, err = read_meta(wiki_root, "log", meta_texts)
+def _check_log_headers(wiki_root: Path, meta_texts: dict[str, str], *, allow_legacy_root: bool = False) -> LintFailures:
+    log_rel = "wiki/" + find_meta_path(wiki_root, "log", allow_legacy_root=allow_legacy_root).relative_to(wiki_root).as_posix()
+    text, err = read_meta(wiki_root, "log", meta_texts, allow_legacy_root=allow_legacy_root)
     if err or text is None:
-        return [("log-entry-header", "wiki/log.md", err)] if err else []
+        return [("log-entry-header", log_rel, err)] if err else []
     fails: LintFailures = []
     close_re: re.Pattern[str] | None = None
     for i, raw in enumerate(markdown_lines(text), 1):
@@ -371,18 +405,21 @@ def _check_log_headers(wiki_root: Path, meta_texts: dict[str, str]) -> LintFailu
             if close_re.match(line):
                 close_re = None
             elif line.startswith("## "):
-                fails.append(("log-entry-header", "wiki/log.md", f"line {i}: fenced '## ' line"))
+                fails.append(("log-entry-header", log_rel, f"line {i}: fenced '## ' line"))
         elif fm := FENCE_OPEN_RE.match(line):
             close_re = re.compile(rf"^[ ]{{0,3}}{re.escape(fm.group(1)[0])}{{{len(fm.group(1))},}}[ \t]*$")
         elif line.startswith("## ") and parse_log_entry_date(line) is None:
-            fails.append(("log-entry-header", "wiki/log.md", f"line {i}: unrecognized log header: {line.strip()!r}"))
+            fails.append(("log-entry-header", log_rel, f"line {i}: unrecognized log header: {line.strip()!r}"))
     return fails
 
 
-def _check_contradictions_sections(wiki_root: Path, meta_texts: dict[str, str]) -> LintFailures:
-    text, err = read_meta(wiki_root, "contradictions", meta_texts)
+def _check_contradictions_sections(
+    wiki_root: Path, meta_texts: dict[str, str], *, allow_legacy_root: bool = False
+) -> LintFailures:
+    text, err = read_meta(wiki_root, "contradictions", meta_texts, allow_legacy_root=allow_legacy_root)
     if err or text is None:
         return []
+    contr_rel = find_meta_path(wiki_root, "contradictions", allow_legacy_root=allow_legacy_root).relative_to(wiki_root).as_posix()
     fails: LintFailures = []
     section: str | None = None
     for i, raw in enumerate(markdown_lines(authored_body_view(text)), 1):
@@ -395,13 +432,13 @@ def _check_contradictions_sections(wiki_root: Path, meta_texts: dict[str, str]) 
             if section == "open" and status != "open":
                 fails.append((
                     "contradictions-section",
-                    "contradictions.md",
+                    contr_rel,
                     f"line {i}: '[Status: {status}]' entry under '## Open'; move to '## Resolved'",
                 ))
             elif section == "resolved" and status == "open":
                 fails.append((
                     "contradictions-section",
-                    "contradictions.md",
+                    contr_rel,
                     f"line {i}: '[Status: open]' entry under '## Resolved'; move to '## Open'",
                 ))
     return fails
@@ -555,25 +592,36 @@ def run_tier1_lint(
         except (OSError, UnicodeDecodeError) as exc:
             encoding_fails[p] = ("encoding", rel, f"not valid UTF-8: {exc}")
 
-    fails.extend(_check_folder_structure(root, folder_types))
+    allow_legacy_root = provenance_view == "restored"
+    fails.extend(_check_folder_structure(root, folder_types, allow_legacy_root=allow_legacy_root))
     if provenance_view != "git":
         fails.extend(("raw-tracked", "raw/", i) for i in tracked_raw_issues(root))
     fails.extend(_check_workflow_links(root))
     for name in sorted(META_PAGES):
-        if err := read_meta(wiki_root, name, local_meta)[1]:
-            fails.append(("meta-encoding", f"wiki/{name}.md", err))
-    fails.extend(_check_log_headers(wiki_root, local_meta))
-    fails.extend(_check_contradictions_sections(wiki_root, local_meta))
+        if err := read_meta(wiki_root, name, local_meta, allow_legacy_root=allow_legacy_root)[1]:
+            mrel = find_meta_path(wiki_root, name, allow_legacy_root=allow_legacy_root).relative_to(root).as_posix()
+            fails.append(("meta-encoding", mrel, err))
+    fails.extend(_check_log_headers(wiki_root, local_meta, allow_legacy_root=allow_legacy_root))
+    fails.extend(_check_contradictions_sections(wiki_root, local_meta, allow_legacy_root=allow_legacy_root))
 
-    for p in sorted(set(local_parsed) | {wiki_root / f"{n}.md" for n in META_PAGES if (wiki_root / f"{n}.md").is_file()}):
-        p_text = local_parsed[p].text if p in local_parsed else (read_meta(wiki_root, p.stem, local_meta)[0] or "")
+    meta_paths = {
+        p
+        for n in META_PAGES
+        if (p := find_meta_path(wiki_root, n, allow_legacy_root=allow_legacy_root)).is_file()
+    }
+    for p in sorted(set(local_parsed) | meta_paths):
+        p_text = (
+            local_parsed[p].text
+            if p in local_parsed
+            else (read_meta(wiki_root, p.stem, local_meta, allow_legacy_root=allow_legacy_root)[0] or "")
+        )
         if "</content>" in p_text or "</invoke>" in p_text or "<parameter" in p_text:
             rel = p.relative_to(wiki_root).as_posix()
             for i, line in enumerate(markdown_lines(authored_body_view(p_text)), 1):
                 if (s := line.strip()) in STRAY_TAG_EXACT or s.startswith("<parameter"):
                     fails.append(("stray-tag", rel, f"line {i}: stray tool-call artifact '{s}'"))
 
-    idx_text, idx_err = read_meta(wiki_root, "index", local_meta)
+    idx_text, idx_err = read_meta(wiki_root, "index", local_meta, allow_legacy_root=allow_legacy_root)
     idx_targets: set[str] = set()
     idx_dups: set[str] = set()
     if idx_err:
@@ -594,8 +642,12 @@ def run_tier1_lint(
     fails.extend(("raw-provenance", MANIFEST_PATH, i) for i in prov_issues)
 
     for name in sorted(META_PAGES - {"log"}):
-        if (meta_text := read_meta(wiki_root, name, local_meta)[0]) is not None:
-            fails.extend(("meta-dangling-link", f"{name}.md: [[{s}]]", "resolves to nothing") for s in sorted(set(dangling_slugs(meta_text, valid_slugs))))
+        if (meta_text := read_meta(wiki_root, name, local_meta, allow_legacy_root=allow_legacy_root)[0]) is not None:
+            mwiki_rel = find_meta_path(wiki_root, name, allow_legacy_root=allow_legacy_root).relative_to(wiki_root).as_posix()
+            fails.extend(
+                ("meta-dangling-link", f"{mwiki_rel}: [[{s}]]", "resolves to nothing")
+                for s in sorted(set(dangling_slugs(meta_text, valid_slugs)))
+            )
 
     by_stem: dict[str, list[Path]] = {}
     for p in regular:
@@ -612,7 +664,7 @@ def run_tier1_lint(
         else:
             fails.extend(_check_page(p, local_parsed[p], valid_slugs, source_slugs, root, wiki_root, folder_types, vocab))
 
-    existing_meta = {n for n in WIKI_ALLOWED_FILES if (wiki_root / n).is_file()}
+    existing_meta = {p.relative_to(wiki_root).as_posix() for p in meta_paths}
     if not idx_err:
         fails.extend(("index-missing", r, "no row in index.md") for r in sorted(entity_rels - idx_targets))
         fails.extend(("index-stale", t, "index.md row points to missing page") for t in sorted(idx_targets - entity_rels - existing_meta) if "://" not in t)

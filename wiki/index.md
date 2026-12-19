@@ -1,6 +1,6 @@
 # Wiki Index
 
-Master list of all pages. Updated on every ingest, capture, or lint. One line per page.
+Alphabetical directory of all pages. Updated on every ingest, capture, or lint. For subject-grouped navigation, start with [overview.md](overview.md).
 
 ---
 
@@ -8,11 +8,11 @@ Master list of all pages. Updated on every ingest, capture, or lint. One line pe
 
 | File | Summary |
 |---|---|
-| [domain.md](domain.md) | Context name, scope, and example questions |
-| [overview.md](overview.md) | Big-picture narrative and current orientation |
+| [overview.md](overview.md) | Domain homepage — start here to browse by subject |
 | [glossary.md](glossary.md) | Canonical definitions of key terms and mental models |
-| [primer.md](primer.md) | Entry points by question type — start here if you're an agent |
-| [log.md](log.md) | Append-only record of every wiki action |
-| [sourcing-queue.md](sourcing-queue.md) | Prioritized knowledge gaps and how to fill them |
-| [contradictions.md](contradictions.md) | Open and resolved contradictions between sources |
-| [synthesis.md](synthesis.md) | Synthesis ledger: current-state digest and run history of deltas |
+| [_maintenance/domain.md](_maintenance/domain.md) | Context name, scope, and example questions |
+| [_maintenance/primer.md](_maintenance/primer.md) | Agent entry points by question type |
+| [_maintenance/contradictions.md](_maintenance/contradictions.md) | Open and resolved contradictions between sources |
+| [_maintenance/sourcing-queue.md](_maintenance/sourcing-queue.md) | Prioritized knowledge gaps and how to fill them |
+| [_maintenance/synthesis.md](_maintenance/synthesis.md) | Synthesis ledger: current-state digest and run history of deltas |
+| [_maintenance/log.md](_maintenance/log.md) | Append-only record of every wiki action |

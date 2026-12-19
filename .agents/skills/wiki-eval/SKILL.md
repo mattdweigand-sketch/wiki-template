@@ -5,4 +5,4 @@ description: "Run the wiki tooling eval workflow. Use when the user says /wiki-e
 
 # Wiki Eval
 
-Follow `AGENTS.md`, `wiki/domain.md`, and the Evals section of `workflows/maintain.md`.
+Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and the Evals section of `workflows/maintain.md`.

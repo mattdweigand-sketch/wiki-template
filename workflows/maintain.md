@@ -12,18 +12,18 @@ Load the candidate artifact, [`_meta/schema.md`](../_meta/schema.md), and direct
 
 ## Synthesize
 
-Load `wiki/synthesis.md`, `_tools/wiki-run python3 _tools/lint.py` output, recent `wiki/log.md` entries since last `synthesis`, `wiki/overview.md`, and candidate pages via `wiki_lookup.py query`. Skip full wiki and `raw/`.
+Load `wiki/_maintenance/synthesis.md`, `_tools/wiki-run python3 _tools/lint.py` output, recent `wiki/_maintenance/log.md` entries since last `synthesis`, `wiki/overview.md`, and candidate pages via `wiki_lookup.py query`. Skip full wiki and `raw/`.
 
-- **Core question:** *What does the wiki now know that no single page says cleanly yet?* Primary targets: `wiki/overview.md` and `wiki/primer.md`; secondary: emergent frameworks across 3+ pages; backstop: missed gap sections. Recommending **no change** is valid.
+- **Core question:** *What does the wiki now know that no single page says cleanly yet?* Primary targets: `wiki/overview.md` and `wiki/_maintenance/primer.md`; secondary: emergent frameworks across 3+ pages; backstop: missed gap sections. Recommending **no change** is valid.
 - **Memo -> Draft -> Grade -> Gate:**
-  1. Present ~5 ranked candidates in chat with zero file edits (Candidate, Pages consulted, Claim supported, Why it matters, Recommended home, Proposed change, Confidence, Classification, Approval needed). Cite underlying pages, never `wiki/synthesis.md`.
+  1. Present ~5 ranked candidates in chat with zero file edits (Candidate, Pages consulted, Claim supported, Why it matters, Recommended home, Proposed change, Confidence, Classification, Approval needed). Cite underlying pages, never `wiki/_maintenance/synthesis.md`.
   2. Default new synthesized prose to `confidence: low` (restated in body) and `status: draft` on meta pages until the user grades it.
-  3. Preview exact edits (`wiki/synthesis.md`, target pages, log entry) and wait for explicit `approve` (new analyses use [Analysis Capture](ask.md#analysis-capture)).
+  3. Preview exact edits (`wiki/_maintenance/synthesis.md`, target pages, log entry) and wait for explicit `approve` (new analyses use [Analysis Capture](ask.md#analysis-capture)).
   4. Write approved edits, append `synthesis` entry via `wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.
 
 ## Export & Restore
 
-Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a new private remote). Backup ZIP includes gitignored `raw/`, `deliverables/`, `.git/`, and `BACKUP-MANIFEST.json` (SHA-256 verified; symlinks refused). Require explicit confirmation that any upload destination is private, never persist targets/credentials in tracked files, and never log exports in `wiki/log.md`.
+Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a new private remote). Backup ZIP includes gitignored `raw/`, `deliverables/`, `.git/`, and `BACKUP-MANIFEST.json` (SHA-256 verified; symlinks refused). Require explicit confirmation that any upload destination is private, never persist targets/credentials in tracked files, and never log exports in `wiki/_maintenance/log.md`.
 
 - **Dry run:** `_tools/wiki-run python3 _tools/backup.py export --dry-run`
 - **Export + upload (only when requested):** `_tools/wiki-run python3 _tools/backup.py export --upload-target <remote>:<path>/wiki-export.zip`
@@ -37,7 +37,7 @@ Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a
 Run monthly or when `review_due` fires. Load `_tools/wiki-run python3 _tools/wiki_ops.py review-due` output and due pages + cited sources only.
 
 1. Gather actual outcomes from cited sources, newer ingests, and the user (never invent; advance `review_by` if unknowable).
-2. Add a dated `## Review log` entry and update `confidence:` (outcome-driven updates skip synthesis approval; log `contested` misses in `wiki/contradictions.md`).
+2. Add a dated `## Review log` entry and update `confidence:` (outcome-driven updates skip synthesis approval; log `contested` misses in `wiki/_maintenance/contradictions.md`).
 3. For resolved predictions, pick a non-predictive `authority_freshness` (`event-log` or `stable-meaning`) before removing `review_by`.
 4. Append a `review` log entry via `wiki_ops.py log-append` and run `_tools/wiki-run python3 _tools/lint.py --tier1`.
 
@@ -51,7 +51,7 @@ Run only when `log_rotation_due` fires (never in hooks or cron):
 
 ## Refresh Sourcing Queue
 
-Load `wiki/sourcing-queue.md` and the last ~10 entries of `wiki/log.md`. Re-prioritize gaps and name the best source per priority gap, append a `refresh-sourcing-queue` log entry via `wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/lint.py --tier1`.
+Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_maintenance/log.md`. Re-prioritize gaps and name the best source per priority gap, append a `refresh-sourcing-queue` log entry via `wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/lint.py --tier1`.
 
 ## Evals
 

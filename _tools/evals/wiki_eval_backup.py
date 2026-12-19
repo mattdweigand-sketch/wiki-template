@@ -62,7 +62,8 @@ def _seed_exportable_repo(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "wiki/_state/lint-adjudications.json").write_text('{"accepted_orphans": []}\n', encoding="utf-8")
-    (root / "wiki/domain.md").write_text("---\nstatus: configured\n---\n# Domain\n", encoding="utf-8")
+    (root / "wiki/_maintenance").mkdir(parents=True)
+    (root / "wiki/_maintenance/domain.md").write_text("---\nstatus: configured\n---\n# Domain\n", encoding="utf-8")
     (root / "wiki/sources").mkdir(parents=True)
     (root / "wiki/sources/note-src.md").write_text(
         "---\ntitle: Note\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
@@ -196,12 +197,18 @@ class BackupTests(unittest.TestCase):
                         mf = json.loads(data.decode("utf-8"))
                         mf["schema_version"] = 3
                         mf["directories"] = [{"path": ".", "mode": 0o755}, *mf["directories"]]
+                        for m in mf["members"]:
+                            if m["path"] == "wiki/_maintenance/domain.md":
+                                m["path"] = "wiki/domain.md"
+                        mf["directories"] = [d for d in mf["directories"] if d["path"] != "wiki/_maintenance"]
                         data = (json.dumps(mf, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-                    zout.writestr(info, data)
+                    out_name = "wiki/domain.md" if info.filename == "wiki/_maintenance/domain.md" else info.filename
+                    zout.writestr(out_name, data)
             dest = base / "restored"
             backup.restore_archive(v3_zip, dest)
             self.assertTrue((dest / "raw/empty-bucket").is_dir())
             self.assertTrue((dest / "wiki/labs/exp-one.md").is_file())
+            self.assertTrue((dest / "wiki/domain.md").is_file())
 
             outside = base / "outside"
             outside.mkdir()
