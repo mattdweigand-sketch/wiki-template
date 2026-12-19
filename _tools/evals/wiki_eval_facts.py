@@ -54,6 +54,9 @@ class FactTests(unittest.TestCase):
 
     def test_period_must_qualify_that_field(self) -> None:
         for first, second in (("March 2026", "April 2026"), ("Q1", "Q2"), ("March", "April")):
+            self.write(f"{first}: paid $10, {second}: $20.")
+            with self.subTest(period=second), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "paid", "$10", period=second)
             for tail in ("billed $20", "$20"):
                 self.write(f"{first} paid $10 and {second} {tail}.")
                 with self.subTest(second=second, tail=tail), self.assertRaises(ValueError):
@@ -63,6 +66,27 @@ class FactTests(unittest.TestCase):
                     check_fact(self.root, self.page, "paid", "$10", period=second)
             self.write(f"{first} paid $10.")
             self.assertIn("$10", check_fact(self.root, self.page, "paid", "$10", period=first))
+        self.write("A $50 sale on 2026-01-01.")
+        self.assertIn("$50", check_fact(self.root, self.page, "sale", "$50", period="2026"))
+
+    def test_reject_partial_expressions_on_either_side(self) -> None:
+        for text, field, value, period in (
+            ("Paid $10 in 2026, $20 in 2026.", "paid", "$10", "2026"),
+            ("Paid $10 on 2026-03-15 or $20.", "paid", "$10", "2026-03-15"),
+            ("Measured 100+ users", "measured", "100", ""),
+            ("Measured 25 ± 5 mg", "measured", "25", ""),
+            ("Measured 100‰", "measured", "100", ""),
+            ("Measured 5 kg.m²", "measured", "5 kg", ""),
+            ("$8 500 paid", "paid", "500", ""),
+        ):
+            self.write(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, field, value, period=period)
+        for join in (" + ", " − ", " × ", " - ", " or ", ", ", " to ", " ± "):
+            for text, value in ((f"Paid $10{join}$20", "$10"), (f"$10{join}$20 paid", "$20")):
+                self.write(text)
+                with self.subTest(text=text), self.assertRaises(ValueError):
+                    check_fact(self.root, self.page, "paid", value)
 
     def test_no_partial_quantities_or_withdrawn_claims(self) -> None:
         for text in (
