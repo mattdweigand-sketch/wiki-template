@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from _fs import load_folder_types, parse_review_by, resolve_repo_path
-from _wiki_parse import ParsedPage, markdown_lines
+from _wiki_parse import HEADING_RE, ParsedPage
 
 # Match the complete recorded quantity before comparing the proposed answer.
 # A partial number, unsigned amount or shortened unit must never validate it.
@@ -17,17 +17,34 @@ _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 _MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
 _DATE = rf"(?:{_MONTH} \d{{1,2}}, \d{{4}}|\d{{1,4}}[-/]\d{{1,2}}[-/]\d{{1,4}})"
 _DATES = re.compile(rf"(?<![\w$£€¥])(?:{_DATE}|(?:19|20)\d{{2}})\b", re.I)
-_UNIT = r"(?:%|[a-zµ°]+(?:/[a-zµ]+)*)"
+_WORD = r"(?!(?:on|in|at|and|or|for|as|to|by|from|total|per|[a-z]+ly)\b)[^\W\d_]+"
+_UNIT = rf"(?:%|°?{_WORD}(?:/{_WORD})*(?:\s+{_WORD})?)"
 _AMOUNT = rf"[+−-]?[$£€¥]?[+−-]?{_NUMBER}(?:[-–]{_NUMBER})?"
 _VALUE = re.compile(
-    rf"(?<![\w$£€¥+−–.,/-])(?:{_DATE}|{_AMOUNT}(?:\s?(?!(?:on|in|at|and|or|for|as|to|by|from|total)\b){_UNIT})?)"
-    r"(?![\w%/−–-]|[.,]\d)", re.I,
+    rf"(?<![\w$£€¥+−–—.,/-])(?:{_DATE}|{_AMOUNT}(?:\s*{_UNIT})?)"
+    r"(?![\w%/−–—-]|[.,]\d)", re.I,
 )
 _SEPARATOR = re.compile(r"\s*[:|,=]?\s*(?:(?:is|was|of|at|on)\s+)?", re.I)
 _CLAUSES = re.compile(r";|[.!?](?:\s|$)")
 _LINKS = re.compile(r"\[\[.*?\]\]|\]\([^)]*\)|https?://\S+")
 _NEGATED = re.compile(r"\b(?:not|never|unconfirmed|disputed|contested)\b", re.I)
-_CONTINUATION = re.compile(r"\s*(?:/|per\s|(?:-|–|to|and|or)\s*[+−$£€¥\d-])", re.I)
+_CONTINUATION = re.compile(r"\s*(?:\d|\|\s*\S|/|per\s|(?:[-–—,]|to|and|or)\s*[+−$£€¥\d-])", re.I)
+
+
+def is_deprecated(parsed: ParsedPage) -> bool:
+    """Apply the same visible supersession markers to indexing and answer checks."""
+    fm = parsed.fm or {}
+    if fm.get("authority_freshness", "").strip().casefold() == "deprecated":
+        return True
+    if fm.get("summary", "").lstrip("*_ ").casefold().startswith("superseded"):
+        return True
+    for _, _, visible in parsed.evidentiary_line_views():
+        line = visible.replace("\0", " ").strip()
+        if line.lstrip("#>*_- ").casefold().startswith("superseded"):
+            return True
+        if line and not HEADING_RE.match(line):
+            break
+    return False
 
 
 def _read_page(root: Path, page: str, historical: bool) -> ParsedPage:
@@ -42,24 +59,28 @@ def _read_page(root: Path, page: str, historical: bool) -> ParsedPage:
     if parsed.fm_error or bad_date or fm.get("confidence") == "contested":
         raise ValueError("malformed metadata or contested page")
     if not historical and (
-        fm.get("authority_freshness") in {"deprecated", "predictive"}
-        or fm.get("summary", "").casefold().startswith("superseded")
-        or parsed.body.lstrip().casefold().startswith("superseded")
+        is_deprecated(parsed)
+        or fm.get("authority_freshness") == "predictive"
         or (due is not None and due < date.today())
     ):
         raise ValueError("not current evidence, check the owning page")
     return parsed
 
 
-def _adjacent_value(clause: str, label: re.Match[str]) -> re.Match[str] | None:
+def _adjacent_value(clause: str, label: re.Match[str]) -> tuple[str, str, str] | None:
+    """Return the quantity plus context outside the label/quantity pair."""
+    prefix = clause[:label.start()].rstrip()
     tail = clause[label.end():]
     after = _SEPARATOR.match(tail)
     following = _VALUE.match(tail, after.end()) if after else None
-    if following and after and after[0].strip().casefold() != "on":
-        return following
     # In "a $50 sale on 2026-01-01", the date qualifies the amount.
-    prefix = clause[:label.start()].rstrip()
-    return next((m for m in _VALUE.finditer(prefix) if m.end() == len(prefix)), following)
+    if not following or (after and after[0].strip().casefold() == "on"):
+        for previous in _VALUE.finditer(prefix):
+            if previous.end() == len(prefix):
+                return previous[0], prefix[:previous.start()], tail
+    if following:
+        return following[0], prefix, tail[following.end():]
+    return None
 
 
 def check_fact(
@@ -70,24 +91,29 @@ def check_fact(
         raise ValueError("use an exact label and a complete recorded quantity or date")
     parsed = _read_page(root, page, historical)
     anchor = re.compile(rf"(?<!\w){re.escape(field)}(?!\w)", re.I)
-    when = re.compile(rf"(?<!\w){re.escape(period)}(?!\w)", re.I) if period else None
+    before = re.compile(rf"(?<![\w$£€¥]){re.escape(period)}[,:|\s]*$", re.I)
+    after = re.compile(rf"^[,:|\s]*(?:(?:in|on|at|for|during|as of)\s+)?{re.escape(period)}(?!\w)", re.I)
     matches: dict[str, tuple[int, str]] = {}
-    for i, raw in enumerate(markdown_lines(parsed.masked), 1):
+    for i, _, raw in parsed.evidentiary_line_views():
+        if "~~" in raw:
+            continue
         line = _LINKS.sub(" ", raw).replace("\0", " ").replace("**", "").strip()
         for clause in _CLAUSES.split(line):
-            for label in anchor.finditer(clause):
+            labels = list(anchor.finditer(clause))
+            for label in labels:
                 match = _adjacent_value(clause, label)
                 if not match:
                     continue
-                if when:
-                    context = clause.replace(match[0], " ")
-                    if not when.search(context) or len(set(_DATES.findall(context))) > 1:
-                        continue
-                if _CONTINUATION.match(match.string, match.end()):
+                amount, left, right = match
+                if period and not (before.search(left) or after.match(right)):
+                    continue
+                if period and len(set(_DATES.findall(f"{left} {right}"))) > 1:
+                    continue
+                if len(labels) > 1 or _CONTINUATION.match(right):
                     raise ValueError("incomplete range or unit")
                 if _NEGATED.search(clause) or (not historical and "superseded" in clause.casefold()):
                     raise ValueError("disputed, negated or superseded passage")
-                matches.setdefault(match[0], (i, raw.replace("\0", " ").strip()))
+                matches.setdefault(amount, (i, raw.replace("\0", " ").strip()))
     if len(matches) > 1:
         raise ValueError("conflicting values, narrow the label or period")
     if value not in matches:

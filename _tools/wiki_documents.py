@@ -62,7 +62,16 @@ def resolve_documents(
     # Short titles can name an entire topic. Keep the current owner for ordinary questions.
     title_ok = intent == "document" or len(key.split()) >= 3
     path_like = key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
-    file_like = bool(re.search(r"\.[a-z][a-z0-9]{0,11}$", key))
+    # A dotted term at the end of a question need not be a filename.
+    # Still look for exact matches before considering a ranked fallback.
+    suffix = bool(re.search(r"\.[a-z][a-z0-9]{0,11}$", key))
+    file_like = suffix and (
+        intent == "document" or len(key.split()) == 1
+        or bool(re.search(r"\.(?:pdf|md|docx?|pptx?|xlsx?|csv|txt|rtf|eml|png|jpe?g|heic|zip)$", key))
+    )
+    slug_like = "-" in key and bool(KEBAB_RE.fullmatch(key))
+    if intent == "auto" and not (title_ok or path_like or "." in key or slug_like):
+        return None
     owner = ""
     if intent == "originals":
         owner = key.removeprefix("wiki/sources/").removesuffix(".md")
@@ -93,7 +102,7 @@ def resolve_documents(
         if source not in pages:
             raise ValueError(f"missing registered owner: {source}")
         hits.append({**pages[source], "raw_path": path})
-    if hits or path_like or file_like or owner:
+    if hits or path_like or file_like or owner or (intent == "document" and slug_like):
         return sorted(hits, key=lambda h: (bool(h["raw_path"]), h["historical"], h["rel"], h["raw_path"]))
     return None
 

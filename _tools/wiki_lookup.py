@@ -15,11 +15,12 @@ from typing import Any
 from _fs import find_meta_path, load_folder_types, resolve_repo_path
 from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markdown_lines, mask_markdown
 from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
+from wiki_facts import is_deprecated
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "7"
+_SCHEMA_VERSION = "8-visible-status"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "primer", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -226,12 +227,7 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
             summary = fm.get("summary", "").strip()
             freshness = fm.get("authority_freshness", "").strip().casefold()
             sections = _extract_sections(parsed, title)
-            first_line = next((ln.strip() for _, _, _, stxt in sections for ln in stxt.splitlines() if ln.strip()), "")
-            is_dep = int(
-                freshness == "deprecated"
-                or summary.casefold().startswith("superseded")
-                or first_line.casefold().startswith("superseded")
-            )
+            is_dep = int(is_deprecated(parsed))
             docs_rows.append((rel, folder, stem, title, freshness, is_meta, int(folder == "sources"), is_dep))
             fts_rows.append((
                 rel, stem.replace("-", " "), title,
@@ -533,7 +529,7 @@ def lookup_wiki_query(
     repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0, intent: str = "auto"
 ) -> str:
     """Unified FTS5 search across entity pages and core meta pages."""
-    if not _tokenize(query, drop_stopwords=False):
+    if not query.strip():
         raise ValueError("query lookup requires a nonempty query")
     root = repo_root.resolve()
     folders = _folders(root, folder, limit, offset)

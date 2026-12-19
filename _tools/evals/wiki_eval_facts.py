@@ -43,12 +43,42 @@ class FactTests(unittest.TestCase):
             ("2-3 mg", "3 mg"), ("25 mg", "25"), ("25 mg/mL", "25 mg"),
             ("-£8,200", "£8,200"), ("7.5%", "7.5"), ("2026-04-21", "2026"),
             ("$15 million", "$15"), ("5.5 kg", "5.5 g"),
+            ("25  mg", "25"), ("5 m²", "5"), ("5 kg/m²", "5"),
+            ("900 sq ft", "900 sq"), ("25 basis points", "25 basis"),
         ):
             self.write(f"| Measured | **{actual}** |\n")
             with self.subTest(actual=actual):
                 self.assertIn(actual, check_fact(self.root, self.page, "Measured", actual))
                 with self.assertRaises(ValueError):
                     check_fact(self.root, self.page, "Measured", wrong)
+
+    def test_period_must_qualify_that_field(self) -> None:
+        for first, second in (("March 2026", "April 2026"), ("Q1", "Q2"), ("March", "April")):
+            for tail in ("billed $20", "$20"):
+                self.write(f"{first} paid $10 and {second} {tail}.")
+                with self.subTest(second=second, tail=tail), self.assertRaises(ValueError):
+                    check_fact(self.root, self.page, "paid", "$10", period=second)
+                self.write(f"Paid $10 in {first} and {tail} in {second}.")
+                with self.subTest(second=second, tail=tail), self.assertRaises(ValueError):
+                    check_fact(self.root, self.page, "paid", "$10", period=second)
+            self.write(f"{first} paid $10.")
+            self.assertIn("$10", check_fact(self.root, self.page, "paid", "$10", period=first))
+
+    def test_no_partial_quantities_or_withdrawn_claims(self) -> None:
+        for text in (
+            "$8 500", "$8—$20", "$8, $20 and $30", "$8 | $20 |", "$8 | USD |",
+        ):
+            self.write(f"| Paid | {text}")
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "paid", "$8")
+        self.write("~~Paid $8~~")
+        with self.assertRaises(ValueError):
+            check_fact(self.root, self.page, "paid", "$8")
+        for prefix in ("**Superseded**", "## Status\nSuperseded", "<!-- note -->\nSuperseded"):
+            self.write(f"{prefix} by a newer note.\nPaid $8")
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "paid", "$8")
+            self.assertIn("[historical]", lookup_wiki_query(self.root, self.page))
 
     def test_unavailable_or_ambiguous_evidence(self) -> None:
         for text in (

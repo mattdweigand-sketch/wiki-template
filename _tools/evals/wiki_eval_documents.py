@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from eval_lib import run_unittest
+from wiki_eval_document_live import main as run_live
 from wiki_eval_lookup import _build_fixture, _extract_ranked_paths
 import wiki_lookup
 
@@ -31,7 +32,7 @@ class DocumentTests(unittest.TestCase):
         (self.root / "wiki/sources/old-plan.md").write_text(
             "---\ntitle: Old Plan\nauthority_freshness: deprecated\n---\nDental benefits renewal.\n", encoding="utf-8"
         )
-        self.files = ["raw/forms/annual-plan.md", "raw/forms/plan.pdf", "raw/forms/terms.pdf", "raw/forms/手続.pdf"]
+        self.files = ["raw/forms/May Update.html", "raw/forms/annual-plan.md", "raw/forms/plan.pdf", "raw/forms/terms.pdf", "raw/forms/手続.pdf"]
         self.register()
 
     def register(self) -> None:
@@ -43,18 +44,55 @@ class DocumentTests(unittest.TestCase):
         self.registry.write_text(json.dumps({"schema_version": 1, "artifacts": records}), encoding="utf-8")
 
     def test_direct_identifiers_and_scope(self) -> None:
-        for q in [self.source, "annual-plan", self.title.lower(), "PLAN.pdf", "raw/forms/plan.pdf", "手続.pdf"]:
+        for q in [self.source, "annual-plan", self.title.lower(), "May Update.html", "PLAN.pdf", "raw/forms/plan.pdf", "手続.pdf"]:
             with self.subTest(q=q):
                 out = wiki_lookup.lookup_wiki_query(self.root, q)
                 self.assertIn("Exact document", out)
                 self.assertEqual(_extract_ranked_paths("query", out), [self.source])
-                if q.endswith(".pdf"):
+                if q.endswith((".pdf", ".html")):
                     self.assertIn("[registered: raw/forms/", out)
                 self.assertFalse(_extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(self.root, q, "concepts")))
         for q in ["raw/forms/absent-plan.pdf", "wiki/sources/plan.md", "../plan.pdf", "annual-plan.pdf"]:
             out = wiki_lookup.lookup_wiki_query(self.root, q)
             self.assertIn("No exact document", out)
             self.assertFalse(_extract_ranked_paths("query", out))
+
+    def test_unicode_and_meta_collisions(self) -> None:
+        for title in ("手続", "Overview"):
+            path = self.root / self.source
+            path.write_text(f"---\ntitle: {title}\n---\nInstructions.\n", encoding="utf-8")
+            out = wiki_lookup.lookup_wiki_query(self.root, title, intent="document")
+            expected = {self.source}
+            if title == "Overview":
+                expected.add("wiki/overview.md")
+                self.assertIn("Ambiguous", out)
+            self.assertEqual(set(_extract_ranked_paths("query", out)), expected)
+        (self.root / "wiki/concepts/overlap.md").write_text(
+            "---\ntitle: annual-plan.md\ntype: concept\n---\nNaming.\n", encoding="utf-8"
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_live(["--repo-root", str(self.root)]), 0)
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, "   ", intent="document")
+
+    def test_questions_and_missing_identifiers(self) -> None:
+        (self.root / "wiki/concepts/runtime.md").write_text(
+            "---\ntitle: Runtime Guide\nauthority_freshness: current-state\n---\nRun Node.js with the runner.\n",
+            encoding="utf-8",
+        )
+        (self.root / "wiki/sources/runner.md").write_text(
+            "---\ntitle: Runner\ntype: source\n---\nOlder runner.\n", encoding="utf-8"
+        )
+        for q in ["How do I run Node.js", "How to run Node.js", "runner"]:
+            with self.subTest(q=q):
+                actual = wiki_lookup.lookup_wiki_query(self.root, q)
+                self.assertNotIn("Exact document", actual)
+                self.assertEqual(_extract_ranked_paths("query", actual)[0], "wiki/concepts/runtime.md")
+        for name, intent in [("annual-plan-typo", "document"), ("annual plan missing.pdf", "auto")]:
+            with self.subTest(name=name):
+                out = wiki_lookup.lookup_wiki_query(self.root, name, intent=intent)
+                self.assertIn("No exact document", out)
+                self.assertFalse(_extract_ranked_paths("query", out))
 
     def test_duplicates_stay_distinct_when_paginated(self) -> None:
         for name, path in [("annual-plan.md", "raw/forms/annual-plan.md"), ("terms.pdf", "raw/history/terms.pdf")]:
