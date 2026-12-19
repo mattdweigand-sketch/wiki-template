@@ -16,7 +16,11 @@ from typing import Any, TypeGuard
 
 META_REL_DIR = Path("_meta")
 STATE_REL_DIR = Path("wiki/_state")
-INTERNAL_WIKI_DIRS = frozenset({"_archive", "_state"})
+MAINTENANCE_REL_DIR = Path("wiki/_maintenance")
+INTERNAL_WIKI_DIRS = frozenset({"_archive", "_maintenance", "_state"})
+ROOT_META_PAGES = frozenset({"overview", "glossary", "index"})
+MAINTENANCE_META_PAGES = frozenset({"domain", "primer", "contradictions", "sourcing-queue", "synthesis", "log"})
+META_PAGES = ROOT_META_PAGES | MAINTENANCE_META_PAGES
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 HTTP_URL_RE = re.compile(r"https?://[^\s\])}>\"']+", re.IGNORECASE)
@@ -161,6 +165,22 @@ def state_relpath(filename: str) -> Path:
     return STATE_REL_DIR / filename
 
 
+def meta_wiki_relpath(name: str) -> str:
+    return f"_maintenance/{name}.md" if name in MAINTENANCE_META_PAGES else f"{name}.md"
+
+
+def meta_repo_relpath(name: str) -> str:
+    return f"wiki/{meta_wiki_relpath(name)}"
+
+
+def find_meta_path(wiki_root: Path, name: str, *, allow_legacy_root: bool = False) -> Path:
+    primary = wiki_root / meta_wiki_relpath(name)
+    if primary.exists() or not allow_legacy_root or name not in MAINTENANCE_META_PAGES:
+        return primary
+    legacy = wiki_root / f"{name}.md"
+    return legacy if legacy.exists() else primary
+
+
 def _meta_path(filename: str, repo_root: Path | None) -> Path:
     local = (repo_root or Path.cwd()).resolve() / META_REL_DIR / filename
     return local if local.is_file() else Path(__file__).resolve().parents[1] / META_REL_DIR / filename
@@ -190,20 +210,23 @@ def load_schema_vocabularies(repo_root: Path | None = None) -> SchemaVocabularie
         raise RegistryError(f"invalid schema vocabularies: {exc}") from exc
 
 
-def validate_configured_layout(repo_root: Path, folder_types: Mapping[str, str]) -> list[str]:
-    """Require wiki/domain.md status=configured and only governed wiki/ entity folders."""
+def validate_configured_layout(
+    repo_root: Path, folder_types: Mapping[str, str], *, allow_legacy_root: bool = False
+) -> list[str]:
+    """Require domain.md status=configured and only governed wiki/ entity folders."""
     from _wiki_parse import FrontmatterError, split_frontmatter
 
     errors: list[str] = []
-    domain_path = repo_root / "wiki/domain.md"
+    wiki_root = repo_root / "wiki"
+    domain_path = find_meta_path(wiki_root, "domain", allow_legacy_root=allow_legacy_root)
+    domain_rel = domain_path.relative_to(repo_root).as_posix()
     try:
         fm, _ = split_frontmatter(domain_path.read_text(encoding="utf-8"))
         if (fm or {}).get("status", "").strip() != "configured":
-            errors.append("wiki/domain.md status must be configured")
+            errors.append(f"{domain_rel} status must be configured")
     except (OSError, UnicodeDecodeError, FrontmatterError) as exc:
-        errors.append(f"cannot read wiki/domain.md: {exc}")
+        errors.append(f"cannot read {domain_rel}: {exc}")
 
-    wiki_root = repo_root / "wiki"
     if not wiki_root.is_dir():
         return [*errors, "wiki/ directory is missing"]
     actual = {p.name for p in wiki_root.iterdir() if p.is_dir() and p.name not in INTERNAL_WIKI_DIRS}

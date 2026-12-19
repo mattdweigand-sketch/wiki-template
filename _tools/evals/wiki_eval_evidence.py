@@ -35,6 +35,8 @@ def _seed_repo(root: Path) -> None:
         }),
         encoding="utf-8",
     )
+    (root / "wiki/_maintenance").mkdir(parents=True)
+    (root / "wiki/_maintenance/contradictions.md").write_text("# Contradictions\n\n## Open\n", encoding="utf-8")
     (root / "wiki/sources").mkdir(parents=True)
     (root / "wiki/concepts").mkdir(parents=True)
     (root / "wiki/sources/src-one.md").write_text(
@@ -46,7 +48,7 @@ def _seed_repo(root: Path) -> None:
         "---\ntitle: C1\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
         "sources: [src-one]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n"
         "Alpha is 42 (source: [[src-one]]).\n"
-        "Beta follows convention (sources: [[src-one]], [[schema]], [[SCHEMA]]).\n\n"
+        "Beta follows convention (sources: [[src-one]], [[schema]], [[SCHEMA]], [[contradictions]]).\n\n"
         "## Related pages\n\n"
         "- Related: [[src-one]] (source: [[src-one]])\n",
         encoding="utf-8",

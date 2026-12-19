@@ -215,7 +215,8 @@ def _build_fixture(root: Path) -> None:
         "---\ntitle: Overview\ntype: overview\n---\n# Overview\n\n## Current Chapter\n\nFocusing on durable systems.\n",
         encoding="utf-8",
     )
-    (root / "wiki/contradictions.md").write_text(
+    (root / "wiki/_maintenance").mkdir(parents=True, exist_ok=True)
+    (root / "wiki/_maintenance/contradictions.md").write_text(
         "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n## Open\n\nPolicy clause conflict.\n",
         encoding="utf-8",
     )
@@ -296,7 +297,7 @@ class LookupTests(unittest.TestCase):
             out_ch = wiki_lookup.lookup_wiki_query(root, "what is my current chapter?")
             self.assertEqual(_extract_ranked_paths("query", out_ch)[0], "wiki/overview.md")
             out_ct = wiki_lookup.lookup_wiki_query(root, "open contradictions")
-            self.assertEqual(_extract_ranked_paths("query", out_ct)[0], "wiki/contradictions.md")
+            self.assertEqual(_extract_ranked_paths("query", out_ct)[0], "wiki/_maintenance/contradictions.md")
 
             # Glossary ranks heading match above body mention and strips punctuation
             out_gl = wiki_lookup.lookup_wiki_glossary(root, "harness?")

@@ -4,7 +4,7 @@ Authoring spec for entity pages, citations, cross-referencing, and approval gate
 
 ## Frontmatter Contract
 
-Entity pages under `wiki/<entity-type>/` require YAML frontmatter (copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md)). The starter catalog ships four universal core types (`analyses`, `concepts`, `decisions`, `sources`) with folders created on demand; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them in `AGENTS.md`). Root meta pages (`domain`, `index`, `log`, `overview`, `glossary`, `primer`, `sourcing-queue`, `contradictions`, `synthesis`) are exempt from entity frontmatter but still linted for dangling links and stray tags.
+Entity pages under `wiki/<entity-type>/` require YAML frontmatter (copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md)). The starter catalog ships four universal core types (`analyses`, `concepts`, `decisions`, `sources`) with folders created on demand; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them in `AGENTS.md`). Meta pages (`overview`, `glossary`, `index` at `wiki/` root; `domain`, `primer`, `log`, `sourcing-queue`, `contradictions`, `synthesis` under `wiki/_maintenance/`) are exempt from entity frontmatter but still linted for dangling links and stray tags.
 
 - **Required keys:** `title`, `type` (matches folder per `_meta/entity-catalog.json`), `created` (`YYYY-MM-DD`), `updated` (`YYYY-MM-DD`), `sources` (list), `tags` (list), `confidence` (`high` | `medium` | `low` | `contested`).
 - **Type-specific required keys:** `source_type` on `wiki/sources/` only; `agent_use_cases` (nonempty list) on all non-source entity pages.
@@ -58,3 +58,16 @@ Canonical contract for the three gated boundaries in [`AGENTS.md#approval-gate`]
 3. **Synthesis promotion:** reviewed synthesis drafts or graded confidence/status updates.
 
 Before writing any gated change, preview the exact proposed page text or diff (including log entry) in chat and wait for explicit `approve`. After approval, write files, append via `_tools/wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`. Git commit history is the durable audit log.
+
+## Maintenance Entry Shapes
+
+Canonical entry formats for live ledgers (kept here rather than duplicated inside human-facing pages):
+
+- **Glossary (`wiki/glossary.md`):** `### <Term>` followed by `Type: domain-term | framework | principle | workflow-convention`, `Definition:` (1–2 sentences), `Source:` (`[[source-page]]` or `experience: ...`), `Related:`.
+- **Contradictions (`wiki/_maintenance/contradictions.md`):**
+  - Open under `## Open`: `### [Status: open] <name>` with `Claim A:`, `Claim B:`, `Opened: YYYY-MM-DD`, `Why it matters:`, `Resolution needed:`.
+  - Resolved under `## Resolved`: `### [Status: resolved] <name>` with `Opened:`, `Resolved:`, `Resolution:`, `Pages updated:`.
+- **Sourcing queue (`wiki/_maintenance/sourcing-queue.md`):**
+  - Open under matching priority heading: `### [Priority: high | medium | low] <summary>` with `Missing evidence:`, `Best source:`, `Blocks:`, `Status: open`.
+  - Closed under `## Closed`: `### [Closed] <summary>` with `Resolved: YYYY-MM-DD`, `Source added:`, `Pages updated:`.
+- **Synthesis run ledger (`wiki/_maintenance/synthesis.md`):** `### YYYY-MM-DD - <run name>` with `Inputs:`, `Drafts:`, `Approved:`, `Rejected:`, `Questions opened:`, `Questions closed:`, `Notes:`.

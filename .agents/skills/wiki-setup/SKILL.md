@@ -5,4 +5,4 @@ description: "Run the initial wiki setup interview. Use when the user says /wiki
 
 # Wiki Setup
 
-Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/setup.md`.
+Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and `workflows/setup.md`.

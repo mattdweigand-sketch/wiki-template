@@ -13,16 +13,18 @@ from pathlib import Path
 
 from _fs import (
     LOG_ROTATION_WARN_LINES,
+    META_PAGES,
     RegistryError,
     RepoPathError,
     atomic_write_bytes,
     load_folder_types,
+    meta_repo_relpath,
+    meta_wiki_relpath,
     parse_iso_date,
     parse_review_by,
     resolve_repo_path,
 )
 from _wiki_parse import (
-    META_PAGES,
     ParsedPage,
     authored_body_view,
     get_entity_pages,
@@ -31,24 +33,25 @@ from _wiki_parse import (
 )
 
 DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str], ...] = (
-    ("domain.md", "Context name, scope, and example questions"),
-    ("overview.md", "Big-picture narrative and current orientation"),
+    ("overview.md", "Domain homepage — start here to browse by subject"),
     ("glossary.md", "Canonical definitions of key terms and mental models"),
-    ("primer.md", "Entry points by question type — start here if you're an agent"),
-    ("log.md", "Append-only record of every wiki action"),
-    ("sourcing-queue.md", "Prioritized knowledge gaps and how to fill them"),
-    ("contradictions.md", "Open and resolved contradictions between sources"),
-    ("synthesis.md", "Synthesis ledger: current-state digest and run history of deltas"),
+    ("_maintenance/domain.md", "Context name, scope, and example questions"),
+    ("_maintenance/primer.md", "Agent entry points by question type"),
+    ("_maintenance/contradictions.md", "Open and resolved contradictions between sources"),
+    ("_maintenance/sourcing-queue.md", "Prioritized knowledge gaps and how to fill them"),
+    ("_maintenance/synthesis.md", "Synthesis ledger: current-state digest and run history of deltas"),
+    ("_maintenance/log.md", "Append-only record of every wiki action"),
 )
 ENTITY_ROW_RE = re.compile(r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|\s*(.*?)\s*\|$")
 SECTION_HEADING_RE = re.compile(r"^##\s+([a-z0-9-]+)/\s*$")
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
 _LOG_TYPE_RE = re.compile(r"^[A-Za-z][\w-]*$")
+_FM_UPDATED_RE = re.compile(r"(?m)^(updated:[ \t]*)\d{4}-\d{2}-\d{2}([ \t]*)$")
 
 DEFAULT_TARGET_LINES = 350
 MIN_HEADROOM = 25
 AUTO_SUMMARY_MAX_CHARS = 140
-LOG_PATH = Path("wiki/log.md")
+LOG_PATH = Path(meta_repo_relpath("log"))
 ARCHIVE_DIR = Path("wiki/_archive/wiki-log")
 
 
@@ -68,6 +71,17 @@ def _load_parsed_pages(wiki_root: Path, parsed_map: dict[Path, ParsedPage] | Non
     return out
 
 
+def _refresh_frontmatter_updated(text: str, iso_date: str) -> str:
+    if not text.startswith("---\n"):
+        return text
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return text
+    header, rest = text[:end], text[end:]
+    refreshed = _FM_UPDATED_RE.sub(rf"\g<1>{iso_date}\g<2>", header, count=1)
+    return refreshed + rest
+
+
 def append_log_entry(
     repo_root: Path,
     *,
@@ -76,7 +90,7 @@ def append_log_entry(
     fields: Sequence[str] = (),
     entry_date: str | None = None,
 ) -> str:
-    """Validate and atomically append one canonical entry to wiki/log.md."""
+    """Validate and atomically append one canonical entry to wiki/_maintenance/log.md."""
     clean_type = entry_type.strip().lower()
     if not _LOG_TYPE_RE.fullmatch(clean_type):
         raise OpsError(f"invalid log entry type: {entry_type!r}")
@@ -100,9 +114,10 @@ def append_log_entry(
                 body_lines.append(s)
 
     root = repo_root.resolve()
-    canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=root, allowed_prefixes=("wiki",), must_exist=False)
+    canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=root, allowed_prefixes=("wiki/_maintenance",), must_exist=False)
     log_file = root / canon_log
     existing = log_file.read_text(encoding="utf-8") if log_file.is_file() else "# Wiki Log\n"
+    existing = _refresh_frontmatter_updated(existing, iso_date)
     sep = "\n\n" if existing.strip() else ""
     entry_text = "\n".join([header, *body_lines]) + "\n"
     updated = existing.rstrip("\r\n") + sep + entry_text
@@ -142,10 +157,14 @@ def _extract_auto_summary(parsed: ParsedPage) -> str:
 
 
 def _default_preamble(wiki_root: Path) -> str:
-    lines = ["# Wiki Index", "", "Master list of all pages. Updated on every ingest, capture, or lint. One line per page.", "", "---", "", "## Core Files", "", "| File | Summary |", "|---|---|"]
+    lines = ["# Wiki Index", "", "Alphabetical directory of all pages. Updated on every ingest, capture, or lint. For subject-grouped navigation, start with [overview.md](overview.md).", "", "---", "", "## Core Files", "", "| File | Summary |", "|---|---|"]
     known = {f for f, _ in DEFAULT_CORE_SUMMARIES}
     lines.extend(f"| [{f}]({f}) | {d} |" for f, d in DEFAULT_CORE_SUMMARIES if (wiki_root / f).is_file())
-    lines.extend(f"| [{m}.md]({m}.md) | Governance page |" for m in sorted(META_PAGES - {"index"}) if f"{m}.md" not in known and (wiki_root / f"{m}.md").is_file())
+    lines.extend(
+        f"| [{rel}]({rel}) | Governance page |"
+        for m in sorted(META_PAGES - {"index"})
+        if (rel := meta_wiki_relpath(m)) not in known and (wiki_root / rel).is_file()
+    )
     return "\n".join(lines)
 
 
@@ -200,7 +219,7 @@ def build_index_markdown(
         raise OpsError(str(exc)) from exc
     idx_path = wiki_root / "index.md"
     existing_text = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else ""
-    preamble, existing_sections, existing_order, existing_summaries = _parse_existing_index(existing_text, folder_types)
+    preamble, existing_sections, _, existing_summaries = _parse_existing_index(existing_text, folder_types)
     ordered_folders = [*existing_sections, *(f for f in folder_types if f not in existing_sections)]
     overrides: dict[str, str] = {}
     for raw_rel, raw_summary in (summary_overrides or {}).items():
@@ -230,15 +249,8 @@ def build_index_markdown(
         pmap = live[folder]
         if not pmap:
             continue
-        preserved = [r for r in existing_order[folder] if r in pmap]
-        pset = set(preserved)
-        new_rels = sorted(
-            (r for r in pmap if r not in pset),
-            key=lambda r: ((pmap[r].fm or {}).get("updated", ""), (pmap[r].fm or {}).get("created", ""), r),
-            reverse=True,
-        )
         rows = ["", "---", "", f"## {folder}/", "", "| File | Summary |", "|---|---|"]
-        for rel in [*new_rels, *preserved]:
+        for rel in sorted(pmap):
             parsed = pmap[rel]
             fm_sum = (parsed.fm or {}).get("summary", "").strip()
             if rel in overrides:
@@ -287,7 +299,7 @@ def _rotation_entry_lines(
         "---\n", "\n",
         f"## [{rot_date}] maintenance | Log rotation\n",
         f"Archived range: {oldest} through {newest} to {arch_rel.as_posix()}.\n",
-        f"Line delta: wiki/log.md {before} lines -> {after} lines.\n",
+        f"Line delta: {LOG_PATH.as_posix()} {before} lines -> {after} lines.\n",
         f"Entries archived: {moved}. Entries retained: {kept}.\n",
         "Verification: wiki_ops.py rotate-log completed; rerun lint after rotation.\n",
     ]
@@ -299,7 +311,7 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     if not 1 <= target_lines < max_useful or parse_iso_date(rotation_date) is None:
         raise OpsError(f"invalid --target-lines (1..{max_useful - 1}) or --date (YYYY-MM-DD)")
     try:
-        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki",))
+        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki/_maintenance",))
     except RepoPathError as exc:
         raise OpsError(str(exc)) from exc
     if any((resolved_root / d).is_symlink() for d in ("wiki/_archive", ARCHIVE_DIR.as_posix())):
@@ -341,9 +353,9 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     moved, kept = entries[:cut], entries[cut:]
     oldest, newest = moved[0][0], moved[-1][0]
     arch_lines = [
-        "# Rotated Wiki Log\n", "\n", "Source: wiki/log.md\n",
+        "# Rotated Wiki Log\n", "\n", f"Source: {LOG_PATH.as_posix()}\n",
         f"Range: {oldest} to {newest}\n", f"Rotated: {rotation_date}\n", f"Entries: {len(moved)}\n", "\n",
-        "Entries below are preserved from wiki/log.md in original order.\n", "\n", "---\n", "\n",
+        f"Entries below are preserved from {LOG_PATH.as_posix()} in original order.\n", "\n", "---\n", "\n",
         *(line for _, el in moved for line in el),
     ]
     if len(arch_lines) >= 2 and arch_lines[-2].strip() == "---" and arch_lines[-1].strip() == "":
@@ -354,7 +366,8 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     kept_flat = [line for _, el in kept for line in el]
     after = len(new_hdr) + len(kept_flat) + rot_len
     rot_lines = _rotation_entry_lines(rotation_date, oldest, newest, arch_rel, len(raw_lines), after, len(moved), len(kept), needs_blank)
-    return RotationPlan(False, len(raw_lines), after, target_lines, resolved_root / arch_rel, arch_text, "".join(new_hdr + kept_flat + rot_lines))
+    live_text = _refresh_frontmatter_updated("".join(new_hdr + kept_flat + rot_lines), rotation_date)
+    return RotationPlan(False, len(raw_lines), after, target_lines, resolved_root / arch_rel, arch_text, live_text)
 
 
 def apply_rotation_plan(root: Path, plan: RotationPlan) -> None:
@@ -363,7 +376,7 @@ def apply_rotation_plan(root: Path, plan: RotationPlan) -> None:
     resolved_root = root.resolve()
     assert plan.archive_path is not None
     try:
-        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki",))
+        canon_log = resolve_repo_path(LOG_PATH.as_posix(), repo_root=resolved_root, allowed_prefixes=("wiki/_maintenance",))
         canon_arch = resolve_repo_path(
             plan.archive_path.relative_to(resolved_root).as_posix(),
             repo_root=resolved_root,

@@ -5,4 +5,4 @@ description: "Run the manual high-rigor wiki research workflow with claim-level 
 
 # Wiki Research
 
-Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/research.md`.
+Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and `workflows/research.md`.

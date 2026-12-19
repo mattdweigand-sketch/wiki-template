@@ -5,4 +5,4 @@ description: "Optional shortcut to the wiki's default answer contract. Use for o
 
 # Wiki Ask
 
-Follow `AGENTS.md`, `wiki/domain.md`, and `workflows/ask.md`.
+Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and `workflows/ask.md`.

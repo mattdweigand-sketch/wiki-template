@@ -188,9 +188,9 @@ def _sig_log_rotation_due(ctx: Tier2Context) -> SignalResult:
     if (text := read_meta(ctx.wiki_root, "log", ctx.meta_texts)[0]) is None:
         return [], 0
     if (lines := len(markdown_lines(text))) > LOG_ROTATION_WARN_LINES:
-        return [f"wiki/log.md has {lines} lines (threshold {LOG_ROTATION_WARN_LINES})"], 0
+        return [f"wiki/_maintenance/log.md has {lines} lines (threshold {LOG_ROTATION_WARN_LINES})"], 0
     if (nbytes := len(text.encode("utf-8"))) > LOG_ROTATION_WARN_BYTES:
-        return [f"wiki/log.md has {nbytes} bytes (threshold {LOG_ROTATION_WARN_BYTES})"], 0
+        return [f"wiki/_maintenance/log.md has {nbytes} bytes (threshold {LOG_ROTATION_WARN_BYTES})"], 0
     return [], 0
 
 

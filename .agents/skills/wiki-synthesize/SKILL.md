@@ -5,4 +5,4 @@ description: "Run the wiki synthesis workflow. Use when the user says /wiki-synt
 
 # Wiki Synthesize
 
-Follow `AGENTS.md`, `wiki/domain.md`, and the Synthesize section of `workflows/maintain.md`.
+Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and the Synthesize section of `workflows/maintain.md`.

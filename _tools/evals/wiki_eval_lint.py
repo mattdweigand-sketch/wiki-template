@@ -41,7 +41,7 @@ def _make_mini_wiki(root: Path) -> None:
     _write(root, "_templates/entity.md", "---\ntitle: Template\n---\n# Template\n")
     _write(root, "_meta/raw-buckets.json", json.dumps({"description": "b", "buckets": {"notes": "n"}}))
     _write(root, "wiki/_state/lint-adjudications.json", json.dumps({"accepted_orphans": []}))
-    _write(root, "wiki/domain.md", "---\nstatus: configured\n---\n# Domain\n")
+    _write(root, "wiki/_maintenance/domain.md", "---\nstatus: configured\n---\n# Domain\n")
     raw_bytes = b"The exact quoted sentence from the raw source file appears verbatim here.\n"
     (root / "raw/notes").mkdir(parents=True, exist_ok=True)
     _write(root, "raw/notes/.gitkeep", "")
@@ -86,7 +86,8 @@ def _make_mini_wiki(root: Path) -> None:
         "| [alpha-concept.md](concepts/alpha-concept.md) | Alpha |\n"
         "| [sample-source.md](sources/sample-source.md) | Sample |\n",
     )
-    _write(root, "wiki/log.md", "# Log\n\n## [2026-05-01] ingest | Sample\nDone.\n")
+    _write(root, "wiki/_maintenance/log.md", "# Log\n\n## [2026-05-01] ingest | Sample\nDone.\n")
+    _write(root, "wiki/overview.md", "# Overview\n\n- [Alpha](concepts/alpha-concept.md)\n")
     _write(root, "wiki/glossary.md", "# Glossary\n\n### Term\nStable definition.\n")
 
 
@@ -160,7 +161,9 @@ class LintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _make_mini_wiki(root)
-            _write(root, "wiki/domain.md", "---\nstatus: template\n---\n# Domain\n")
+            _write(root, "wiki/_maintenance/domain.md", "---\nstatus: template\n---\n# Domain\n")
+            _write(root, "wiki/log.md", "# Misplaced log at wiki root\n")
+            _write(root, "wiki/overview.md", "# Overview\n\n- [Broken](concepts/does-not-exist.md)\n")
             _write(root, "CLAUDE.md", "forbidden root file\n")
             (root / "_templates/bad-link.md").symlink_to(root / "_templates/entity.md")
             _write(root, "AGENTS.md", "# Agents\nBroken [a](workflows/ingest.md#missing-anchor) and [b](workflows/missing.md).\n")
@@ -178,10 +181,11 @@ class LintTests(unittest.TestCase):
             t1, _ = self._run_in(root)
             checks = {c for c, _, _ in t1}
             for expected in (
-                "entity-configuration", "repo-structure", "workflow-link", "skill-wrapper",
+                "entity-configuration", "repo-structure", "wiki-structure", "workflow-link", "skill-wrapper",
                 "dangling-link", "citation-tag", "authority-ref-required", "predictive-review-enrollment",
             ):
                 self.assertIn(expected, checks)
+            self.assertTrue(any(p == "wiki/overview.md" for c, p, _ in t1 if c == "workflow-link"))
             self.assertTrue(any(p == "_templates/bad-link.md" and "symlink" in d for c, p, d in t1 if c == "repo-structure"))
 
     def test_source_repo_references_rejects_traversal(self) -> None:
@@ -245,7 +249,7 @@ class LintTests(unittest.TestCase):
             _make_mini_wiki(root)
             _write(
                 root,
-                "wiki/contradictions.md",
+                "wiki/_maintenance/contradictions.md",
                 "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n"
                 "```\n### [Status: open | resolved] Example format\n```\n\n"
                 "## Open\n\n"
@@ -257,7 +261,7 @@ class LintTests(unittest.TestCase):
                 "### [Status: open] Misplaced open item\nStill open.\n",
             )
             t1, _ = self._run_in(root)
-            sec_fails = [d for c, p, d in t1 if c == "contradictions-section" and p == "contradictions.md"]
+            sec_fails = [d for c, p, d in t1 if c == "contradictions-section" and p == "_maintenance/contradictions.md"]
             self.assertEqual(len(sec_fails), 3)
             self.assertTrue(any("resolved" in d and "## Open" in d for d in sec_fails))
             self.assertTrue(any("closed" in d and "## Open" in d for d in sec_fails))
@@ -266,7 +270,7 @@ class LintTests(unittest.TestCase):
             # Properly placed sections with fenced example pass cleanly
             _write(
                 root,
-                "wiki/contradictions.md",
+                "wiki/_maintenance/contradictions.md",
                 "---\ntitle: Contradictions\ntype: contradictions\n---\n# Contradictions\n\n"
                 "```\n### [Status: open | resolved] Example format\n```\n\n"
                 "## Open\n\n"

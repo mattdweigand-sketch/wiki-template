@@ -12,13 +12,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from _fs import load_folder_types, resolve_repo_path
+from _fs import find_meta_path, load_folder_types, resolve_repo_path
 from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markdown_lines, mask_markdown
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "5"
+_SCHEMA_VERSION = "6"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "primer", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -164,7 +164,7 @@ def _extract_sections(parsed: ParsedPage, title: str) -> list[tuple[str, int, in
 def _collect_watched_files(root: Path, folders: dict[str, str]) -> dict[str, tuple[int, int]]:
     watched: dict[str, tuple[int, int]] = {}
     wiki_root = root / "wiki"
-    candidates = [wiki_root / f"{n}.md" for n in ("glossary", *sorted(_SEARCHABLE_META))]
+    candidates = [find_meta_path(wiki_root, n, allow_legacy_root=True) for n in ("glossary", *sorted(_SEARCHABLE_META))]
     for folder in sorted(folders):
         fdir = wiki_root / folder
         if fdir.is_dir() and not fdir.is_symlink():
@@ -219,7 +219,7 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
             fm = parsed.fm or {}
             stem = path.stem
             parts = rel[len("wiki/") :].split("/")
-            is_meta = int(len(parts) == 1)
+            is_meta = int(len(parts) == 1 or parts[0] == "_maintenance")
             folder = "wiki root" if is_meta else parts[0]
             title = fm.get("title", "").strip() or stem
             summary = fm.get("summary", "").strip()
