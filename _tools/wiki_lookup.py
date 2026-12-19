@@ -18,7 +18,7 @@ from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markd
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "6"
+_SCHEMA_VERSION = "7"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "primer", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -220,7 +220,7 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
             stem = path.stem
             parts = rel[len("wiki/") :].split("/")
             is_meta = int(len(parts) == 1 or parts[0] == "_maintenance")
-            folder = "wiki root" if is_meta else parts[0]
+            folder = "wiki root" if len(parts) == 1 else parts[0]
             title = fm.get("title", "").strip() or stem
             summary = fm.get("summary", "").strip()
             freshness = fm.get("authority_freshness", "").strip().casefold()
