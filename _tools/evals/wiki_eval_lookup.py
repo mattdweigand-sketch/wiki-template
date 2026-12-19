@@ -619,6 +619,14 @@ class LookupTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={pass_bench}"], repo_root=root), 0)
 
+            # A second-place page must not silently pass a first-hit benchmark.
+            second = root / "second.json"
+            wrong = "wiki/analyses/old-pricing-draft.md"
+            second.write_text(json.dumps({"queries": [{"query": "Acme's pricing?", "expected": [wrong]}]}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(run_live_benchmark(root, second)["top3"], 1.0)
+                self.assertEqual(main(["--live-bench", "--strict", f"--bench-file={second}"], repo_root=root), 1)
+
             miss_bench = root / "miss-bench.json"
             miss_bench.write_text(
                 json.dumps({
@@ -770,7 +778,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
     ap.add_argument(
         "--strict",
         action="store_true",
-        help="Exit non-zero if any live benchmark query or expected_snippet fails (requires --live-bench)",
+        help="Require an expected first result and all specified excerpts (requires --live-bench)",
     )
     args, rest = ap.parse_known_args(argv)
     if args.bench_file is not None and not args.live_bench:
@@ -788,7 +796,7 @@ def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
         except (OSError, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if args.strict and (stats["misses"] > 0 or stats["snippet_pass"] < stats["snippet_total"]):
+        if args.strict and stats["queries"] and (stats["top1"] != 1.0 or stats["snippet_pass"] < stats["snippet_total"]):
             return 1
         return 0
     return run_unittest(__name__)
