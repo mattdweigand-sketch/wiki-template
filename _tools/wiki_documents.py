@@ -10,7 +10,7 @@ from typing import Any
 from _fs import KEBAB_RE, resolve_repo_path, validate_repo_path
 from wiki_provenance import MANIFEST_PATH, _parse_manifest_bytes
 
-INTENTS = ("auto", "general", "fact", "document", "originals")
+INTENTS = ("auto", "general", "document", "originals")
 
 
 def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]]:
@@ -56,7 +56,7 @@ def resolve_documents(
     """Return exact choices, [] for a missing identifier or None to search by relevance."""
     if intent not in INTENTS:
         raise ValueError(f"unknown query intent: {intent}")
-    if intent in ("general", "fact"):
+    if intent == "general":
         return None
     key = query.strip().casefold()
     # Short titles can name an entire topic. Keep the current owner for ordinary questions.

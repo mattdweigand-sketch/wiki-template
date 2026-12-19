@@ -15,7 +15,6 @@ from typing import Any
 from _fs import find_meta_path, load_folder_types, resolve_repo_path
 from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markdown_lines, mask_markdown
 from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
-from wiki_facts import is_deprecated
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
@@ -194,6 +193,22 @@ def _is_cache_fresh(db_path: Path, watched: dict[str, tuple[int, int]]) -> bool:
         return False
 
 
+def _is_deprecated(parsed: ParsedPage) -> bool:
+    """Check metadata and the first visible lines for a supersession notice."""
+    fm = parsed.fm or {}
+    if fm.get("authority_freshness", "").strip().casefold() == "deprecated":
+        return True
+    if fm.get("summary", "").lstrip("*_ ").casefold().startswith("superseded"):
+        return True
+    for _, _, visible in parsed.evidentiary_line_views():
+        line = visible.replace("\0", " ").strip()
+        if line.lstrip("#>*_- ").casefold().startswith("superseded"):
+            return True
+        if line and not HEADING_RE.match(line):
+            break
+    return False
+
+
 def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[int, int]]) -> None:
     conn.executescript(_SCHEMA_SQL)
     conn.execute("INSERT INTO meta(k, v) VALUES ('schema_version', ?)", (_SCHEMA_VERSION,))
@@ -217,7 +232,7 @@ def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[
         summary = fm.get("summary", "").strip()
         freshness = fm.get("authority_freshness", "").strip().casefold()
         sections = _extract_sections(parsed, title)
-        is_dep = int(is_deprecated(parsed))
+        is_dep = int(_is_deprecated(parsed))
         docs_rows.append((rel, folder, stem, title, freshness, is_meta, int(folder == "sources"), is_dep))
         fts_rows.append((
             rel, stem.replace("-", " "), title,
@@ -272,7 +287,7 @@ def _build_memory_db(root: Path, watched: dict[str, tuple[int, int]]) -> sqlite3
     return conn
 
 
-def _open_db(root: Path, folders: dict[str, str], *, allow_rebuild: bool = True) -> sqlite3.Connection:
+def _open_db(root: Path, folders: dict[str, str], *, allow_rebuild: bool) -> sqlite3.Connection:
     db_path = root / _CACHE_REL
     if db_path.parent.is_symlink() or db_path.is_symlink():
         raise ValueError(f"symlink not permitted for search cache: {_CACHE_REL}")
@@ -542,14 +557,15 @@ def _score_and_rank_docs(
 
 
 def lookup_wiki_query(
-    repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0, intent: str = "auto"
+    repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0,
+    intent: str = "auto", allow_rebuild: bool = True,
 ) -> str:
     """Unified FTS5 search across entity pages and core meta pages."""
     if not query.strip():
         raise ValueError("query lookup requires a nonempty query")
     root = repo_root.resolve()
     folders = _folders(root, folder, limit, offset)
-    conn = _open_db(root, folders)
+    conn = _open_db(root, folders, allow_rebuild=allow_rebuild)
     try:
         exact = resolve_documents(root, conn, query, folder, intent)
         aliases = _load_alias_groups(root)
@@ -579,7 +595,9 @@ def lookup_wiki_query(
         conn.close()
 
 
-def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_RESULTS, offset: int = 0) -> str:
+def lookup_wiki_glossary(
+    repo_root: Path, query: str = "", *, limit: int = MAX_RESULTS, offset: int = 0, allow_rebuild: bool = True,
+) -> str:
     if not 1 <= limit <= MAX_RESULTS or offset < 0:
         raise ValueError(f"limit must be 1..{MAX_RESULTS} and offset must be nonnegative")
     root = repo_root.resolve()
@@ -594,7 +612,7 @@ def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_R
         return _bounded([_header("Glossary matches", 0, offset, 0)])
     groups = _build_term_groups(tokens, _load_alias_groups(root))
     and_expr, or_expr = _groups_to_fts(groups, operator="AND"), _groups_to_fts(groups, operator="OR")
-    conn = _open_db(root, load_folder_types(root))
+    conn = _open_db(root, load_folder_types(root), allow_rebuild=allow_rebuild)
     try:
         sql = "SELECT line_no, section, term, body, bm25(glossary_fts, 0.0, 2.0, 12.0, 1.0) AS score FROM glossary_fts WHERE glossary_fts MATCH ? ORDER BY score"
         rows = _fts_fetchall(conn, sql, [and_expr])
@@ -618,12 +636,12 @@ def lookup_wiki_glossary(repo_root: Path, query: str = "", *, limit: int = MAX_R
         conn.close()
 
 
-def lookup_wiki_backlinks(repo_root: Path, slug: str) -> str:
+def lookup_wiki_backlinks(repo_root: Path, slug: str, *, allow_rebuild: bool = True) -> str:
     clean = Path(slug.strip().removesuffix(".md")).stem
     if not clean:
         raise ValueError("backlinks requires a nonempty page slug")
     root = repo_root.resolve()
-    conn = _open_db(root, load_folder_types(root))
+    conn = _open_db(root, load_folder_types(root), allow_rebuild=allow_rebuild)
     try:
         rows = conn.execute("SELECT src_folder, src_stem FROM links WHERE dst_slug = ? ORDER BY src_folder, src_stem", (clean,)).fetchall()
     finally:
@@ -656,12 +674,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     root = args.repo_root.resolve()
     try:
+        # Ordinary questions can use a fresh cache, but never create or replace it.
         if args.command == "backlinks":
-            res = lookup_wiki_backlinks(root, args.slug)
+            res = lookup_wiki_backlinks(root, args.slug, allow_rebuild=False)
         elif args.command == "glossary":
-            res = lookup_wiki_glossary(root, args.query, limit=args.limit, offset=args.offset)
+            res = lookup_wiki_glossary(root, args.query, limit=args.limit, offset=args.offset, allow_rebuild=False)
         else:
-            res = lookup_wiki_query(root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent)
+            res = lookup_wiki_query(
+                root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent, allow_rebuild=False,
+            )
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     print(res, end="")
