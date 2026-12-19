@@ -141,6 +141,23 @@ class LintTests(unittest.TestCase):
             restored = lint.run_tier1_lint(repo_root=root, provenance_view="restored")[0]
             self.assertFalse(any(code == "stale-path" for code, _, _ in restored))
 
+    def test_meta_citation_syntax_checks_visible_prose_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(root, "wiki/_maintenance/contradictions.md",
+                   "# Contradictions\n## Open\nClaim (source: [[sample-source]], qualifier).\n"
+                   + "Code \x60(source: hidden)\x60.\n<!-- (source: ignored) -->\n")
+            _write(root, "wiki/_maintenance/log.md", "# Log\n\n## [2026-05-01] ingest | Sample\nOld (source: verbal).\n")
+            index = root / "wiki/index.md"
+            index.write_text(index.read_text().replace("Alpha |", "Alpha (source: truncated |"))
+            failures = lint.run_tier1_lint(repo_root=root)[0]
+            self.assertEqual([f for f in failures if f[0] == "citation-tag"], [
+                ("citation-tag", "_maintenance/contradictions.md", "line 3: malformed explicit source citation")
+            ])
+            restored = lint.run_tier1_lint(repo_root=root, provenance_view="restored")[0]
+            self.assertFalse(any(f[0] == "citation-tag" for f in restored))
+
     def test_clean_fixture_and_preloaded_live_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()

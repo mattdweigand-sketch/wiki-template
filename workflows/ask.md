@@ -4,7 +4,7 @@ Default answer contract (`wiki-ask` shortcut). For explicit `wiki-research`, use
 
 ## Load / Skip
 
-- **Load:** named owner page directly, or run `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<keywords>" [--folder <entity-folder>]` (SQLite FTS5 + BM25 + Porter stemming + aliases across entities and core meta pages). Use `glossary --query "<term>"` for unclear terms and `backlinks <slug>` for inbound links. Read matching lines/pages before citing claims.
+- **Load:** named owner page directly, or run `_tools/wiki-run python3 _tools/wiki_lookup.py query --query "<keywords>" [--folder <entity-folder>]` (SQLite FTS5 + BM25 + Porter stemming + aliases across entities and core meta pages). Use `glossary --query "<term>"` for unclear terms and `backlinks <slug>` for inbound links. The longest configured alias takes precedence. A `[partial match]` hit matched only some search terms. Read matching lines/pages before citing claims.
 - **Skip:** unrelated pages, `raw/`, full `wiki/index.md` or `wiki/glossary.md`, schema/filing rules, approval gates, and logging.
 
 ## Answer Contract
@@ -14,7 +14,7 @@ Default answer contract (`wiki-ask` shortcut). For explicit `wiki-research`, use
 3. Cite with `[[page-name]]`, separating sourced facts, inference, contradictions, and gaps. Never call an ordinary answer independently verified.
 4. Return the answer in chat without writing pages or logs unless the user asks to file it or corrects a wiki mistake below.
 5. **Correction and miss loop.** When the user corrects a wrong or stale answer or flags a missed search, fix the owner page’s summary or status, or add a missing alias in `_meta/aliases.json`. Then record and verify the fix. No approval gate applies under `AGENTS.md`.
-   - If `_meta/lookup-benchmark.json` is missing, create it with `{"queries": []}`. If it exists, preserve all entries and other fields.
+   - If `_meta/lookup-benchmark.json` is missing, create it with the first real entry below. If it exists, preserve all entries and other fields.
    - Append one object to `queries` with `mode` (`query` or `glossary`), `query` (the triggering question) and `expected` (a nonempty list of repo paths or glossary terms). For a stale or wrong excerpt, include `expected_snippet` as a nonempty list of stable facts to match.
    - Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict` and `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.
 

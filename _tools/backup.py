@@ -176,8 +176,8 @@ def _stream_sha256(src: IO[bytes], dst: IO[bytes] | None = None) -> tuple[int, s
     return size, digest.hexdigest()
 
 
-def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
-    """Verify zip safety, required coverage, manifest shape, modes, and every member's SHA-256."""
+def check_archive_integrity(archive: Path) -> tuple[dict[str, Any], list[str]]:
+    """Inspect the ZIP and member digests without claiming the wiki can be restored."""
     try:
         with zipfile.ZipFile(archive) as zf:
             manifest, errors, name_set = _validate_structure(zf)
@@ -188,8 +188,20 @@ def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
                     if _stream_sha256(f) != (m["size"], m["sha256"]):
                         errors.append(f"member hash/size mismatch: {m['path']}")
             return manifest, errors
-    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
         return {}, [f"cannot verify archive: {exc}"]
+
+
+def verify_archive(archive: Path) -> tuple[dict[str, Any], list[str]]:
+    """Require both intact bytes and a successful restore before reporting success."""
+    manifest, errors = check_archive_integrity(archive)
+    if not errors:
+        try:
+            with tempfile.TemporaryDirectory(prefix="wiki-verify-") as td:
+                restore_archive(archive, Path(td) / "restored")
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+            errors.append(f"test restore failed: {exc}")
+    return manifest, errors
 
 
 def build_export(repo_root: Path, *, output: Path | None = None, dry_run: bool = False) -> tuple[Path, int, str, str]:
@@ -412,7 +424,9 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--init-rclone-drive", default="", help="Initialize Google Drive rclone remote before upload.")
     ex.add_argument("--rclone-bin", default="rclone")
     ex.add_argument("--receipt-path", type=Path, default=DEFAULT_RECEIPT_REL)
-    sub.add_parser("verify", help="Verify backup archive integrity.").add_argument("archive", type=Path)
+    check = sub.add_parser("check", help="Test export and restore in temporary storage without publishing a backup.")
+    check.add_argument("--repo-root", type=Path, default=Path("."))
+    sub.add_parser("verify", help="Check archive integrity and test a temporary restore.").add_argument("archive", type=Path)
     rs = sub.add_parser("restore", help="Verify and restore archive into an absent directory.")
     rs.add_argument("archive", type=Path)
     rs.add_argument("destination", type=Path)
@@ -444,11 +458,15 @@ def main(argv: list[str] | None = None) -> int:
                 rpath = args.receipt_path if args.receipt_path.is_absolute() else root / args.receipt_path
                 rec = write_receipt(rpath, count_or_bytes, sha, args.upload_target)
                 print(f"Private backup verified: {args.upload_target}\nVerified at: {rec.verified_at}")
+        elif args.command == "check":
+            with tempfile.TemporaryDirectory(prefix="wiki-check-") as td:
+                _, size, _, _ = build_export(args.repo_root, output=Path(td) / "check.zip")
+            print(f"Temporary export and restore passed ({size} bytes).")
         elif args.command == "verify":
             manifest, errs = verify_archive(args.archive)
             if errs:
                 raise BackupError("; ".join(errs))
-            print(f"Backup verified: {args.archive}\nMembers: {len(manifest['members'])}")
+            print(f"Backup verified: {args.archive}\nMembers: {len(manifest['members'])}\nTemporary restore passed.")
         elif args.command == "restore":
             restore_archive(args.archive, args.destination)
             print(f"Wiki restored: {args.destination}")

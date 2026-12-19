@@ -27,7 +27,9 @@ Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a
 
 - **Dry run:** `_tools/wiki-run python3 _tools/backup.py export --dry-run`
 - **Export + upload (only when requested):** `_tools/wiki-run python3 _tools/backup.py export --upload-target <remote>:<path>/wiki-export.zip`
-- **Local export + verify:** `_tools/wiki-run python3 _tools/backup.py export && _tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip`
+- **Temporary recovery test:** `_tools/wiki-run python3 _tools/backup.py check` leaves the saved archive and receipt untouched.
+- **Local export:** `_tools/wiki-run python3 _tools/backup.py export` tests restoration before replacing the local ZIP.
+- **Verify an existing archive:** `_tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip` restores into temporary storage. Older archives keep their original review records.
 - **Status:** `_tools/wiki-run python3 _tools/backup.py status`
 - **Restore (absent destination only):** `_tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip /absent/destination`
 - **Fresh-machine bootstrap:** install `python@3.13`, `ripgrep`, `rclone`, `git`, and `uv` (or `ruff` + `mypy`) -> configure private remote -> clone repo to a temporary bootstrap folder -> download `wiki-export.zip` into `tmp/wiki-export.zip` -> restore to the target folder -> `git config core.hooksPath _tools/hooks && git fetch origin && git merge --ff-only origin/main && _tools/wiki-run python3 _tools/wiki_eval.py`.
@@ -55,9 +57,10 @@ Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_ma
 
 ## Evals
 
-- **Full local:** `_tools/wiki-run python3 _tools/wiki_eval.py` (CI runs `--profile portable` + `ruff check _tools` + `mypy` + `wiki_provenance.py staged`/`ci`).
-- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|tier1>`.
-- **Retrieval benchmark (optional):** `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench [--strict]` (reads `_meta/lookup-benchmark.json` when configured).
+- **Full local and pre-push:** `_tools/wiki-run python3 _tools/wiki_eval.py` runs the regression suites, Tier 1, every citation chain, a temporary backup and restore, and the configured search benchmark. CI runs portable suites, Ruff, mypy and provenance checks.
+- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|tier1|citations|recovery|benchmark>`.
+- **First use.** Once real pages answer a user’s question, create `_meta/lookup-benchmark.json` with a nonempty `queries` list. Use the actual question as `query` and a list of verified repo paths as `expected`. Add stable phrases from the answer as `expected_snippet` when the excerpt matters. Keep the file absent until a real case exists.
+- **Check retrieval.** Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict`. A missing default file reports a skip. Empty or invalid configurations, missing explicit files and failed matches fail the check.
 - When a real tool bug repeats or risks regression, add one focused behavior test that fails before the fix and passes after.
 
 ## Audit Governance Docs

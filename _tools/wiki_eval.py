@@ -19,11 +19,14 @@ SUITES: dict[str, list[str]] = {
     "ops": [sys.executable, "_tools/evals/wiki_eval_ops.py"],
     "lookup": [sys.executable, "_tools/evals/wiki_eval_lookup.py"],
     "tier1": [sys.executable, "_tools/lint.py", "--tier1"],
+    "citations": [sys.executable, "_tools/wiki_evidence.py", "check"],
+    "recovery": [sys.executable, "_tools/backup.py", "check"],
+    "benchmark": [sys.executable, "_tools/evals/wiki_eval_lookup.py", "--live-bench", "--strict"],
 }
 
 FULL_PROFILE = "full"
 PORTABLE_PROFILE = "portable"
-FULL_ONLY = frozenset({"tier1"})
+FULL_ONLY = frozenset({"tier1", "citations", "recovery", "benchmark"})
 
 
 def suite_commands_for_profile(profile: str) -> dict[str, list[str]]:

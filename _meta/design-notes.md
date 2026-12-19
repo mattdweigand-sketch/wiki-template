@@ -63,7 +63,7 @@ Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slu
 | Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run `_tools/wiki_evidence.py` with a hidden calibration plant and independent verifiers. |
 | Approval gate | New `wiki/analyses/` pages, artifact promotions, and synthesis promotions require an exact chat preview and explicit `approve`; Git history is the durable audit log. |
 | Verified backup & restore | `_tools/backup.py` builds/verifies `tmp/wiki-export.zip` with a per-file SHA-256 manifest, optional `rclone` upload (`--upload-target`), `tmp/backup-receipt.json`, and clean restore into an absent destination. |
-| Live evals & CI | `_tools/wiki_eval.py` runs all eval suites in parallel; `_tools/hooks/pre-push` and `.github/workflows/wiki-ci.yml` run `ruff`, `mypy`, provenance checks, and evals. |
+| Live evals & CI | `_tools/hooks/pre-push` runs history checks, Ruff, mypy and the full `_tools/wiki_eval.py` profile. Local checks cover Tier 1, citation chains, a temporary backup restore and the configured search benchmark. CI runs portable evals, Ruff, mypy and provenance checks. |
 
 ## Customization
 
