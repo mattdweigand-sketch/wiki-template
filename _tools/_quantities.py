@@ -12,6 +12,7 @@ _DATES = rf"{_DATE}(?:{_RANGE}{_DATE})?"
 PERIOD = rf"(?:{_DATES}|{_MONTH} +(?:[12]\d|3[01]|0?[1-9])\b|(?:{_MONTH}|Q[1-4])(?: +\d{{4}})?|(?:19|20)\d{{2}})"
 STAMP = re.compile(rf"(?<![\w$£€¥/.-])({PERIOD})(?![\w/-]|[.,]\d)", re.I)
 _DATE_TOKEN = re.compile(_DATE, re.I)
+_MONTH_DAY = re.compile(rf"{_MONTH} +\d{{1,2}}", re.I)
 
 _SMALL = r"(?:one|two|three|four|five|six|seven|eight|nine)"
 _TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
@@ -34,7 +35,8 @@ _RATE = rf"(?:(?: */ *| +per +){_UNIT})+"
 # Monetary amounts take a scale or denomination, not the verb or object after them.
 _CURRENCY = (
     rf"{_PRICE}(?:{_RANGE}{_AMOUNT})?(?: *{_SCALE})?(?: +{_MONEY})?"
-    rf"(?: +(?:deductible|fee)(?= +per ))?(?:{_RATE}| +(?:monthly|annually|weekly|daily))?"
+    rf"(?: +(?:deductible|fee)(?= +per ))?(?:{_RATE}| +(?:monthly|annually|weekly|daily)"
+    rf"| +(?:an?|each|every) +{_UNIT})?"
 )
 _PLAIN = rf"{_AMOUNT}(?:%?{_RANGE}{_AMOUNT})?\+?(?: *%|-{_WORD}| *{_UNIT})?(?:{_RATE})?"
 # Atomic choice prevents a failed boundary from shortening the unit or a range.
@@ -47,6 +49,9 @@ _EXTRA = re.compile(rf"[\d$£€¥₹+−±×÷%<>=^*/·‰≤≥≈~]|\b(?:{_WO
 
 def valid_dates(text: str) -> bool:
     """A date-shaped string must identify a day on the calendar."""
+    # A month and day with no year may refer to a leap year.
+    if _MONTH_DAY.fullmatch(text):
+        text += " 2000"
     previous = None
     for match in _DATE_TOKEN.finditer(text):
         value = match[0].replace(",", "").replace("-", "/")
@@ -79,6 +84,9 @@ def period_matches(stamp: str, period: str) -> bool:
 
 def check_remainder(left: str, right: str) -> None:
     """Reject partial values, arithmetic and unknown attached suffixes."""
+    limit = r"(?:up to|at (?:least|most)|(?:more|less) than|approx(?:imately)?|about|around|roughly|estimated?|maximum|minimum|projected)"
+    if re.search(rf"\b{limit}\s*$", left, re.I) or re.match(rf"[ ,()]*{limit}\b", right, re.I):
+        raise ValueError("preserve the limit or estimate in the label")
     if right and not right[0].isspace() and right[0] not in ",):":
         raise ValueError("unparsed quantity suffix")
     if re.match(r"\s*(?:\([a-zA-Z]{1,6}\)|\(?or\b|plus\b)", right, re.I) or left.strip() in {"-", "–", "—"}:

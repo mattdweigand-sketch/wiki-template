@@ -190,7 +190,7 @@ class FactTests(unittest.TestCase):
             ("Protocol 1.8.4+ in transit.", "Protocol", "1.8.4+"),
             ("Bundle 20–60 seats.", "Bundle", "20–60 seats"),
             ("Refresh every five minutes.", "every", "five minutes"),
-            ("Allowance up to three months.", "Allowance", "three months"),
+            ("Allowance up to three months.", "Allowance up to", "three months"),
             ("Rate is $8.45/share.", "Rate", "$8.45/share"),
             ("Rate is $8.45 per share.", "Rate", "$8.45 per share"),
             ("Award of 4,600 shares.", "Award", "4,600 shares"),
@@ -415,6 +415,82 @@ class FactTests(unittest.TestCase):
             self.write(f"| Event date | 2030-06-14{suffix} |")
             with self.subTest(suffix=suffix), self.assertRaises(ValueError):
                 check_fact(self.root, self.page, "Event date", "2030-06-14")
+
+    def test_amount_needs_the_limit_or_rate(self) -> None:
+        for text in (
+            "Fee up to $10.", "Up to $10 fee.", "Estimated fee $10.", "Fee $10 (estimate).",
+            "Fee $10 a month.", "Fee $10 each month.", "Fee $10 an hour.", "| Fee | $10 (estimated) |",
+            "| Fee | $10 a month |", "Fee $10, approximately.", "Fee $10 maximum.",
+        ):
+            self.write(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Fee", "$10")
+        self.write("Allowance up to three months.")
+        with self.assertRaises(ValueError):
+            check_fact(self.root, self.page, "Allowance", "three months")
+        self.write("Fee up to $10.")
+        self.assertIn("$10", check_fact(self.root, self.page, "Fee up to", "$10"))
+        self.write("Fee $10 a month.")
+        self.assertIn("$10 a month", check_fact(self.root, self.page, "Fee", "$10 a month"))
+
+    def test_do_not_pass_another_subject_to_later_events(self) -> None:
+        for text in (
+            "Aqua reported that Coral billed $40, paid $10.",
+            "Aqua and Coral billed $40, paid $10.",
+            "Aqua billed $40 to Coral, paid $10.",
+        ):
+            self.write(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Paid", "$10", subject="Aqua")
+        self.write("Aqua billed $40, paid $10.")
+        self.assertIn("$10", check_fact(self.root, self.page, "Paid", "$10", subject="Aqua"))
+
+    def test_date_headers_belong_to_an_event(self) -> None:
+        self.write(
+            "| Item | Billed | Paid | Payment date | Billing date |\n"
+            "|---|---|---|---|---|\n"
+            "| Blue | $10 | $15 | 2025-02-03 | 2025-01-30 |\n"
+        )
+        for field, value, date, wrong in (
+            ("Billed", "$10", "2025-01-30", "2025-02-03"),
+            ("Paid", "$15", "2025-02-03", "2025-01-30"),
+        ):
+            with self.subTest(field=field):
+                self.assertIn(value, check_fact(self.root, self.page, field, value, subject="Blue", period=date))
+                with self.assertRaises(ValueError):
+                    check_fact(self.root, self.page, field, value, subject="Blue", period=wrong)
+        self.write("| Payment date | Item | Paid | Billed |\n|---|---|---|---|\n| 2025-02-03 | Blue | $15 | $10 |\n")
+        self.assertIn("$15", check_fact(self.root, self.page, "Paid", "$15", subject="Blue", period="2025-02-03"))
+        with self.assertRaises(ValueError):
+            check_fact(self.root, self.page, "Billed", "$10", subject="Blue", period="2025-02-03")
+        self.write("| Item | Paid |\n|---|---|\n| Blue 2024-01-01 or 2024-02-02 | $10 |\n")
+        for date in ("2024-01-01", "2024-02-02", ""):
+            with self.subTest(date=date), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Paid", "$10", subject="Blue", period=date)
+
+    def test_label_inside_matching_cell_cannot_hide_a_conflict(self) -> None:
+        header = "| Item | Paid |\n|---|---|\n"
+        for other in ("Paid $15", "Paid: $15", "Receipt says $15", "Paid up to $15"):
+            self.write(header + f"| Blue | $10 |\n| Blue | {other} |\n")
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Paid", "$10", subject="Blue")
+        self.write(header + "| Blue | Paid $10 |\n")
+        self.assertIn("$10", check_fact(self.root, self.page, "Paid", "$10", subject="Blue"))
+
+    def test_reject_incomplete_and_impossible_periods(self) -> None:
+        for line, period in (
+            ("Paid $10 on February 31.", "February 31"),
+            ("Paid $10 on April 31.", ""),
+            ("Paid $10 in May through June.", "May"),
+            ("Paid $10 in May to June.", ""),
+            ("May through June paid $10.", "June"),
+            ("| Paid | $10 | Paid February 30 |", ""),
+        ):
+            self.write(line)
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                check_fact(self.root, self.page, "Paid", "$10", period=period)
+        self.write("Paid $10 on February 29.")
+        self.assertIn("$10", check_fact(self.root, self.page, "Paid", "$10", period="February 29"))
 
     def test_live_answers(self) -> None:
         bench = REPO_ROOT / "_meta/lookup-benchmark.json"

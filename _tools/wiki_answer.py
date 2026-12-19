@@ -21,14 +21,20 @@ from wiki_lookup import _load_alias_groups, _open_db, _score_and_rank_docs
 BASES = {"document", "owner", "inference", "mixed", "gap"}
 _FIELDS = {"page", "field", "value", "period", "subject", "historical", "basis", "source", "context"}
 _MONEY = re.compile(r"([+-]?)([$€£¥])(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?")
+_QUALIFIER = re.compile(
+    r"\b(?:up to|at (?:most|least)|below|above|over|under|less than|more than|about|around|"
+    r"approx(?:imate(?:ly)?)?|estimat(?:e|ed)|limit|cap|ceiling|minimum|maximum|"
+    r"per|(?:a|an) (?:day|month|week|year|hour)|daily|monthly|weekly|yearly|if|unless)\b|[~≈<>≤≥]",
+    re.I,
+)
 
 
-def answer_routes(root: Path, query: str) -> dict[str, str]:
+def answer_routes(root: Path, query: str, *, cache: bool = False) -> dict[str, str]:
     """Rank five owners, then follow one authored link. A path is never proof."""
     if not query.strip():
         raise ValueError("empty query")
     root = root.resolve()
-    with closing(_open_db(root, load_folder_types(root))) as db:
+    with closing(_open_db(root, load_folder_types(root), allow_rebuild=cache)) as db:
         docs, _, _ = _score_and_rank_docs(db, query, "", include_meta=True, alias_groups=_load_alias_groups(root))
         rank = {row["rel"]: i for i, row in enumerate(docs)}
         routes = {row["rel"]: "" for row in docs[:5]}
@@ -46,7 +52,7 @@ def passages(root: Path, routes: dict[str, str], field: str) -> list[str]:
     if not field.strip() or not field.isprintable():
         raise ValueError("use a nonempty single-line field")
     hits: list[str] = []
-    with closing(_open_db(root.resolve(), load_folder_types(root))) as db:
+    with closing(_open_db(root.resolve(), load_folder_types(root), allow_rebuild=False)) as db:
         selected = {rel for (rel,) in db.execute(
             "SELECT DISTINCT rel FROM sections_fts WHERE instr(lower(body), lower(?)) > 0", (field,)
         )}
@@ -113,7 +119,7 @@ def _amount(values: list[str], op: str) -> str:
         return f"{'-' if total < 0 else ''}{currency}{abs(total):,.2f}"
 
 
-def _claim(root: Path, routes: dict[str, str], item: dict[str, Any]) -> tuple[str, str]:
+def _claim(root: Path, routes: dict[str, str], item: dict[str, Any], *, calculating: bool) -> tuple[str, str]:
     if not isinstance(item, dict) or item.keys() - _FIELDS or not isinstance(item.get("historical", False), bool):
         raise ValueError("invalid fact keys or historical flag")
     if any(not isinstance(v, str) or not v.isprintable() or not v.strip()
@@ -137,6 +143,8 @@ def _claim(root: Path, routes: dict[str, str], item: dict[str, Any]) -> tuple[st
     proof = check_fact(root, page, item["field"], item["value"], period=item.get("period", ""),
                        historical=item.get("historical", False), subject=item.get("subject", ""))
     first, _, quote = proof.partition("\n")
+    if calculating and _QUALIFIER.search(quote):
+        raise ValueError("qualified amount or rate cannot enter an exact total")
     location = first.split(" [", 1)[0]
     source = item.get("source")
     if source and basis != "document":
@@ -162,7 +170,7 @@ def render_answer(root: Path, routes: dict[str, str], claims: list[dict[str, Any
     """Recheck every cited input. No free-form additions can pass an exact final check."""
     if not claims:
         raise ValueError("provide at least one claim")
-    checked = [_claim(root, routes, item) for item in claims]
+    checked = [_claim(root, routes, item, calculating=bool(operation)) for item in claims]
     lines = [entry for _, entry in checked]
     if operation:
         if any("context" in item for item in claims):

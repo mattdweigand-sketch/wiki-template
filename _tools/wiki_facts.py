@@ -15,7 +15,7 @@ from _wiki_parse import HEADING_RE, ParsedPage
 
 _BEFORE = re.compile(rf"(?<![\w$£€¥])({PERIOD})[,:\s]*(?:at the (?:quoted|stated) *)?$", re.I)
 _AFTER = re.compile(rf"^\s*(?:(?:card )?sale +)?(?:in|on|at|for|during|as of|due)\s+({PERIOD})(?!\w)", re.I)
-_SEPARATOR = re.compile(r"\s*(?:[:,=]|\((?![$£€¥]))?\s*(?:(?:is|was|of|at|on|up to|every)\s+)?", re.I)
+_SEPARATOR = re.compile(r"\s*(?:[:,=]|\((?![$£€¥]))?\s*(?:(?:is|was|of|at|on|every)\s+)?", re.I)
 _CLAUSES = re.compile(r";|(?<!\s)[.!?](?:\s|$)")
 _LINKS = re.compile(r"\[\[.*?\]\]|\]\([^)]*\)|https?://\S+")
 _NEGATED = re.compile(
@@ -24,7 +24,14 @@ _NEGATED = re.compile(
 )
 _STALE = re.compile(r"\b(?:superseded|obsolete|outdated|expired|previously|formerly|replaced|stale|deprecated)\b", re.I)
 _DIVIDER = re.compile(r":?-+:?")
-_TIME_HEADER = re.compile(r"date|as of|period|year|month|quarter|service period|payment date", re.I)
+_TIME_HEADER = re.compile(r"date|as of|period|year|month|quarter|service period", re.I)
+_EVENT_DATES = {
+    "payment date": r"paid|payment",
+    "paid date": r"paid|payment",
+    "billing date": r"billed|billing",
+    "billed date": r"billed|billing",
+    "invoice date": r"invoiced|invoice",
+}
 _NOTES_HEADER = re.compile(r"status|notes?|details?|payment", re.I)
 _DATED_NOTE = re.compile(rf"(?:paid|billed|issued|shipped|dated|as of)(?: on)? +({PERIOD})(?![\w/-])", re.I)
 
@@ -81,10 +88,13 @@ def _period(left: str, right: str) -> tuple[str, str, str]:
     if before and after:
         raise ValueError("multiple time qualifiers")
     if before:
-        return before[1], left[:before.start()], right
+        prefix = left[:before.start()]
+        if re.search(rf"\b{PERIOD}\s*(?:,|and|or|to|through|until|[-–—])\s*$", prefix, re.I):
+            raise ValueError("multiple time qualifiers")
+        return before[1], prefix, right
     if after:
         tail = right[after.end():]
-        if re.match(rf"\s*(?:,|and|or)\s*{PERIOD}\b", tail, re.I):
+        if re.match(rf"\s*(?:,|and|or|to|through|until|[-–—])\s*{PERIOD}\b", tail, re.I):
             raise ValueError("multiple time qualifiers")
         return after[1], left, tail
     return "", left, right
@@ -137,7 +147,13 @@ def _prose(clause: str, anchor: re.Pattern[str], subject: str, period: str, hist
         if not scope or clause[:scope.start()].strip(" -*").casefold() not in {"", "the"}:
             return
         clause = clause[scope.end():]
-    for event in _events(clause):
+    events = _events(clause)
+    for index, event in enumerate(events):
+        if subject and index:
+            # Only a directly attributed event can lend its subject to a later verb.
+            prior = QUANTITY.sub("#", events[index - 1]).strip()
+            if not re.fullmatch(r"(?:(?:billed|paid|charged|refunded|offered|sold) +#|(?:reported +)?# +(?:offered|sold))", prior, re.I):
+                break
         # Formatting can share a line with a label. Keep operator signs intact.
         event = re.sub(r"\*([A-Za-z][^*\d$£€¥]+)\*", r"\1", event)
         labels = list(anchor.finditer(event))
@@ -193,8 +209,11 @@ def _table_value(cell: str, value: str, field: str) -> str | None:
             return first
     if multiple := measured_list(cell, value):
         return multiple
+    cell = re.sub(rf"^{re.escape(field)}(?:\s*[:=]\s*|\s+)", "", cell, count=1, flags=re.I)
     match = QUANTITY.match(cell)
     if not match:
+        if QUANTITY.search(cell):
+            raise ValueError("cannot isolate a quantity in another matching row")
         return None
     suffix = cell[match.end():]
     if not (STAMP.fullmatch(match[0]) and re.fullmatch(r"(?:,| +at) +(?:1[0-2]|0?[1-9]):[0-5]\d +[AP]M", suffix, re.I)):
@@ -255,16 +274,22 @@ def _row(
     if not columns:
         yield from _cell_prose(cells, headers, field, subject, period, historical)
         return
+    if row_stamp and row[row_stamp.end():].strip(" )"):
+        raise ValueError("ambiguous date in the row label")
     if len(columns) > 1 and not all(STAMP.fullmatch(headers[j]) for j in columns):
         raise ValueError("ambiguous table heading")
     for j in columns:
-        stamps = [row_stamp[0]] if row_stamp and j else []
+        stamps = [row_stamp[0]] if row_stamp and j and not (headers and headers[0].casefold() in _EVENT_DATES) else []
         if headers and STAMP.fullmatch(headers[j]):
             stamps.append(headers[j])
-        for k, cell in enumerate(cells[1:], 1):
-            if k == j:
+        for k, cell in enumerate(cells):
+            heading = headers[k] if headers else ""
+            if k == j or (k == 0 and heading.casefold() not in _EVENT_DATES):
                 continue
-            if headers and _TIME_HEADER.fullmatch(headers[k]):
+            event = _EVENT_DATES.get(heading.casefold())
+            if event and not re.search(rf"\b(?:{event})\b", headers[j] + " " + field, re.I):
+                continue
+            if event or _TIME_HEADER.fullmatch(heading):
                 if cell and not STAMP.fullmatch(cell):
                     raise ValueError("unclear row date")
                 stamps.append(cell)

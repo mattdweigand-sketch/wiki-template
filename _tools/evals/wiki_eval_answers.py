@@ -76,6 +76,35 @@ class AnswerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_case(self.root, row | override)
 
+    def test_ordinary_questions_leave_missing_or_stale_cache_alone(self) -> None:
+        cache = self.root / "tmp/wiki-search.sqlite"
+        answer_routes(self.root, "Juniper pump")
+        self.assertFalse(cache.exists())
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_bytes(b"outdated")
+        routes = answer_routes(self.root, "Juniper pump")
+        self.assertTrue(passages(self.root, routes, "Deposit"))
+        self.assertEqual(cache.read_bytes(), b"outdated")
+
+    def test_conditional_amounts_cannot_enter_totals(self) -> None:
+        for clause in ("Deposit up to $10.10", "Deposit $10.10 a month", "Deposit $10.10 (estimate)",
+                       "Deposit $10.10 if shipped", "Estimated Deposit $10.10"):
+            (self.root / self.page).write_text(clause + ".\nRemainder $20.20.\n")
+            with self.subTest(clause=clause), self.assertRaises(ValueError):
+                render_answer(self.root, {self.page: ""}, self.claims, operation="sum")
+        (self.root / self.page).write_text("Deposit up to $10.10.\nRemainder $20.20.\n")
+        bounded = self.claims[0] | {"field": "Deposit up to"}
+        with self.assertRaises(ValueError):
+            render_answer(self.root, {self.page: ""}, [bounded, self.claims[1]], operation="sum")
+
+    def test_live_cases_check_visible_words_and_document_links(self) -> None:
+        row = {"id": "item", "query": "Juniper pump", "page": self.page, "basis": "document", "anchors": ["Deposit"]}
+        (self.root / self.page).write_text("Deposit $10.10. <!-- never shipped -->\n")
+        with self.assertRaises(ValueError):
+            run_case(self.root, row | {"anchors": ["never shipped"]})
+        with self.assertRaises(ValueError):
+            run_case(self.root, row | {"fact": {"field": "Deposit", "value": "$10.10"}})
+
     def test_conditions_stay_attached_to_the_amount(self) -> None:
         (self.root / self.page).write_text("| Delivery | $40 | No payment evidence |\nOther fees after May.\n")
         row = {"page": self.page, "query": "Juniper pump", "id": "item", "basis": "document",
@@ -100,11 +129,11 @@ class AnswerTests(unittest.TestCase):
 def run_case(root: Path, row: dict[str, Any]) -> dict[str, Any]:
     """Test search and literal support separately. Neither test verifies originals."""
     page = row["page"]
-    routes = answer_routes(root, row["query"])
+    routes = answer_routes(root, row["query"], cache=True)
     alternate = False
     if page not in routes and row.get("alternate"):
         alternate = True
-        routes = answer_routes(root, row["alternate"])
+        routes = answer_routes(root, row["alternate"], cache=True)
     if page not in routes:
         raise ValueError("target not reached")
     rel = resolve_repo_path(page, repo_root=root, allowed_prefixes=("wiki",))
@@ -112,7 +141,7 @@ def run_case(root: Path, row: dict[str, Any]) -> dict[str, Any]:
     parsed = ParsedPage(path, path.read_text(encoding="utf-8"))
     if parsed.fm_error:
         raise ValueError("malformed page")
-    lines = [(i, raw.casefold()) for i, raw, visible in parsed.evidentiary_line_views()
+    lines = [(i, visible.casefold()) for i, raw, visible in parsed.evidentiary_line_views()
              if visible.replace("\x00", "").strip() and "~~" not in raw]
     anchors = row["anchors"]
     if not isinstance(anchors, list) or not anchors or row["basis"] not in BASES:
@@ -163,6 +192,11 @@ def run_case(root: Path, row: dict[str, Any]) -> dict[str, Any]:
         else:
             if row.get("abstain"):
                 raise ValueError("unexpected acceptance")
+            claim = dict(fact, page=page, basis=row["basis"])
+            if row["basis"] == "document" and row.get("sources"):
+                claim["source"] = row["sources"][0]
+            rendered = render_answer(root, routes, [claim])
+            render_answer(root, routes, [claim], final=rendered)
             result["check"] = "literal"
             result["citation"] = citation.split(" [", 1)[0]
     return result
