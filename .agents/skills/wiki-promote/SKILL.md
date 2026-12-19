@@ -5,4 +5,4 @@ description: "Run the wiki artifact-promotion router. Use when the user says /wi
 
 # Wiki Promote
 
-Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and the Artifact Promotion section of `workflows/maintain.md`.
+Follow `AGENTS.md` and the Artifact Promotion section of `workflows/maintain.md`.

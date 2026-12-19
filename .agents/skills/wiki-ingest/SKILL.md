@@ -5,4 +5,4 @@ description: "Run the wiki ingest workflow. Use when the user says /wiki-ingest,
 
 # Wiki Ingest
 
-Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and `workflows/ingest.md`.
+Follow `AGENTS.md` and `workflows/ingest.md`.

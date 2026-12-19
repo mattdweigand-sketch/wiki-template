@@ -91,6 +91,12 @@ _RELATED_LABEL_RE = re.compile(r"^-\s+([A-Za-z][A-Za-z ]*?):\s")
 _CONTRADICTION_STATUS_RE = re.compile(r"^###\s+\[Status:\s*([^\]]+?)\s*\]", re.I)
 _MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)")
 _WORKFLOW_REF_RE = re.compile(r"`(workflows/[A-Za-z0-9._/-]+\.md)`")
+# Include literal paths in code spans and command examples that Markdown link checks skip.
+_OPERATIONAL_PATH_RE = re.compile(
+    r"(?<![\w./-])(?:\./)?(?:"
+    r"(?:wiki|workflows|_meta|_templates|_tools|scripts|\.agents)/[\w.-]+(?:/[\w.-]+)*\.(?:md|py|jsonl?)"
+    r"|(?:CONTEXT|REFERENCES|SCHEMA)\.md)(?![\w/-])"
+)
 _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
 
 _ADJ_PAGE_KEYS = ("accepted_orphans", "reviewed_unconsumed_sources", "reviewed_bloated_entities")
@@ -341,7 +347,7 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
     }
 
 
-def _check_workflow_links(repo_root: Path) -> LintFailures:
+def _check_workflow_links(repo_root: Path, *, restored: bool = False) -> LintFailures:
     fails: LintFailures = []
     docs = [
         repo_root / n
@@ -351,6 +357,7 @@ def _check_workflow_links(repo_root: Path) -> LintFailures:
             "_meta/schema.md",
             "_meta/design-notes.md",
             "wiki/overview.md",
+            "wiki/_maintenance/domain.md",
             "wiki/_maintenance/primer.md",
         )
         if (repo_root / n).is_file()
@@ -363,6 +370,14 @@ def _check_workflow_links(repo_root: Path) -> LintFailures:
     for doc in (*docs, *skill_docs):
         rel, text = doc.relative_to(repo_root).as_posix(), doc.read_text(encoding="utf-8")
         parsed = ParsedPage(doc, text)
+        if not restored:
+            for lineno, line in enumerate(text.splitlines(), 1):
+                for ref in _OPERATIONAL_PATH_RE.findall(line):
+                    # Fresh clones create this file on the first search correction.
+                    if ref == "_meta/lookup-benchmark.json" and rel in {"workflows/ask.md", "workflows/maintain.md"}:
+                        continue
+                    if ".." in ref.split("/") or not (repo_root / ref).is_file():
+                        fails.append(("stale-path", rel, f"line {lineno}: {ref}"))
         if doc in skill_docs:
             parsed_skills[doc] = parsed
         for m in _MD_LINK_RE.finditer(parsed.masked.replace("\x00", " ")):
@@ -596,7 +611,7 @@ def run_tier1_lint(
     fails.extend(_check_folder_structure(root, folder_types, allow_legacy_root=allow_legacy_root))
     if provenance_view != "git":
         fails.extend(("raw-tracked", "raw/", i) for i in tracked_raw_issues(root))
-    fails.extend(_check_workflow_links(root))
+    fails.extend(_check_workflow_links(root, restored=allow_legacy_root))
     for name in sorted(META_PAGES):
         if err := read_meta(wiki_root, name, local_meta, allow_legacy_root=allow_legacy_root)[1]:
             mrel = find_meta_path(wiki_root, name, allow_legacy_root=allow_legacy_root).relative_to(root).as_posix()
