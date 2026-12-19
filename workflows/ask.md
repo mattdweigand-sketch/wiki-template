@@ -10,7 +10,7 @@ Use `wiki-ask` for ordinary questions. Use [research](research.md) only on an ex
 ## Answer Contract
 
 1. Read the relevant lines and follow a cited page if needed. A `[partial match]` covers only some terms. Try one alternate query or broaden the folder once. Page with `--offset N`. Report gaps if support is missing.
-2. For a named file or page, search its name alone. Use `--intent document` for short titles and `--intent originals` with a source page path to list registered files. Show ambiguous choices. Never substitute another file. A registered path proves neither availability nor contents. Leave originals closed. Use `--intent general` if a name hides the topic.
+2. For a named file or page, use `--intent document` with the name alone. Use `--intent originals` with a source page path to list registered files. Show ambiguous choices. Never substitute another file. A registered path proves neither availability nor contents. Leave originals closed. Use `--intent general` if a name hides the topic.
 3. Check the subject, date, status, units and limits against the passage, including table headings and notes. Show the math and cite each input. Keep past and planned changes separate from current facts.
 4. Answer in chat with `[[page-name]]` citations. Distinguish records, owner reports, inference and conflicts. A newer date alone cannot settle a conflict. Never claim independent verification. Write only for requested filing or corrections below.
 5. **Correction and miss loop.** When the user corrects a wrong or stale answer or flags a missed search, fix the owner page’s summary or status, or add a missing alias in `_meta/aliases.json`. Then record and verify the fix. No approval gate applies under `AGENTS.md`.
