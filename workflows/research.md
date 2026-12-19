@@ -9,7 +9,7 @@ Use **only** when the user explicitly invokes `wiki-research`, `$wiki-research`,
 
 ## Steps
 
-1. Define the question and narrow the exact page set; expand only for named gaps.
+1. Define the question. Use [the same search](ask.md#choose-the-search) to narrow the page set. Expand only for named gaps. Search and literal checks never replace the independent review below.
 2. Read selected pages, cited source pages, and their raw closure. Note contradictions, unsupported claims, and gaps before drafting.
 3. Build an exact-page evidence sample covering every citation-bearing authored line:
    ```bash

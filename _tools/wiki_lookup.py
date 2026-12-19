@@ -14,11 +14,13 @@ from typing import Any
 
 from _fs import find_meta_path, load_folder_types, resolve_repo_path
 from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markdown_lines, mask_markdown
+from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
+from wiki_facts import is_deprecated
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "7"
+_SCHEMA_VERSION = "8-visible-status"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "primer", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -225,12 +227,7 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
             summary = fm.get("summary", "").strip()
             freshness = fm.get("authority_freshness", "").strip().casefold()
             sections = _extract_sections(parsed, title)
-            first_line = next((ln.strip() for _, _, _, stxt in sections for ln in stxt.splitlines() if ln.strip()), "")
-            is_dep = int(
-                freshness == "deprecated"
-                or summary.casefold().startswith("superseded")
-                or first_line.casefold().startswith("superseded")
-            )
+            is_dep = int(is_deprecated(parsed))
             docs_rows.append((rel, folder, stem, title, freshness, is_meta, int(folder == "sources"), is_dep))
             fts_rows.append((
                 rel, stem.replace("-", " "), title,
@@ -397,7 +394,10 @@ def _select_section_snippets(
             if len(hl_lines) == len(lines):
                 best_idx = max(range(len(hl_lines)), key=lambda i: len(set(_HL_TOKEN_RE.findall(hl_lines[i].casefold()))))
         lead = lines[0]
-        if best_idx > 0 and not lead.startswith(("|", "- ", "* ", "+ ")):
+        # Keep a long table row from hiding the matched value in the next one.
+        if best_idx > 0 and lines[best_idx].startswith("|") and len(lines[best_idx - 1]) + len(lines[best_idx]) >= MAX_EXCERPT_CHARS:
+            snippet = lines[best_idx]
+        elif best_idx > 0 and not lead.startswith(("|", "- ", "* ", "+ ")):
             lead_part = lead if len(lead) <= 260 else lead[:258].rstrip() + " …"
             tail_part = " ".join(lines[best_idx : min(len(lines), best_idx + 2)])
             sep = " … " if (best_idx > 1 and not lead_part.endswith("…")) else " "
@@ -461,20 +461,37 @@ def _score_and_rank_docs(
 
     cand_rels = {row[0] for row in raw_rows}
     hdr_hits: dict[str, int] = {}
+    purpose_hits: dict[str, int] = {}
     for g_expr in group_exprs:
         for (matched_rel,) in _fts_fetchall(conn, rel_sql, [f"{{stem title aliases}}: {g_expr}", *base_params]):
             if matched_rel in cand_rels:
                 hdr_hits[matched_rel] = hdr_hits.get(matched_rel, 0) + 1
+        if len(groups) >= 3:
+            for (matched_rel,) in _fts_fetchall(conn, rel_sql, [f"use_cases: {g_expr}", *base_params]):
+                if matched_rel in cand_rels:
+                    purpose_hits[matched_rel] = purpose_hits.get(matched_rel, 0) + 1
 
     norm_q = " ".join(tokens)
     expanded_tokens = {tok for g in groups for m in g for tok in _TOKEN_RE.findall(m.casefold())}
     n_groups = len(groups)
+    # Short titles can also name a topic covered by a current owner.
+    short_topic = n_groups == 2 and any(
+        freshness == "current-state" and not (is_meta or is_source or is_dep)
+        for _, _, _, _, freshness, is_meta, is_source, is_dep, _ in and_rows
+    )
     scored: list[tuple[float, dict[str, Any]]] = []
     for rel, fld, stem, title, freshness, is_meta, is_source, is_dep, raw_bm25 in raw_rows:
         score = max(0.01, -float(raw_bm25))
+        matched_groups = n_groups
         if group_hits is not None:
-            cov = (n_groups if rel in and_rels else max(1, group_hits.get(rel, 1))) / n_groups
+            if rel not in and_rels:
+                matched_groups = max(1, group_hits.get(rel, 1))
+            cov = matched_groups / n_groups
             score *= 0.15 + 0.85 * (cov * cov)
+        # For longer questions, favor a page whose stated purpose covers
+        # every matched concept over scattered mentions in the body.
+        if matched_groups >= 2 and purpose_hits.get(rel) == matched_groups:
+            score *= 1.5
         stem_tokens = _TOKEN_RE.findall(stem.casefold())
         title_tokens = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", title.casefold()))
         hh = hdr_hits.get(rel, 0)
@@ -495,42 +512,51 @@ def _score_and_rank_docs(
         if is_dep:
             score *= 0.70 if (hdr_coverage >= 0.5 or stem_covered) else 0.22
         if is_source and not folder:
-            score *= 0.42
+            if is_dep or n_groups < 2 or short_topic or query.strip().casefold() != title.strip().casefold():
+                score *= 0.42
         elif not is_dep:
             if is_meta:
                 score *= 1.15
             elif freshness == "current-state":
                 score *= 1.25
-        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title, "partial": rel not in and_rels}))
+        scored.append((score, {"rel": rel, "folder": fld, "stem": stem, "title": title, "historical": bool(is_dep), "partial": rel not in and_rels}))
 
     scored.sort(key=lambda item: (-item[0], item[1]["rel"]))
     return [item for _, item in scored], used_partial, groups
 
 
 def lookup_wiki_query(
-    repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0
+    repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0, intent: str = "auto"
 ) -> str:
     """Unified FTS5 search across entity pages and core meta pages."""
-    if not _tokenize(query, drop_stopwords=False):
+    if not query.strip():
         raise ValueError("query lookup requires a nonempty query")
     root = repo_root.resolve()
     folders = _folders(root, folder, limit, offset)
     conn = _open_db(root, folders)
     try:
-        docs, used_partial, groups = _score_and_rank_docs(
-            conn, query, folder, include_meta=not bool(folder), alias_groups=_load_alias_groups(root)
-        )
+        exact = resolve_documents(root, conn, query, folder, intent)
+        aliases = _load_alias_groups(root)
+        if exact is None:
+            scope = folder or ("sources" if intent == "document" else "")
+            docs, used_partial, groups = _score_and_rank_docs(
+                conn, query, scope, include_meta=not bool(scope), alias_groups=aliases
+            )
+        else:
+            docs, used_partial = exact, False
+            groups = _build_term_groups(_tokenize(query), aliases)
         selected = docs[offset : offset + limit]
         snippets = _select_section_snippets(conn, selected, groups)
         lines = [
             _header("Matching pages", len(docs), offset, len(selected)),
+            document_notice(len(docs), intent) if exact is not None else
             "Ranked via BM25+Porter FTS5 (entity & current-state owners prioritized over sources/deprecated).",
         ]
         if used_partial and selected:
             lines.append("No page matched all query terms. Showing closest partial matches.")
         for doc in selected:
             st, en, heading, snippet = snippets[doc["rel"]]
-            marker = " [partial match]" if doc["partial"] else ""
+            marker = document_marker(doc) + (" [partial match]" if doc["partial"] else "")
             lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}{marker}\n  {snippet}")
         return _bounded(lines)
     finally:
@@ -604,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
         c.add_argument("--query", required=name == "query", default="")
         if name == "query":
             c.add_argument("--folder", default="")
+            c.add_argument("--intent", choices=INTENTS, default="auto")
         c.add_argument("--limit", type=int, default=MAX_RESULTS)
         c.add_argument("--offset", type=int, default=0)
         c.add_argument("--repo-root", type=Path, default=Path.cwd())
@@ -618,7 +645,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "glossary":
             res = lookup_wiki_glossary(root, args.query, limit=args.limit, offset=args.offset)
         else:
-            res = lookup_wiki_query(root, args.query, args.folder, limit=args.limit, offset=args.offset)
+            res = lookup_wiki_query(root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent)
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     print(res, end="")

@@ -57,10 +57,10 @@ Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_ma
 
 ## Evals
 
-- **Full local and pre-push:** `_tools/wiki-run python3 _tools/wiki_eval.py` runs the regression suites, Tier 1, every citation chain, a temporary backup and restore, and the configured search benchmark. CI runs portable suites, Ruff, mypy and provenance checks.
-- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|tier1|citations|recovery|benchmark>`.
-- **First use.** Once real pages answer a user’s question, create `_meta/lookup-benchmark.json` with a nonempty `queries` list. Use the actual question as `query` and a list of verified repo paths as `expected`. Add stable phrases from the answer as `expected_snippet` when the excerpt matters. Keep the file absent until a real case exists.
-- **Check retrieval.** Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict`. A missing default file reports a skip. Empty or invalid configurations, missing explicit files and failed matches fail the check.
+- **Full local and pre-push:** `_tools/wiki-run python3 _tools/wiki_eval.py` runs the regression suites, Tier 1, every citation chain, a temporary backup and restore, the configured search benchmark, and every indexed page name and registered file identifier. The document sweep skips an empty wiki. CI runs portable suites, Ruff, mypy and provenance checks.
+- **Single suite:** `_tools/wiki-run python3 _tools/wiki_eval.py --suite <parse|lint|evidence|provenance|backup|ops|lookup|documents|facts|document_live|tier1|citations|recovery|benchmark>`.
+- **First use.** Once real pages answer a user’s question, create `_meta/lookup-benchmark.json` with a nonempty `queries` list. Use the actual question as `query` and a list of verified repo paths as `expected`. Add stable phrases from the answer as `expected_snippet` when the excerpt matters. For a number or date, add `"expected_fact": {"field": "<label>", "snippet": 0}` to the query. The zero-based index points to the complete literal in `expected_snippet`. Add `period` and `historical` when applicable. Keep the file absent until a real case exists.
+- **Check retrieval.** Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict`. A missing default file reports a skip. Configured questions must return an expected first hit and every required excerpt. Empty or invalid configurations and missing explicit files fail the check.
 - When a real tool bug repeats or risks regression, add one focused behavior test that fails before the fix and passes after.
 
 ## Audit Governance Docs
