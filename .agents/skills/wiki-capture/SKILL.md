@@ -5,4 +5,4 @@ description: "Run the wiki first-person capture workflow. Use when the user says
 
 # Wiki Capture
 
-Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and `workflows/capture.md`.
+Follow `AGENTS.md` and `workflows/capture.md`.

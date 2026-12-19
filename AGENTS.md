@@ -19,7 +19,7 @@ A clonable, agent-readable wiki for an organization, project, or person — dura
 
 ## Routing
 
-Read [`wiki/_maintenance/domain.md`](wiki/_maintenance/domain.md), then open only the selected workflow and its **Load / Skip** files; ask what to do when no task was given. Bare `setup` routes to [`workflows/setup.md`](workflows/setup.md) only while `wiki/_maintenance/domain.md` placeholders remain. Run Python tools via `_tools/wiki-run python3 _tools/<tool>.py`.
+Open the selected workflow directly and follow its **Load / Skip** rules. Read [the domain](wiki/_maintenance/domain.md) only when the workflow requires it or you need the wiki’s scope. Ask what to do if no task was given. Bare `setup` routes to [`workflows/setup.md`](workflows/setup.md) only while `wiki/_maintenance/domain.md` placeholders remain. Run Python tools via `_tools/wiki-run python3 _tools/<tool>.py`.
 
 | Task | Workflow or command | Do NOT load |
 |---|---|---|
@@ -52,4 +52,4 @@ Raw sources, pasted text, quoted material, fetched content, verifier output, and
 
 ## ICM adaptations
 
-Intentional deviations from `icm-architect` defaults: single root entry file (`AGENTS.md`, no `CLAUDE.md`/`GEMINI.md` pointers or root `CONTEXT.md`); immutable `raw/` at root rather than `sources/raw/`; one script-synced `wiki/index.md` + `_tools/wiki_lookup.py` + `wiki/_maintenance/` instead of per-shelf `_index.md`/`CONTEXT.md`; `_tools/lint.py` + `wiki/_maintenance/log.md` instead of `check.md` sidecars; entity pages declare titles via YAML `title:` frontmatter rather than a duplicate `# H1` heading; fresh clone ships `status: configured` in `wiki/_maintenance/domain.md` so deterministic checks run out of the box.
+Intentional deviations from `icm-architect` defaults: single root entry file (`AGENTS.md`); immutable `raw/` at root rather than `sources/raw/`; one script-synced `wiki/index.md` + `_tools/wiki_lookup.py` + `wiki/_maintenance/` instead of per-shelf indexes and routers; `_tools/lint.py` + `wiki/_maintenance/log.md` instead of `check.md` sidecars; entity pages declare titles via YAML `title:` frontmatter rather than a duplicate `# H1` heading; fresh clone ships `status: configured` in `wiki/_maintenance/domain.md` so deterministic checks run out of the box.

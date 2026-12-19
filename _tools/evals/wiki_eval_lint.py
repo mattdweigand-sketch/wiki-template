@@ -108,6 +108,39 @@ class LintTests(unittest.TestCase):
         self.assertEqual(Path.cwd(), before_cwd)
         return t1, t2
 
+    def test_optional_benchmark_path_in_fresh_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            for name in ("ask", "maintain"):
+                _write(root, f"workflows/{name}.md", "Optional `_meta/lookup-benchmark.json`.\n")
+            self.assertEqual(lint._check_workflow_links(root), [])
+            _write(root, "workflows/ask.md", "Read `_meta/lookup-benchmarks.json`.\n")
+            self.assertIn(("stale-path", "workflows/ask.md", "line 1: _meta/lookup-benchmarks.json"), lint._check_workflow_links(root))
+
+    def test_stale_operational_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(root, "README.md", "Use `wiki/log.md` and CONTEXT.md.\n")
+            _write(root, "workflows/ask.md", "Read workflows/research/CONTEXT.md and `_tools/old.py`.\n")
+            _write(root, "wiki/_maintenance/primer.md", "Read `wiki/_maintenance/domain.md`.\n")
+            _write(root, "wiki/_archive/history.md", "Formerly `wiki/log.md`.\n")
+            _write(root, "wiki/_maintenance/log.md", "Formerly `wiki/log.md`.\n")
+            _write(root, "wiki/_maintenance/synthesis.md", "Formerly `wiki/primer.md`.\n")
+            fails = lint.run_tier1_lint(repo_root=root)[0]
+            self.assertEqual(
+                sorted((doc, msg) for code, doc, msg in fails if code == "stale-path"),
+                [
+                    ("README.md", "line 1: CONTEXT.md"),
+                    ("README.md", "line 1: wiki/log.md"),
+                    ("workflows/ask.md", "line 1: _tools/old.py"),
+                    ("workflows/ask.md", "line 1: workflows/research/CONTEXT.md"),
+                ],
+            )
+            restored = lint.run_tier1_lint(repo_root=root, provenance_view="restored")[0]
+            self.assertFalse(any(code == "stale-path" for code, _, _ in restored))
+
     def test_clean_fixture_and_preloaded_live_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()

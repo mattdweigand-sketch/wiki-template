@@ -13,7 +13,10 @@ Default answer contract (`wiki-ask` shortcut). For explicit `wiki-research`, use
 2. Respect owner pages, dates, authority, confidence, qualifications, and contradictions. Keep future changes separate from active facts and superseded claims as dated history; a newer date alone never resolves a conflict.
 3. Cite with `[[page-name]]`, separating sourced facts, inference, contradictions, and gaps. Never call an ordinary answer independently verified.
 4. Return the answer in chat without writing pages or logs unless the user asks to file it or corrects a wiki mistake below.
-5. **Correction & miss loop:** Whenever the user corrects a wrong or stale answer or flags a missed search, fix the root cause (update the owner page's opening summary / status or add a missing alias in `_meta/aliases.json`), automatically append the triggering question with `expected` (and durable factual anchors in `expected_snippet`—entity, status, or key figure, avoiding brittle date formatting—if a stale or wrong excerpt was returned) to `_meta/lookup-benchmark.json`, and run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict` plus `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint` to verify. (Not approval-gated under `AGENTS.md`.)
+5. **Correction and miss loop.** When the user corrects a wrong or stale answer or flags a missed search, fix the owner page’s summary or status, or add a missing alias in `_meta/aliases.json`. Then record and verify the fix. No approval gate applies under `AGENTS.md`.
+   - If `_meta/lookup-benchmark.json` is missing, create it with `{"queries": []}`. If it exists, preserve all entries and other fields.
+   - Append one object to `queries` with `mode` (`query` or `glossary`), `query` (the triggering question) and `expected` (a nonempty list of repo paths or glossary terms). For a stale or wrong excerpt, include `expected_snippet` as a nonempty list of stable facts to match.
+   - Run `_tools/wiki-run python3 _tools/evals/wiki_eval_lookup.py --live-bench --strict` and `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.
 
 ## Analysis Capture
 

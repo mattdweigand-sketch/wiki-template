@@ -5,4 +5,4 @@ description: "Run the wiki export workflow. Use when the user says /wiki-export,
 
 # Wiki Export
 
-Follow `AGENTS.md`, `wiki/_maintenance/domain.md`, and the Export & Restore section of `workflows/maintain.md`.
+Follow `AGENTS.md` and the Export & Restore section of `workflows/maintain.md`.
