@@ -10,32 +10,24 @@ from pathlib import Path
 from eval_lib import REPO_ROOT
 from _fs import find_meta_path, load_json, resolve_repo_path
 from _wiki_parse import ParsedPage, get_entity_pages
+from wiki_documents import is_document_path
 from wiki_lookup import _SEARCHABLE_META, lookup_wiki_query
 
 # The visible result must identify both the owning wiki page and the original.
 type Target = tuple[str, str]
-type Query = tuple[str, str]
-type Cases = dict[str, dict[Query, str]]
+type Cases = dict[str, dict[str, str]]
 
 
-def _inventory(root: Path) -> tuple[Cases, dict[Query, set[Target]]]:
+def _inventory(root: Path) -> tuple[Cases, dict[str, set[Target]]]:
     cases: Cases = defaultdict(dict)
-    targets: dict[Query, set[Target]] = defaultdict(set)
+    targets: dict[str, set[Target]] = defaultdict(set)
 
     def add(kind: str, query: str, page: str, raw: str = "", *, meta: bool = False) -> None:
         key = query.casefold()
-        short_title = kind == "page title" and len(query.split()) < 3
-        explicit = (
-            short_title
-            or (kind == "page slug" and "-" not in query)
-            or (kind == "original filename" and not Path(query).suffix)
-        )
         # Searchable meta pages can collide, but never create cases for an empty template.
         if not meta:
-            cases[kind][key, "document" if explicit else "auto"] = query
-        targets[key, "document"].add((page, raw))
-        if not short_title:
-            targets[key, "auto"].add((page, raw))
+            cases[kind][key] = query
+        targets[key].add((page, raw))
 
     def add_page(path: Path, *, meta: bool) -> None:
         page = resolve_repo_path(path.relative_to(root).as_posix(), repo_root=root, allowed_prefixes=("wiki",))
@@ -44,7 +36,9 @@ def _inventory(root: Path) -> tuple[Cases, dict[Query, set[Target]]]:
         add("page filename", path.name, page, meta=meta)
         add("page slug", path.stem, page, meta=meta)
         title = (parsed.fm or {}).get("title", "").strip() or path.stem
-        add("page title", title, page, meta=meta)
+        # A path always identifies the file, even if another page uses it as a title.
+        if not is_document_path(title.casefold()):
+            add("page title", title, page, meta=meta)
 
     for path in get_entity_pages(root / "wiki"):
         add_page(path, meta=False)
@@ -95,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             selected = [(key, q) for key, q in queries.items() if (len(targets[key]) > 1) == ambiguous]
             if not selected:
                 continue
-            misses = [i for i, (key, q) in enumerate(selected, 1) if not _check(root, q, key[1], targets[key])]
+            misses = [i for i, (key, q) in enumerate(selected, 1) if not _check(root, q, "document", targets[key])]
             label = "ambiguous" if ambiguous else "unique"
             print(f"{kind} ({label}) {len(selected) - len(misses)}/{len(selected)}")
             if misses:

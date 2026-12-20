@@ -559,7 +559,7 @@ def _score_and_rank_docs(
 
 def lookup_wiki_query(
     repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0,
-    intent: str = "auto", allow_rebuild: bool = True,
+    intent: str = "general", allow_rebuild: bool = True,
 ) -> str:
     """Unified FTS5 search across entity pages and core meta pages."""
     if not query.strip():
@@ -571,9 +571,8 @@ def lookup_wiki_query(
         exact = resolve_documents(root, conn, query, folder, intent)
         aliases = _load_alias_groups(root)
         if exact is None:
-            scope = folder or ("sources" if intent == "document" else "")
             docs, used_partial, groups = _score_and_rank_docs(
-                conn, query, scope, include_meta=not bool(scope), alias_groups=aliases
+                conn, query, folder, include_meta=not bool(folder), alias_groups=aliases
             )
         else:
             docs, used_partial = exact, False
@@ -666,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
         c.add_argument("--query", required=name == "query", default="")
         if name == "query":
             c.add_argument("--folder", default="")
-            c.add_argument("--intent", choices=INTENTS, default="auto")
+            c.add_argument("--intent", choices=INTENTS, default="general")
         c.add_argument("--limit", type=int, default=MAX_RESULTS)
         c.add_argument("--offset", type=int, default=0)
         c.add_argument("--repo-root", type=Path, default=Path.cwd())

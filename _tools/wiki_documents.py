@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -50,35 +49,27 @@ def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]
     return found
 
 
+def is_document_path(key: str) -> bool:
+    return key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
+
+
 def resolve_documents(
     root: Path, conn: sqlite3.Connection, query: str, folder: str, intent: str,
 ) -> list[dict[str, Any]] | None:
-    """Return exact choices, [] for a missing identifier or None to search by relevance."""
+    """Return strict exact matches for document/originals intents, or None for ranked search."""
     if intent not in INTENTS:
         raise ValueError(f"unknown query intent: {intent}")
-    if intent == "general":
+    if intent in ("auto", "general"):
         return None
     key = query.strip().casefold()
-    # Short titles can name an entire topic. Keep the current owner for ordinary questions.
-    title_ok = intent == "document" or len(key.split()) >= 3
-    path_like = key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
-    # A dotted term at the end of a question need not be a filename.
-    # Still look for exact matches before considering a ranked fallback.
-    suffix = bool(re.search(r"\.[a-z][a-z0-9]{0,11}$", key))
-    file_like = suffix and (
-        intent == "document" or len(key.split()) == 1
-        or bool(re.search(r"\.(?:pdf|md|docx?|pptx?|xlsx?|csv|txt|rtf|eml|png|jpe?g|heic|zip)$", key))
-    )
-    slug_like = "-" in key and bool(KEBAB_RE.fullmatch(key))
-    if intent == "auto" and not (title_ok or path_like or "." in key or slug_like):
-        return None
+    path_like = is_document_path(key)
     owner = ""
     if intent == "originals":
         owner = key.removeprefix("wiki/sources/").removesuffix(".md")
         if not KEBAB_RE.fullmatch(owner) or folder not in ("", "sources"):
             return []
     originals = [] if folder not in ("", "sources") else _originals(root, key, owner=owner)
-    wanted = {owner for owner, _ in originals}
+    wanted = {src for src, _ in originals}
     pages: dict[str, dict[str, Any]] = {}
     hits: list[dict[str, Any]] = []
     rows = conn.cursor()
@@ -86,8 +77,9 @@ def resolve_documents(
     for row in rows.execute("SELECT * FROM docs WHERE ? = '' OR folder = ?", (folder, folder)):
         rel = row["rel"]
         name = rel.rsplit("/", 1)[-1].casefold()
-        exact = key in (rel.casefold(), name, row["stem"].casefold()) or (
-            title_ok and not path_like and key == row["title"].casefold()
+        exact = not owner and (
+            key in (rel.casefold(), name, row["stem"].casefold())
+            or (not path_like and key == row["title"].casefold())
         )
         if not exact and rel not in wanted:
             continue
@@ -96,23 +88,24 @@ def resolve_documents(
         page["is_source"] = bool(row["is_source"])
         page["is_meta"] = bool(row["is_meta"])
         pages[rel] = page
-        if exact and not owner:
+        if exact:
             hits.append(page)
     for source, path in originals:
         if source not in pages:
             raise ValueError(f"missing registered owner: {source}")
         hits.append({**pages[source], "raw_path": path})
-    if hits or path_like or file_like or owner or (intent == "document" and slug_like):
-        return sorted(hits, key=lambda h: (bool(h["raw_path"]), h["historical"], h["rel"], h["raw_path"]))
-    return None
+    return sorted(hits, key=lambda h: (bool(h["raw_path"]), h["historical"], h["rel"], h["raw_path"] or ""))
 
 
-def document_notice(count: int, intent: str = "auto") -> str:
+def document_notice(count: int, intent: str = "document") -> str:
     if intent == "originals":
         return "Registered originals for this source." if count else "No registered originals found."
-    guidance = " Use --intent originals with a source page path to list its files." if intent == "document" else ""
     if not count:
-        return "No exact document found."
+        return (
+            "No exact document found. For a partial title or topic, try a ranked "
+            "--intent general query across all shelves (omit --folder)."
+        )
+    guidance = " Use --intent originals with a source page path to list its files."
     if count > 1:
         return "Ambiguous document name. Choose a full path." + guidance
     return "Exact document match." + guidance

@@ -4,14 +4,14 @@ Use `wiki-ask` for ordinary questions. Use [research](research.md) only on an ex
 
 ## Load / Skip
 
-- **Load** the named owner page or run `_tools/wiki-run python3 -B _tools/wiki_lookup.py query --query "<keywords>" [--folder <entity-folder>]`. The longest alias wins. Use `glossary --query "<term>"` for unclear terms and `backlinks <slug>` for inbound links.
+- **Load** the named owner page or run `_tools/wiki-run python3 -B _tools/wiki_lookup.py query --query "<keywords>" [--folder <entity-folder>]`. Ordinary `query` (default, `--intent general`, or legacy `--intent auto`) is always ranked and never scans the raw registry. The longest alias wins. Use `glossary --query "<term>"` for unclear terms and `backlinks <slug>` for inbound links.
 - Search refreshes the local index only when needed. For a request that forbids writes, add `--no-rebuild` before `query`, `glossary` or `backlinks` and keep `-B`.
 - **Skip** unrelated pages, `raw/`, full indexes and glossaries, filing rules and logging.
 
 ## Answer Contract
 
 1. Read the relevant lines and follow a cited page if needed. A `[partial match]` covers only some terms. Try one alternate query or broaden the folder once. Page with `--offset N`. Report gaps if support is missing.
-2. For a named file or page, use `--intent document` with the name alone. Use `--intent originals` with a source page path to list registered files. Show ambiguous choices. Never substitute another file. A registered path proves neither availability nor contents. Leave originals closed. Use `--intent general` if a name hides the topic.
+2. For a named file or page, extract the name or path yourself and run `--intent document --query "<name>"` with the name alone (honoring `--folder` when scoped). Use `--intent originals` with a source page path to list registered files. Show ambiguous choices and never silently substitute another file. On a miss for a partial title or when a name hides the topic, try one ranked `--intent general` fallback across all shelves (omit `--folder`). Read and cite the supporting passages: a topic hit is not proof of a named file, a miss is not proof of absence, and a registered path proves neither availability nor contents. Leave originals closed.
 3. Check the subject, date, status, units and limits against the passage, including table headings and notes. Show the math and cite each input. Keep past and planned changes separate from current facts.
 4. Answer in chat with `[[page-name]]` citations. Distinguish records, owner reports, inference and conflicts. A newer date alone cannot settle a conflict. Never claim independent verification. Write only for requested filing or corrections below.
 5. **Correction and miss loop.** When the user corrects a wrong or stale answer or flags a missed search, fix the owner page’s summary or status, or add a missing alias in `_meta/aliases.json`. Then record and verify the fix. No approval gate applies under `AGENTS.md`.

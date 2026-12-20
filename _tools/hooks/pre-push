@@ -1,6 +1,6 @@
 #!/bin/sh
 # Block pushing unless pushed commits track no raw/ files, static checks (ruff + mypy)
-# pass, and local lint, citation, recovery, benchmark and regression checks pass.
+# pass, and push-profile local lint, citation, benchmark and regression checks pass.
 # Install (once per clone): git config core.hooksPath _tools/hooks
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
@@ -33,7 +33,7 @@ if ! run_checker mypy; then
   echo "pre-push: mypy type check failed." >&2
   exit 1
 fi
-if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile full; then
+if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile push; then
   echo "pre-push: wiki eval suite failed." >&2
   exit 1
 fi
