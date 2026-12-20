@@ -52,13 +52,13 @@ Use this workflow only when the user explicitly requests connection help or acce
 
 ## Private Off-Device Backup
 
-1. Ask for the exact private rclone target, such as `gdrive:wiki-exports/wiki-export.zip`. Do not persist the target in a tracked file.
+1. Ask for the exact private rclone target dedicated to this wiki. Replace the placeholders below with the approved target and matching remote name. Do not persist the target in a tracked file.
 2. Confirm that `rclone` is installed. A first Google Drive connection may use the repository's explicit initializer:
 
    ```bash
    _tools/wiki-run python3 _tools/backup.py export \
-     --upload-target gdrive:wiki-exports/wiki-export.zip \
-     --init-rclone-drive gdrive
+     --upload-target '<remote>:<private-path>/wiki-export.zip' \
+     --init-rclone-drive '<remote>'
    ```
 
    The browser or terminal authentication writes to the user's local rclone configuration, not this repository. Other providers use an existing rclone remote configured outside the wiki.
@@ -67,7 +67,7 @@ Use this workflow only when the user explicitly requests connection help or acce
 
    ```bash
    _tools/wiki-run python3 _tools/backup.py export \
-     --upload-target <remote>:<private-path>/wiki-export.zip
+     --upload-target '<remote>:<private-path>/wiki-export.zip'
    ```
 
 5. Require the export command's remote size and checksum verification to pass. Then run `_tools/wiki-run python3 _tools/backup.py status`. Report the archive path, exact approved target, receipt state, and any failure. A local archive without a verified receipt is not proof of an off-device backup.

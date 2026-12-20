@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -94,6 +95,18 @@ def _replace_reviews(archive: Path, output: Path, payload: bytes) -> None:
 
 
 class BackupTests(unittest.TestCase):
+    def test_wiki_export_default_uses_a_private_target_placeholder(self) -> None:
+        prefix = "_tools/wiki-run python3 _tools/backup.py export"
+        for path in (".agents/skills/wiki-export/SKILL.md", "workflows/maintain.md"):
+            with self.subTest(path=path):
+                text = (REPO_ROOT / path).read_text(encoding="utf-8")
+                commands = [part for part in text.split("`") if part.startswith(prefix)]
+                self.assertTrue(commands, "Missing default export command")
+                self.assertEqual(
+                    shlex.split(commands[0]),
+                    [*prefix.split(), "--upload-target", "<remote>:<private-path>/wiki-export.zip"],
+                )
+
     def test_retired_reviews_are_restore_only_and_byte_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td).resolve()

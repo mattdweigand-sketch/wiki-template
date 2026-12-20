@@ -25,10 +25,12 @@ Load `wiki/_maintenance/synthesis.md`, `_tools/wiki-run python3 _tools/lint.py` 
 
 Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a new private remote). Backup ZIP includes gitignored `raw/`, `deliverables/`, `.git/`, and `BACKUP-MANIFEST.json` (SHA-256 verified; symlinks refused). Require explicit confirmation that any upload destination is private, never persist targets/credentials in tracked files, and never log exports in `wiki/_maintenance/log.md`.
 
-- **Dry run:** `_tools/wiki-run python3 _tools/backup.py export --dry-run`
-- **Export + upload (only when requested):** `_tools/wiki-run python3 _tools/backup.py export --upload-target <remote>:<path>/wiki-export.zip`
+Running `wiki-export` or asking to export or back up this wiki requests a verified upload by default. Use only the exact destination the user confirmed as private for this wiki. If missing or unclear, ask for the private target. Never infer it from a configured remote, an example or another wiki. Follow [connect.md](connect.md) for new connections.
+
+- **Default export.** Replace the whole placeholder with the confirmed target and run `_tools/wiki-run python3 _tools/backup.py export --upload-target '<remote>:<private-path>/wiki-export.zip'`. Require `Private backup verified` from this run. If upload or verification fails, report the failure and whether the local ZIP was saved. An older receipt cannot confirm this run.
+- **Dry run only.** `_tools/wiki-run python3 _tools/backup.py export --dry-run`
 - **Temporary recovery test:** `_tools/wiki-run python3 _tools/backup.py check` leaves the saved archive and receipt untouched.
-- **Local export:** `_tools/wiki-run python3 _tools/backup.py export` tests restoration before replacing the local ZIP.
+- **Local only when specified.** `_tools/wiki-run python3 _tools/backup.py export` tests restoration before replacing the local ZIP.
 - **Verify an existing archive:** `_tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip` restores into temporary storage. Older archives keep their original review records.
 - **Status:** `_tools/wiki-run python3 _tools/backup.py status`
 - **Restore (absent destination only):** `_tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip /absent/destination`
