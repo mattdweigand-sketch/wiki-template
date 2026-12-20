@@ -770,6 +770,43 @@ class LookupTests(unittest.TestCase):
             out_page2 = wiki_lookup.lookup_wiki_query(root, "sentinelword", limit=5, offset=200)
             self.assertIn("Matching pages: 205; offset: 200; returned: 5.", out_page2)
 
+    def test_full_table_row_excerpt_and_use_case_ranking(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+            filler = " ".join(f"item{i}" for i in range(60))
+            (root / "wiki/concepts/fee-schedule.md").write_text(
+                "---\ntitle: Fee Schedule\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [fees]\nconfidence: high\n"
+                "agent_use_cases:\n  - checking annual fee schedule amounts\n---\n"
+                "## Rates\n\n"
+                "| Category | Details |\n"
+                "|---|---|\n"
+                f"| Baseline | {filler} |\n"
+                "| Priority | Renewal fee $425 flat annual total |\n",
+                encoding="utf-8",
+            )
+            out_tbl = wiki_lookup.lookup_wiki_query(root, "Priority Renewal fee", limit=3)
+            self.assertIn("$425 flat annual total", out_tbl)
+
+            # Longer query favors the page whose agent_use_cases cover every matched concept.
+            (root / "wiki/concepts/backup-runbook.md").write_text(
+                "---\ntitle: Operations Guide\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [ops]\nconfidence: high\n"
+                "agent_use_cases:\n  - quarterly encrypted archive verification\n---\n"
+                "Run quarterly encrypted archive verification before rotating storage.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/general-notes.md").write_text(
+                "---\ntitle: General Notes\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [ops]\nconfidence: high\n"
+                "agent_use_cases:\n  - misc scratch notes\n---\n"
+                "Quarterly reminder: encrypted archive verification, encrypted archive verification, quarterly archive.\n",
+                encoding="utf-8",
+            )
+            out_uc = wiki_lookup.lookup_wiki_query(root, "quarterly encrypted archive verification", limit=3)
+            self.assertEqual(_extract_ranked_paths("query", out_uc)[0], "wiki/concepts/backup-runbook.md")
+
 
 def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
     ap = argparse.ArgumentParser(description="Behavior tests and optional live benchmark for wiki_lookup.py")

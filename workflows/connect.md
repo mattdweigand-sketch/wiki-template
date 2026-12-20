@@ -39,7 +39,7 @@ Use this workflow only when the user explicitly requests connection help or acce
    - If no `origin` exists, propose `git remote add origin <URL>`.
    - If `origin` names the template or another repository and `upstream` is unused, preserve it by proposing `git remote rename origin upstream`, then `git remote add origin <URL>`.
    - If `upstream` already exists, stop and ask which unused name should preserve the old `origin`. Do not overwrite, delete, or repoint either remote silently.
-4. Before pushing a committed revision, verify a clean tree passes `_tools/wiki-run python3 _tools/wiki_eval.py` (`_tools/hooks/pre-push` runs provenance history checks, `ruff`, `mypy`, and full evals automatically on push; requires `ruff` + `mypy` or `uv`/`uvx`). Show the exact remote mutation and push commands. After approval, run only those commands. Creating a repository with `gh repo create` requires separate approval of the exact account, name, and visibility.
+4. Before pushing a committed revision, verify a clean tree passes `_tools/wiki-run python3 _tools/wiki_eval.py` (`_tools/hooks/pre-push` runs provenance history checks, `ruff`, `mypy`, and `--profile push` evals automatically on push; requires `ruff` + `mypy` or `uv`/`uvx`). Show the exact remote mutation and push commands. After approval, run only those commands. Creating a repository with `gh repo create` requires separate approval of the exact account, name, and visibility.
 5. After a push, verify the branch and all three commit identities:
 
    ```bash

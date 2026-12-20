@@ -153,7 +153,10 @@ class OpsTests(unittest.TestCase):
 
     def test_release_checks_and_portable_scope(self) -> None:
         full = wiki_eval.suite_commands_for_profile("full")
+        push = wiki_eval.suite_commands_for_profile("push")
         portable = wiki_eval.suite_commands_for_profile("portable")
+        self.assertEqual(full.keys() - push.keys(), {"recovery", "document_live"})
+        self.assertEqual(push.keys() - portable.keys(), {"tier1", "citations", "benchmark"})
         self.assertEqual(full.keys() - portable.keys(), {"tier1", "citations", "recovery", "benchmark", "document_live"})
         self.assertEqual(full["citations"][1:], ["_tools/wiki_evidence.py", "check"])
         self.assertEqual(full["recovery"][1:], ["_tools/backup.py", "check"])
@@ -161,9 +164,15 @@ class OpsTests(unittest.TestCase):
         self.assertIn("--strict", full["benchmark"])
         self.assertEqual(wiki_eval.unregistered_suites(), [])
         hook = (REPO_ROOT / "_tools/hooks/pre-push").read_text(encoding="utf-8")
-        self.assertIn("if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile full; then", hook)
+        self.assertIn("if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile push; then", hook)
+        ci = (REPO_ROOT / ".github/workflows/wiki-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("_tools/wiki-run python3 _tools/wiki_eval.py --profile portable", ci)
+        with self.assertRaises(ValueError):
+            wiki_eval.suite_commands_for_profile("bogus")
         with contextlib.redirect_stdout(io.StringIO()):
-            for name in ("citations", "recovery", "benchmark", "document_live"):
+            for name in ("recovery", "document_live"):
+                self.assertEqual(wiki_eval.main(["--profile", "push", "--suite", name]), 2)
+            for name in ("tier1", "citations", "recovery", "benchmark", "document_live"):
                 self.assertEqual(wiki_eval.main(["--profile", "portable", "--suite", name]), 2)
 
     def test_live_workflow_links_and_skill_wrappers_valid(self) -> None:

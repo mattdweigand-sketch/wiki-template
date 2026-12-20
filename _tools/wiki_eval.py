@@ -27,14 +27,22 @@ SUITES: dict[str, list[str]] = {
 }
 
 FULL_PROFILE = "full"
+PUSH_PROFILE = "push"
 PORTABLE_PROFILE = "portable"
-FULL_ONLY = frozenset({"tier1", "citations", "recovery", "benchmark", "document_live"})
+FULL_ONLY = frozenset({"recovery", "document_live"})
+LOCAL_ONLY = frozenset({"tier1", "citations", "benchmark"}) | FULL_ONLY
 
 
 def suite_commands_for_profile(profile: str) -> dict[str, list[str]]:
-    if profile not in {FULL_PROFILE, PORTABLE_PROFILE}:
+    if profile == FULL_PROFILE:
+        excluded: frozenset[str] = frozenset()
+    elif profile == PUSH_PROFILE:
+        excluded = FULL_ONLY
+    elif profile == PORTABLE_PROFILE:
+        excluded = LOCAL_ONLY
+    else:
         raise ValueError(f"unknown eval profile: {profile}")
-    return {name: cmd for name, cmd in SUITES.items() if not (profile == PORTABLE_PROFILE and name in FULL_ONLY)}
+    return {name: cmd for name, cmd in SUITES.items() if name not in excluded}
 
 
 def unregistered_suites(tools_dir: Path | None = None) -> list[str]:
@@ -68,7 +76,7 @@ def _execute(command: list[str]) -> tuple[int, str]:
 def main(argv: list[str] | None = None) -> int:
     print(f"Python runtime: {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}", flush=True)
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--profile", choices=(FULL_PROFILE, PORTABLE_PROFILE), default=FULL_PROFILE)
+    ap.add_argument("--profile", choices=(FULL_PROFILE, PUSH_PROFILE, PORTABLE_PROFILE), default=FULL_PROFILE)
     ap.add_argument("--suite", action="append", choices=sorted(SUITES))
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
     args = ap.parse_args(argv)

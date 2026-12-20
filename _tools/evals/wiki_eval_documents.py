@@ -46,16 +46,35 @@ class DocumentTests(unittest.TestCase):
     def test_direct_identifiers_and_scope(self) -> None:
         for q in [self.source, "annual-plan", self.title.lower(), "May Update.html", "PLAN.pdf", "raw/forms/plan.pdf", "手続.pdf"]:
             with self.subTest(q=q):
-                out = wiki_lookup.lookup_wiki_query(self.root, q)
+                out = wiki_lookup.lookup_wiki_query(self.root, q, intent="document")
                 self.assertIn("Exact document", out)
                 self.assertEqual(_extract_ranked_paths("query", out), [self.source])
                 if q.endswith((".pdf", ".html")):
                     self.assertIn("[registered: raw/forms/", out)
-                self.assertFalse(_extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(self.root, q, "concepts")))
-        for q in ["raw/forms/absent-plan.pdf", "wiki/sources/plan.md", "../plan.pdf", "annual-plan.pdf"]:
-            out = wiki_lookup.lookup_wiki_query(self.root, q)
-            self.assertIn("No exact document", out)
-            self.assertFalse(_extract_ranked_paths("query", out))
+                scoped = wiki_lookup.lookup_wiki_query(self.root, q, "concepts", intent="document")
+                self.assertIn("No exact document", scoped)
+                self.assertIn("--intent general", scoped)
+                self.assertFalse(_extract_ranked_paths("query", scoped))
+                if q != "手続.pdf":
+                    for mode in (None, "auto", "general"):
+                        ranked = (
+                            wiki_lookup.lookup_wiki_query(self.root, q)
+                            if mode is None
+                            else wiki_lookup.lookup_wiki_query(self.root, q, intent=mode)
+                        )
+                        self.assertIn("Ranked via BM25+Porter FTS5", ranked)
+                        self.assertNotIn("Exact document", ranked)
+                        self.assertNotIn("No exact document", ranked)
+        for q in [
+            "raw/forms/absent-plan.pdf", "wiki/sources/plan.md", "../plan.pdf", "annual-plan.pdf",
+            "annual-plan-typo", "Annual Dental Benefits", "benefits renewal",
+        ]:
+            with self.subTest(miss=q):
+                out = wiki_lookup.lookup_wiki_query(self.root, q, intent="document")
+                self.assertIn("No exact document", out)
+                self.assertIn("--intent general", out)
+                self.assertIn("all shelves", out)
+                self.assertFalse(_extract_ranked_paths("query", out))
 
     def test_unicode_and_meta_collisions(self) -> None:
         for title in ("手続", "Overview"):
@@ -66,6 +85,9 @@ class DocumentTests(unittest.TestCase):
             if title == "Overview":
                 expected.add("wiki/overview.md")
                 self.assertIn("Ambiguous", out)
+                scoped = wiki_lookup.lookup_wiki_query(self.root, title, "sources", intent="document")
+                self.assertIn("Exact document", scoped)
+                self.assertEqual(_extract_ranked_paths("query", scoped), [self.source])
             self.assertEqual(set(_extract_ranked_paths("query", out)), expected)
         (self.root / "wiki/concepts/overlap.md").write_text(
             "---\ntitle: annual-plan.md\ntype: concept\n---\nNaming.\n", encoding="utf-8"
@@ -75,48 +97,121 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             wiki_lookup.lookup_wiki_query(self.root, "   ", intent="document")
 
-    def test_questions_and_missing_identifiers(self) -> None:
+    def test_dotted_slash_filename_sentences_and_exact_titles_vs_topics(self) -> None:
         (self.root / "wiki/concepts/runtime.md").write_text(
-            "---\ntitle: Runtime Guide\nauthority_freshness: current-state\n---\nRun Node.js with the runner.\n",
+            "---\ntitle: Runtime Guide\nauthority_freshness: current-state\n---\nRun Node.js v2.1 with the runner.\n",
+            encoding="utf-8",
+        )
+        (self.root / "wiki/concepts/ci-cd-pipeline.md").write_text(
+            "---\ntitle: CI/CD Pipeline\nauthority_freshness: current-state\n---\nAutomated CI/CD build checks.\n",
+            encoding="utf-8",
+        )
+        (self.root / "wiki/concepts/benefits-profile.md").write_text(
+            "---\ntitle: Employee Benefits\nauthority_freshness: current-state\n---\n"
+            "## Dental Plan\n\nActive dental plan covers preventive care and renewal limits.\n",
+            encoding="utf-8",
+        )
+        (self.root / "wiki/sources/dental-plan.md").write_text(
+            "---\ntitle: Dental Plan\ntype: source\n---\nDental plan summary document.\n",
+            encoding="utf-8",
+        )
+        (self.root / "wiki/sources/dental-plan-2025.md").write_text(
+            "---\ntitle: Dental Plan\ntype: source\nauthority_freshness: deprecated\n---\nOld dental plan document.\n",
             encoding="utf-8",
         )
         (self.root / "wiki/sources/runner.md").write_text(
             "---\ntitle: Runner\ntype: source\n---\nOlder runner.\n", encoding="utf-8"
         )
-        for q in ["How do I run Node.js", "How to run Node.js", "runner"]:
-            with self.subTest(q=q):
-                actual = wiki_lookup.lookup_wiki_query(self.root, q)
-                self.assertNotIn("Exact document", actual)
-                self.assertEqual(_extract_ranked_paths("query", actual)[0], "wiki/concepts/runtime.md")
-        for name, intent in [("annual-plan-typo", "document"), ("annual plan missing.pdf", "auto")]:
-            with self.subTest(name=name):
-                out = wiki_lookup.lookup_wiki_query(self.root, name, intent=intent)
+
+        # Dotted and slash terms stay ranked across default, legacy auto, and general intents.
+        for q, expected_top in [
+            ("How do I run Node.js", "wiki/concepts/runtime.md"),
+            ("Node.js v2.1", "wiki/concepts/runtime.md"),
+            ("runner", "wiki/concepts/runtime.md"),
+            ("CI/CD", "wiki/concepts/ci-cd-pipeline.md"),
+            ("CI/CD Pipeline", "wiki/concepts/ci-cd-pipeline.md"),
+            ("Dental Plan", "wiki/concepts/benefits-profile.md"),
+        ]:
+            for mode in (None, "auto", "general"):
+                with self.subTest(q=q, mode=mode):
+                    actual = (
+                        wiki_lookup.lookup_wiki_query(self.root, q)
+                        if mode is None
+                        else wiki_lookup.lookup_wiki_query(self.root, q, intent=mode)
+                    )
+                    self.assertIn("Ranked via BM25+Porter FTS5", actual)
+                    self.assertNotIn("Exact document", actual)
+                    self.assertEqual(_extract_ranked_paths("query", actual)[0], expected_top)
+
+        # Exact slash title works in explicit document intent; partial slash and dotted non-documents miss cleanly.
+        slash_hit = wiki_lookup.lookup_wiki_query(self.root, "CI/CD Pipeline", intent="document")
+        self.assertIn("Exact document", slash_hit)
+        self.assertEqual(_extract_ranked_paths("query", slash_hit), ["wiki/concepts/ci-cd-pipeline.md"])
+        for miss in ("CI/CD", "Node.js", "v2.1"):
+            with self.subTest(doc_miss=miss):
+                out = wiki_lookup.lookup_wiki_query(self.root, miss, intent="document")
                 self.assertIn("No exact document", out)
+                self.assertIn("--intent general", out)
                 self.assertFalse(_extract_ranked_paths("query", out))
+
+        # Exact title in explicit document intent returns only exact-title pages (not topic owners).
+        exact_dental = wiki_lookup.lookup_wiki_query(self.root, "Dental Plan", intent="document")
+        self.assertIn("Ambiguous", exact_dental)
+        self.assertEqual(
+            _extract_ranked_paths("query", exact_dental),
+            ["wiki/sources/dental-plan.md", "wiki/sources/dental-plan-2025.md"],
+        )
+        self.assertIn("[historical]", exact_dental)
+
+        # Filename sentences stay ranked under default/auto/general and miss cleanly under explicit document intent.
+        for sentence in [
+            "What does plan.pdf say about dental benefits renewal?",
+            "Check annual-plan.md for dental benefits renewal",
+            "Summarize May Update.html dental benefits renewal",
+        ]:
+            for mode in (None, "auto", "general"):
+                with self.subTest(sentence=sentence, mode=mode):
+                    ranked = (
+                        wiki_lookup.lookup_wiki_query(self.root, sentence)
+                        if mode is None
+                        else wiki_lookup.lookup_wiki_query(self.root, sentence, intent=mode)
+                    )
+                    self.assertIn("Ranked via BM25+Porter FTS5", ranked)
+                    self.assertIn(self.source, _extract_ranked_paths("query", ranked))
+            with self.subTest(sentence_doc=sentence):
+                doc_out = wiki_lookup.lookup_wiki_query(self.root, sentence, intent="document")
+                self.assertIn("No exact document", doc_out)
+                self.assertIn("--intent general", doc_out)
+                self.assertFalse(_extract_ranked_paths("query", doc_out))
 
     def test_duplicates_stay_distinct_when_paginated(self) -> None:
         for name, path in [("annual-plan.md", "raw/forms/annual-plan.md"), ("terms.pdf", "raw/history/terms.pdf")]:
             with self.subTest(name=name):
-                first = wiki_lookup.lookup_wiki_query(self.root, name, limit=1)
-                second = wiki_lookup.lookup_wiki_query(self.root, name, limit=1, offset=1)
+                first = wiki_lookup.lookup_wiki_query(self.root, name, limit=1, intent="document")
+                second = wiki_lookup.lookup_wiki_query(self.root, name, limit=1, offset=1, intent="document")
                 self.assertIn("Ambiguous", first)
                 self.assertIn("Ambiguous", second)
                 self.assertNotIn(path, first)
                 self.assertIn(f"[registered: {path}]", second)
                 if name == "terms.pdf":
                     self.assertIn("[historical]", second)
-                exact = wiki_lookup.lookup_wiki_query(self.root, path)
+                exact = wiki_lookup.lookup_wiki_query(self.root, path, intent="document")
                 self.assertIn("Exact document", exact)
                 self.assertIn(path, exact)
 
     def test_visible_history_markers(self) -> None:
         page = self.root / self.source
+        def source_line(output: str) -> str:
+            return next(line for line in output.splitlines() if line.startswith(f"{self.source}:"))
+
         for prefix in ("**Superseded**", "## Status\nSuperseded", "<!-- note -->\nSuperseded"):
             page.write_text(f"{prefix} by a newer plan.\nDental benefits renewal.\n", encoding="utf-8")
             with self.subTest(prefix=prefix):
-                self.assertIn("[historical]", wiki_lookup.lookup_wiki_query(self.root, self.source))
+                self.assertIn("[historical]", source_line(wiki_lookup.lookup_wiki_query(self.root, self.source, intent="document")))
+                self.assertIn("[historical]", source_line(wiki_lookup.lookup_wiki_query(self.root, "Dental benefits renewal")))
         page.write_text("<!-- Superseded -->\nDental benefits renewal.\n", encoding="utf-8")
-        self.assertNotIn("[historical]", wiki_lookup.lookup_wiki_query(self.root, self.source))
+        self.assertNotIn("[historical]", source_line(wiki_lookup.lookup_wiki_query(self.root, self.source, intent="document")))
+        self.assertNotIn("[historical]", source_line(wiki_lookup.lookup_wiki_query(self.root, "Dental benefits renewal")))
 
     def cli(self, *args: str) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as buf:
@@ -173,7 +268,7 @@ class DocumentTests(unittest.TestCase):
                 cache.parent.mkdir(exist_ok=True)
                 cache.write_bytes(b"outdated")
             for args, expected in [
-                (["query", "--query", "plan.pdf"], self.source),
+                (["query", "--query", "plan.pdf", "--intent", "document"], self.source),
                 (["glossary", "--query", "agent harness"], "Agent Harness"),
                 (["backlinks", "src-one"], "agent-harness"),
             ]:
@@ -188,11 +283,16 @@ class DocumentTests(unittest.TestCase):
             rc = wiki_lookup.main(["query", "--query", "Old Plan", "--intent", "document", "--repo-root", str(self.root)])
         self.assertEqual(rc, 0)
         self.assertIn("[historical]", buf.getvalue())
-        results = wiki_lookup.lookup_wiki_query(self.root, "benefits renewal", intent="document")
-        paths = _extract_ranked_paths("query", results)
-        self.assertIn(self.source, paths)
-        self.assertTrue(all(x.startswith("wiki/sources/") for x in paths))
-        self.assertNotIn("Exact document", wiki_lookup.lookup_wiki_query(self.root, self.title, intent="general"))
+        miss = wiki_lookup.lookup_wiki_query(self.root, "benefits renewal", intent="document")
+        self.assertIn("No exact document", miss)
+        self.assertIn("--intent general", miss)
+        self.assertFalse(_extract_ranked_paths("query", miss))
+        for mode in ("general", "auto"):
+            ranked = wiki_lookup.lookup_wiki_query(self.root, self.title, intent=mode)
+            self.assertIn("Ranked via BM25+Porter FTS5", ranked)
+            self.assertNotIn("Exact document", ranked)
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, self.title, intent="unknown")
 
     def test_from_source_to_originals(self) -> None:
         source = wiki_lookup.lookup_wiki_query(self.root, self.source, intent="document")
@@ -208,22 +308,63 @@ class DocumentTests(unittest.TestCase):
                 self.root, name, folder, intent="originals"
             )))
 
-    def test_registry_is_live_and_fails_closed(self) -> None:
-        self.assertIn("raw/forms/plan.pdf", wiki_lookup.lookup_wiki_query(self.root, "plan.pdf"))
+    def test_registry_is_live_isolated_and_fails_closed(self) -> None:
+        self.assertIn("raw/forms/plan.pdf", wiki_lookup.lookup_wiki_query(self.root, "plan.pdf", intent="document"))
         self.files.remove("raw/forms/plan.pdf")
         self.register()
-        self.assertIn("No exact document", wiki_lookup.lookup_wiki_query(self.root, "plan.pdf"))
+        self.assertIn("No exact document", wiki_lookup.lookup_wiki_query(self.root, "plan.pdf", intent="document"))
+
+        # Symlinked raw path fails closed under explicit document/originals intents.
+        linked_dir = self.root / "raw/forms"
+        outside_dir = self.root / "outside-raw"
+        outside_dir.mkdir()
+        linked_dir.parent.mkdir(exist_ok=True)
+        linked_dir.symlink_to(outside_dir)
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, "terms.pdf", intent="document")
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, self.source, intent="originals")
+        linked_dir.unlink()
+
+        # Path escape fails closed on document/originals, never affects ordinary/auto/general queries.
         self.files.append("raw/../escape.pdf")
         self.register()
         with self.assertRaises(ValueError):
-            wiki_lookup.lookup_wiki_query(self.root, "escape.pdf")
+            wiki_lookup.lookup_wiki_query(self.root, "escape.pdf", intent="document")
+        for mode in (None, "auto", "general"):
+            out = (
+                wiki_lookup.lookup_wiki_query(self.root, "dental benefits")
+                if mode is None
+                else wiki_lookup.lookup_wiki_query(self.root, "dental benefits", intent=mode)
+            )
+            self.assertIn(self.source, _extract_ranked_paths("query", out))
+
+        # Malformed registry JSON fails closed on document/originals, isolated from ordinary/auto/general queries.
         self.registry.write_text("{", encoding="utf-8")
         with self.assertRaises(ValueError):
-            wiki_lookup.lookup_wiki_query(self.root, "plan.pdf")
+            wiki_lookup.lookup_wiki_query(self.root, "plan.pdf", intent="document")
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, self.source, intent="originals")
+        for q in ("dental benefits", "plan.pdf", self.source, "annual-plan", self.title):
+            for mode in (None, "auto", "general"):
+                with self.subTest(malformed_q=q, mode=mode):
+                    out = (
+                        wiki_lookup.lookup_wiki_query(self.root, q)
+                        if mode is None
+                        else wiki_lookup.lookup_wiki_query(self.root, q, intent=mode)
+                    )
+                    self.assertIn("Ranked via BM25+Porter FTS5", out)
+
+        # Symlinked registry fails closed on document/originals, isolated from ordinary/auto/general queries.
         target = self.registry.rename(self.root / "outside.json")
         self.registry.symlink_to(target)
         with self.assertRaises(ValueError):
-            wiki_lookup.lookup_wiki_query(self.root, "plan.pdf")
+            wiki_lookup.lookup_wiki_query(self.root, "plan.pdf", intent="document")
+        with self.assertRaises(ValueError):
+            wiki_lookup.lookup_wiki_query(self.root, self.source, intent="originals")
+        self.assertIn(self.source, _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(self.root, "dental benefits")))
+        self.assertIn(self.source, _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(self.root, "dental benefits", intent="auto")))
+        self.assertIn(self.source, _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(self.root, "dental benefits", intent="general")))
 
 
 if __name__ == "__main__":
