@@ -8,7 +8,9 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -261,20 +263,15 @@ def _rebuild_cache(root: Path, db_path: Path, watched: dict[str, tuple[int, int]
     if db_path.parent.is_symlink() or db_path.is_symlink():
         raise ValueError(f"symlink not permitted for search cache: {_CACHE_REL}")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = db_path.with_name(f".{db_path.name}.{os.getpid()}.tmp")
-    if tmp_path.is_symlink():
-        raise ValueError(f"symlink not permitted for search cache temp path: {tmp_path.name}")
-    tmp_path.unlink(missing_ok=True)
-
-    conn = sqlite3.connect(tmp_path)
+    fd, filename = tempfile.mkstemp(prefix=f".{db_path.name}.", suffix=".tmp", dir=db_path.parent)
+    os.close(fd)
+    tmp_path = Path(filename)
     try:
-        _populate_db(conn, root, watched)
-    except BaseException:
-        conn.close()
+        with closing(sqlite3.connect(tmp_path)) as conn:
+            _populate_db(conn, root, watched)
+        os.replace(tmp_path, db_path)
+    finally:
         tmp_path.unlink(missing_ok=True)
-        raise
-    conn.close()
-    os.replace(tmp_path, db_path)
 
 
 def _build_memory_db(root: Path, watched: dict[str, tuple[int, int]]) -> sqlite3.Connection:

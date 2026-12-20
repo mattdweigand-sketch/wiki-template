@@ -139,6 +139,7 @@ class DocumentTests(unittest.TestCase):
                 self.assertTrue(cache.is_file())
                 self.assertNotEqual(cache.read_bytes(), previous)
                 saved = cache.stat()
+                self.assertEqual(saved.st_mode & 0o777, 0o600)
                 self.assertEqual(self.cli(*args), first)
                 self.assertEqual(cache.stat().st_ino, saved.st_ino)
                 self.assertEqual(cache.stat().st_mtime_ns, saved.st_mtime_ns)
