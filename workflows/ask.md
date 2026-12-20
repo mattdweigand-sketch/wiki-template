@@ -5,6 +5,7 @@ Use `wiki-ask` for ordinary questions. Use [research](research.md) only on an ex
 ## Load / Skip
 
 - **Load** the named owner page or run `_tools/wiki-run python3 -B _tools/wiki_lookup.py query --query "<keywords>" [--folder <entity-folder>]`. The longest alias wins. Use `glossary --query "<term>"` for unclear terms and `backlinks <slug>` for inbound links.
+- Search refreshes the local index only when needed. For a request that forbids writes, add `--no-rebuild` before `query`, `glossary` or `backlinks` and keep `-B`.
 - **Skip** unrelated pages, `raw/`, full indexes and glossaries, filing rules and logging.
 
 ## Answer Contract
