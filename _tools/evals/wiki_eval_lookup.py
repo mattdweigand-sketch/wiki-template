@@ -774,7 +774,7 @@ class LookupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             _build_fixture(root)
-            filler = " ".join(f"item{i}" for i in range(60))
+            filler = " ".join(f"item{i}" for i in range(80))
             (root / "wiki/concepts/fee-schedule.md").write_text(
                 "---\ntitle: Fee Schedule\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
                 "sources: [experience: self]\ntags: [fees]\nconfidence: high\n"
@@ -799,7 +799,7 @@ class LookupTests(unittest.TestCase):
             )
             (root / "wiki/concepts/general-notes.md").write_text(
                 "---\ntitle: General Notes\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-                "sources: [experience: self]\ntags: [ops]\nconfidence: high\n"
+                "sources: [experience: self]\ntags: [quarterly, encrypted, archive, verification]\nconfidence: high\n"
                 "agent_use_cases:\n  - misc scratch notes\n---\n"
                 "Quarterly reminder: encrypted archive verification, encrypted archive verification, quarterly archive.\n",
                 encoding="utf-8",
