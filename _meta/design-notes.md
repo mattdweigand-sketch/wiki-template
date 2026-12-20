@@ -49,7 +49,7 @@ Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slu
 
 ## SQLite FTS5 search and live evals
 
-`_tools/wiki_lookup.py` (`query`, `glossary`, `backlinks`) uses SQLite FTS5 with BM25 ranking, Porter-stemmed section highlighting and aliases from `_meta/aliases.json`. The CLI reads a fresh `tmp/wiki-search.sqlite` or builds the index in memory. Live search tests can refresh the disk cache. `_tools/wiki-run` enforces Python 3.13+ execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.
+`_tools/wiki_lookup.py` (`query`, `glossary`, `backlinks`) uses SQLite FTS5 with BM25 ranking, Porter-stemmed section highlighting and aliases from `_meta/aliases.json`. The CLI reuses `tmp/wiki-search.sqlite` and saves a new index when it is missing or stale. With `--no-rebuild`, any rebuild stays in memory. `_tools/wiki-run` enforces Python 3.13+ execution, and `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py` (including full-hash Tier-1 lint and lookup evals) directly on push.
 
 ## Guardrails summary
 

@@ -658,6 +658,7 @@ def lookup_wiki_backlinks(repo_root: Path, slug: str, *, allow_rebuild: bool = T
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--no-rebuild", action="store_true", help="Use the current index or rebuild in memory without writing it.")
     sub = ap.add_subparsers(dest="command", required=True)
     for name in ("query", "glossary"):
         c = sub.add_parser(name)
@@ -671,17 +672,19 @@ def main(argv: list[str] | None = None) -> int:
     bl = sub.add_parser("backlinks")
     bl.add_argument("slug", help="Target wiki page slug (without .md)")
     bl.add_argument("--repo-root", type=Path, default=Path.cwd())
+    for command in sub.choices.values():
+        command.add_argument("--no-rebuild", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     root = args.repo_root.resolve()
+    allow_rebuild = not args.no_rebuild
     try:
-        # Ordinary questions can use a fresh cache, but never create or replace it.
         if args.command == "backlinks":
-            res = lookup_wiki_backlinks(root, args.slug, allow_rebuild=False)
+            res = lookup_wiki_backlinks(root, args.slug, allow_rebuild=allow_rebuild)
         elif args.command == "glossary":
-            res = lookup_wiki_glossary(root, args.query, limit=args.limit, offset=args.offset, allow_rebuild=False)
+            res = lookup_wiki_glossary(root, args.query, limit=args.limit, offset=args.offset, allow_rebuild=allow_rebuild)
         else:
             res = lookup_wiki_query(
-                root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent, allow_rebuild=False,
+                root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent, allow_rebuild=allow_rebuild,
             )
     except (OSError, ValueError) as exc:
         ap.error(str(exc))

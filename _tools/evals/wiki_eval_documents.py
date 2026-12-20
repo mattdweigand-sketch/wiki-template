@@ -118,6 +118,31 @@ class DocumentTests(unittest.TestCase):
         page.write_text("<!-- Superseded -->\nDental benefits renewal.\n", encoding="utf-8")
         self.assertNotIn("[historical]", wiki_lookup.lookup_wiki_query(self.root, self.source))
 
+    def cli(self, *args: str) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            self.assertEqual(wiki_lookup.main([*args, "--repo-root", str(self.root)]), 0)
+        return buf.getvalue()
+
+    def test_cli_saves_refreshes_and_reuses_index(self) -> None:
+        cache = self.root / "tmp/wiki-search.sqlite"
+        for path, text, args, expected in [
+            (self.source, "Deductible threshold.", ["query", "--query", "deductible"], self.source),
+            ("wiki/glossary.md", "\n### Deductible\nYearly threshold.", ["glossary", "--query", "deductible"], "Yearly threshold"),
+            (self.source, "See [[src-one]].", ["backlinks", "src-one"], "annual-plan"),
+        ]:
+            with self.subTest(args=args):
+                previous = cache.read_bytes() if cache.exists() else None
+                with (self.root / path).open("a", encoding="utf-8") as page:
+                    page.write(text + "\n")
+                first = self.cli(*args)
+                self.assertIn(expected, first)
+                self.assertTrue(cache.is_file())
+                self.assertNotEqual(cache.read_bytes(), previous)
+                saved = cache.stat()
+                self.assertEqual(self.cli(*args), first)
+                self.assertEqual(cache.stat().st_ino, saved.st_ino)
+                self.assertEqual(cache.stat().st_mtime_ns, saved.st_mtime_ns)
+
     def test_read_only_cli_with_missing_or_stale_cache(self) -> None:
         cache = self.root / "tmp/wiki-search.sqlite"
         for stale in (False, True):
@@ -129,10 +154,9 @@ class DocumentTests(unittest.TestCase):
                 (["glossary", "--query", "agent harness"], "Agent Harness"),
                 (["backlinks", "src-one"], "agent-harness"),
             ]:
-                buf = io.StringIO()
-                with self.subTest(stale=stale, args=args), contextlib.redirect_stdout(buf):
-                    self.assertEqual(wiki_lookup.main([*args, "--repo-root", str(self.root)]), 0)
-                    self.assertIn(expected, buf.getvalue())
+                with self.subTest(stale=stale, args=args):
+                    command = [*args, "--no-rebuild"] if stale else ["--no-rebuild", *args]
+                    self.assertIn(expected, self.cli(*command))
                     self.assertEqual(cache.read_bytes() if cache.exists() else None, b"outdated" if stale else None)
 
     def test_intents_and_cli(self) -> None:
