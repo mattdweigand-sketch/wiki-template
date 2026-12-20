@@ -144,6 +144,28 @@ class DocumentTests(unittest.TestCase):
                 self.assertEqual(cache.stat().st_ino, saved.st_ino)
                 self.assertEqual(cache.stat().st_mtime_ns, saved.st_mtime_ns)
 
+    def test_cli_rejects_invalid_roots_without_writing_an_index(self) -> None:
+        for case in ("missing", "non-wiki", "linked-wiki", "linked-maintenance"):
+            with self.subTest(case=case):
+                root = self.root / case
+                cache = root / "tmp/wiki-search.sqlite"
+                if case != "missing":
+                    cache.parent.mkdir(parents=True)
+                    cache.write_bytes(b"keep")
+                if case == "linked-wiki":
+                    (root / "wiki").symlink_to(self.root / "wiki")
+                if case == "linked-maintenance":
+                    (root / "wiki").mkdir()
+                    (self.root / "domain.md").write_text("External record.", encoding="utf-8")
+                    (root / "wiki/_maintenance").symlink_to(self.root)
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    wiki_lookup.main(["query", "--query", "external", "--repo-root", str(root)])
+                self.assertEqual(error.exception.code, 2)
+                if case == "missing":
+                    self.assertFalse(root.exists())
+                else:
+                    self.assertEqual(cache.read_bytes(), b"keep")
+
     def test_read_only_cli_with_missing_or_stale_cache(self) -> None:
         cache = self.root / "tmp/wiki-search.sqlite"
         for stale in (False, True):

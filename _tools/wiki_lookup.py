@@ -167,6 +167,10 @@ def _extract_sections(parsed: ParsedPage, title: str) -> list[tuple[str, int, in
 def _collect_watched_files(root: Path, folders: dict[str, str]) -> dict[str, tuple[int, int]]:
     watched: dict[str, tuple[int, int]] = {}
     wiki_root = root / "wiki"
+    if wiki_root.is_symlink() or not wiki_root.is_dir():
+        raise ValueError("expected a local wiki directory")
+    if (wiki_root / "_maintenance").is_symlink():
+        raise ValueError("symlink not permitted for wiki/_maintenance")
     candidates = [find_meta_path(wiki_root, n, allow_legacy_root=True) for n in ("glossary", *sorted(_SEARCHABLE_META))]
     for folder in sorted(folders):
         fdir = wiki_root / folder
