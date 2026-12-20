@@ -49,6 +49,10 @@ def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]
     return found
 
 
+def is_document_path(key: str) -> bool:
+    return key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
+
+
 def resolve_documents(
     root: Path, conn: sqlite3.Connection, query: str, folder: str, intent: str,
 ) -> list[dict[str, Any]] | None:
@@ -58,7 +62,7 @@ def resolve_documents(
     if intent in ("auto", "general"):
         return None
     key = query.strip().casefold()
-    path_like = key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
+    path_like = is_document_path(key)
     owner = ""
     if intent == "originals":
         owner = key.removeprefix("wiki/sources/").removesuffix(".md")
@@ -97,7 +101,10 @@ def document_notice(count: int, intent: str = "document") -> str:
     if intent == "originals":
         return "Registered originals for this source." if count else "No registered originals found."
     if not count:
-        return "No exact document match. For a partial title or topic, try ranked --intent general across all shelves."
+        return (
+            "No exact document found. For a partial title or topic, try a ranked "
+            "--intent general query across all shelves (omit --folder)."
+        )
     guidance = " Use --intent originals with a source page path to list its files."
     if count > 1:
         return "Ambiguous document name. Choose a full path." + guidance

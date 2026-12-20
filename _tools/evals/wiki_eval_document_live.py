@@ -10,6 +10,7 @@ from pathlib import Path
 from eval_lib import REPO_ROOT
 from _fs import find_meta_path, load_json, resolve_repo_path
 from _wiki_parse import ParsedPage, get_entity_pages
+from wiki_documents import is_document_path
 from wiki_lookup import _SEARCHABLE_META, lookup_wiki_query
 
 # The visible result must identify both the owning wiki page and the original.
@@ -35,7 +36,9 @@ def _inventory(root: Path) -> tuple[Cases, dict[str, set[Target]]]:
         add("page filename", path.name, page, meta=meta)
         add("page slug", path.stem, page, meta=meta)
         title = (parsed.fm or {}).get("title", "").strip() or path.stem
-        add("page title", title, page, meta=meta)
+        # A path always identifies the file, even if another page uses it as a title.
+        if not is_document_path(title.casefold()):
+            add("page title", title, page, meta=meta)
 
     for path in get_entity_pages(root / "wiki"):
         add_page(path, meta=False)
@@ -95,8 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     owners: dict[str, set[Target]] = defaultdict(set)
     for key in cases.get("original path", {}):
         for page, path in targets[key]:
-            if path:
-                owners[page].add((page, path))
+            owners[page].add((page, path))
     if owners:
         passed = sum(_check(root, page, "originals", files) for page, files in owners.items())
         print(f"source originals {passed}/{len(owners)}")

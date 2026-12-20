@@ -132,7 +132,8 @@ class DocumentTests(unittest.TestCase):
                 out = self.query(path_q, intent="document")
                 self.assertEqual(_extract_ranked_paths("query", out), expected)
                 self.assertNotIn("wiki/concepts/path-decoy.md", out)
-        decoy.unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run_live(["--repo-root", str(self.root)]), 0)
 
     def test_duplicates_stay_distinct_when_paginated(self) -> None:
         for name, path in [("annual-plan.md", "raw/forms/annual-plan.md"), ("terms.pdf", "raw/history/terms.pdf")]:
