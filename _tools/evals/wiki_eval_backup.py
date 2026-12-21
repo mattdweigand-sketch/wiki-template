@@ -68,7 +68,7 @@ def _seed_exportable_repo(root: Path) -> None:
     (root / "wiki/sources").mkdir(parents=True)
     (root / "wiki/sources/note-src.md").write_text(
         "---\ntitle: Note\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-        "sources: [raw/notes/note.md]\ntags: [t]\nconfidence: high\n---\nSummary.\n",
+        "sources: [raw/notes/note.md]\ntags: [t]\nconfidence: high\n---\n\n# Note\n\nSummary.\n",
         encoding="utf-8",
     )
     (root / "wiki/index.md").write_text(
@@ -263,8 +263,8 @@ class BackupTests(unittest.TestCase):
             (src / "wiki/labs").mkdir()
             (src / "wiki/labs/exp-one.md").write_text(
                 "---\ntitle: Exp\ntype: lab\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
-                "sources: [note-src]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n"
-                "Body.\n\n## Open questions / gaps\n\n- None.\n",
+                "sources: [note-src]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n\n"
+                "# Exp\n\nBody.\n\n## Open questions / gaps\n\n- None.\n",
                 encoding="utf-8",
             )
             (src / "wiki/index.md").write_text(

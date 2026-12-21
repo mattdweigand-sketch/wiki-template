@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from _fs import (
+    LEGACY_MAINTENANCE_META_PAGES,
     META_PAGES,
     RepoPathError,
     atomic_write_bytes,
@@ -43,7 +44,9 @@ VERDICTS = frozenset({"VERIFIED", "OVEREXTENDED", "CONFLATED", "MISMATCH", "NOT-
 RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SOURCE_SLUG = r"(?:[a-z0-9]+(?:-[a-z0-9]+)*|SCHEMA)"
 SLUG_RE = re.compile(_SOURCE_SLUG + r"\Z")
-_SOURCE_LINK = rf"\[\[({_SOURCE_SLUG})(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
+_MD_SOURCE_LINK = rf"\[[^\[\]\r\n]+\]\((?:[^()\s]+/)?({_SOURCE_SLUG})\.md(?:#[^()\s]+)?\)"
+_WIKI_SOURCE_LINK = rf"\[\[({_SOURCE_SLUG})(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
+_SOURCE_LINK = rf"(?:{_MD_SOURCE_LINK}|{_WIKI_SOURCE_LINK})"
 _EXPLICIT_CITATION_START_RE = re.compile(r"\(\s*(?:[^()]*?[;,]\s*)?sources?\s*:", re.IGNORECASE)
 _EXPLICIT_CITATION_RE = re.compile(rf"\(\s*(?:[^()]*?[;,]\s*)?(?P<label>(?i:sources?)):\s*(?P<links>(?:{_SOURCE_LINK})(?:\s*,\s*(?:{_SOURCE_LINK}))*)\s*\)")
 _SOURCE_LINK_RE = re.compile(_SOURCE_LINK)
@@ -91,7 +94,7 @@ def _parse_citations(visible_line: str) -> tuple[list[str], list[str]]:
         if (citation := _EXPLICIT_CITATION_RE.match(visible_line, start.start())) is None:
             issues.append("malformed explicit source citation")
             continue
-        cited = _SOURCE_LINK_RE.findall(citation["links"])
+        cited = [m.group(1) or m.group(2) for m in _SOURCE_LINK_RE.finditer(citation["links"])]
         if citation["label"].lower() == "source" and len(cited) != 1:
             issues.append("singular source citation must name exactly one source")
         slugs.extend(cited)
@@ -108,8 +111,8 @@ def extract_evidence_source_slugs(visible_line: str) -> list[str]:
 
 def citation_lines(page: ParsedPage) -> Iterator[tuple[int, list[str], list[str]]]:
     """Use the same visible prose for the evidence walk, full scan, and lint."""
-    if page.path.name == "log.md" and page.path.parent.name in {"wiki", "_maintenance"}:
-        return  # Append-only history can refer to retired pages.
+    if page.path.name in {"log.md", "status.md"} and page.path.parent.name in {"wiki", "_maintenance"}:
+        return  # Append-only history and generated status snapshots are excluded.
     is_index = page.path.name == "index.md" and page.path.parent.name == "wiki"
     for ln, _, vis in page.evidentiary_line_views():
         if is_index and vis.lstrip().startswith("|"):  # generated rows may truncate a citation
@@ -151,7 +154,7 @@ def _pages_by_slug(repo_root: Path) -> dict[str, list[Path]]:
     pages: dict[str, list[Path]] = {}
     meta_files = {
         p
-        for name in META_PAGES
+        for name in (META_PAGES | LEGACY_MAINTENANCE_META_PAGES)
         if (p := find_meta_path(wiki, name, allow_legacy_root=True)).is_file() and not p.is_symlink()
     }
     for p in set(get_entity_pages(wiki)) | set(wiki.glob("*.md")) | meta_files:

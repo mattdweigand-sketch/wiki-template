@@ -178,6 +178,109 @@ class OpsTests(unittest.TestCase):
     def test_live_workflow_links_and_skill_wrappers_valid(self) -> None:
         self.assertEqual(lint._check_workflow_links(REPO_ROOT), [])
 
+    def test_shelf_indexes_deliverables_index_and_status_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "_meta").mkdir(parents=True)
+            for reg in ("entity-catalog.json", "schema-vocabularies.json"):
+                shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
+            (root / "_meta/raw-buckets.json").write_text('{"buckets": {"notes": "n"}}', encoding="utf-8")
+            (root / "raw/notes").mkdir(parents=True)
+            (root / "raw/notes/.gitkeep").write_text("", encoding="utf-8")
+            (root / "deliverables").mkdir(parents=True)
+            (root / "deliverables/brief.md").write_text("# Sample Brief\nBody.\n", encoding="utf-8")
+            (root / "wiki/_state").mkdir(parents=True)
+            (root / "wiki/_state/raw-artifacts.json").write_text('{"schema_version": 1, "artifacts": []}\n', encoding="utf-8")
+            (root / "wiki/_maintenance").mkdir(parents=True)
+            (root / "wiki/_maintenance/domain.md").write_text("---\nstatus: configured\n---\n# Domain\n", encoding="utf-8")
+            (root / "wiki/_maintenance/contradictions.md").write_text(
+                "# Contradictions\n\n## Open\n\n### [Status: open] Example clash\nDetails.\n", encoding="utf-8"
+            )
+            (root / "wiki/overview.md").write_text("# Overview\n\n## Core\n\n- [Alpha](concepts/alpha.md)\n", encoding="utf-8")
+            (root / "wiki/concepts").mkdir(parents=True)
+            (root / "wiki/concepts/alpha.md").write_text(
+                "---\ntitle: Alpha\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-02\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n\n"
+                "# Alpha\n\nAlpha summary sentence.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--check"]), 0)
+            shelf = (root / "wiki/concepts/_index.md").read_text("utf-8")
+            self.assertIn("# Concepts", shelf)
+            self.assertIn("[Alpha](alpha.md)", shelf)
+            deliv = (root / "deliverables/_index.md").read_text("utf-8")
+            self.assertIn("Sample Brief", deliv)
+            status = (root / "wiki/_maintenance/status.md").read_text("utf-8")
+            self.assertIn("**PASS**", status)
+            self.assertIn("Example clash", status)
+            # Drift in shelf index fails sync --check
+            (root / "wiki/concepts/_index.md").write_text("# Stale\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--check"]), 1)
+
+            # S4: --set-summary with brackets and ellipsis round-trips through sync --check
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    wiki_ops.main(["sync", "--repo-root", str(root), "--set-summary", "concepts/alpha.md", "Covers [A] and [B]..."]),
+                    0,
+                )
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--check"]), 0)
+
+            # S5: deliverables filenames with spaces/parens/brackets are URL-encoded and label-escaped
+            (root / "deliverables/Q1 Deck (v2) [draft].pdf").write_bytes(b"%PDF-1.4\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root)]), 0)
+            deliv2 = (root / "deliverables/_index.md").read_text("utf-8")
+            self.assertIn("[Q1 Deck (v2) (draft).pdf](Q1%20Deck%20%28v2%29%20%5Bdraft%5D.pdf)", deliv2)
+
+            # S2: Tier-1 failure with [[bad-slug]] written to status.md does not poison next sync --lint after fix,
+            # and deleting a page previously referenced in status.md Tier-2 recovers cleanly
+            alpha = root / "wiki/concepts/alpha.md"
+            orig_alpha = alpha.read_text("utf-8")
+            alpha.write_text(orig_alpha.replace("Alpha summary sentence.", "See [[bad-slug]]."), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 1)
+            self.assertIn("`[[bad-slug]]`", (root / "wiki/_maintenance/status.md").read_text("utf-8").replace("use relative Markdown link instead of ", ""))
+            alpha.write_text(orig_alpha, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("**PASS**", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+
+            # S2 Trace 2: stale Tier-2 page link in old status.md recovers when that page is deleted
+            (root / "wiki/concepts/beta.md").write_text(
+                "---\ntitle: Beta\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-02\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n\n"
+                "# Beta\n\nOrphan beta page.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("../concepts/beta.md", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+            (root / "wiki/concepts/beta.md").unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertNotIn("beta.md", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+
+            # S9: stale dangling [[slug]] inside a pre-existing status.md clears in one sync --lint pass
+            (root / "wiki/_maintenance/status.md").write_text(
+                "---\ntitle: Wiki Status\ntype: status\n---\n\n# Wiki Status\n\nStale [[ghost-slug]].\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("**PASS**", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+
+            # S3: symlinked shelf _index.md is rejected by sync
+            outside = root / "outside.md"
+            outside.write_text("# Outside\n", encoding="utf-8")
+            sidx = root / "wiki/concepts/_index.md"
+            sidx.unlink()
+            sidx.symlink_to(outside)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root)]), 1)
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

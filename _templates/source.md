@@ -11,6 +11,8 @@ authority_kind: raw-source
 authority_ref: raw/<bucket>/<filename>
 ---
 
+# <Source Title>
+
 <One-line summary of what this source covers and what it can support.>
 
 ## Main claims & takeaways
@@ -23,4 +25,4 @@ authority_ref: raw/<bucket>/<filename>
 
 ## Related pages
 
-- Supports: [[<entity-slug>]]
+- Supports: [<Entity Title>](../concepts/<entity-slug>.md)

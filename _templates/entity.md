@@ -10,11 +10,13 @@ agent_use_cases:
   - <Question type this page helps answer>
 ---
 
+# <Page Title>
+
 <One-line summary used in index.md and retrieved snippets.>
 
 ## Key details
 
-- <Claim or fact> (source: [[<source-slug>]])
+- <Claim or fact> (source: [<Source Title>](../sources/<source-slug>.md))
 
 ## Open questions / gaps
 
@@ -22,4 +24,4 @@ agent_use_cases:
 
 ## Related pages
 
-- Derived from: [[<source-slug>]]
+- Derived from: [<Source Title>](../sources/<source-slug>.md)

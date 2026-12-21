@@ -18,8 +18,10 @@ META_REL_DIR = Path("_meta")
 STATE_REL_DIR = Path("wiki/_state")
 MAINTENANCE_REL_DIR = Path("wiki/_maintenance")
 INTERNAL_WIKI_DIRS = frozenset({"_archive", "_maintenance", "_state"})
+SHELF_INDEX_NAME = "_index.md"
 ROOT_META_PAGES = frozenset({"overview", "glossary", "index"})
-MAINTENANCE_META_PAGES = frozenset({"domain", "primer", "contradictions", "sourcing-queue", "synthesis", "log"})
+MAINTENANCE_META_PAGES = frozenset({"domain", "contradictions", "sourcing-queue", "synthesis", "log", "status"})
+LEGACY_MAINTENANCE_META_PAGES = frozenset({"primer"})
 META_PAGES = ROOT_META_PAGES | MAINTENANCE_META_PAGES
 SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -166,7 +168,7 @@ def state_relpath(filename: str) -> Path:
 
 
 def meta_wiki_relpath(name: str) -> str:
-    return f"_maintenance/{name}.md" if name in MAINTENANCE_META_PAGES else f"{name}.md"
+    return f"_maintenance/{name}.md" if name in (MAINTENANCE_META_PAGES | LEGACY_MAINTENANCE_META_PAGES) else f"{name}.md"
 
 
 def meta_repo_relpath(name: str) -> str:
@@ -175,7 +177,7 @@ def meta_repo_relpath(name: str) -> str:
 
 def find_meta_path(wiki_root: Path, name: str, *, allow_legacy_root: bool = False) -> Path:
     primary = wiki_root / meta_wiki_relpath(name)
-    if primary.exists() or not allow_legacy_root or name not in MAINTENANCE_META_PAGES:
+    if primary.exists() or not allow_legacy_root or name not in (MAINTENANCE_META_PAGES | LEGACY_MAINTENANCE_META_PAGES):
         return primary
     legacy = wiki_root / f"{name}.md"
     return legacy if legacy.exists() else primary
@@ -192,6 +194,16 @@ def load_folder_types(repo_root: Path | None = None) -> dict[str, str]:
         if not out:
             raise ValueError("types list is empty")
         return out
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RegistryError(f"invalid entity catalog: {exc}") from exc
+
+
+def load_folder_purposes(repo_root: Path | None = None) -> dict[str, str]:
+    try:
+        return {
+            str(it["folder"]): str(it.get("purpose", "")).strip()
+            for it in load_json(_meta_path("entity-catalog.json", repo_root))["types"]
+        }
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise RegistryError(f"invalid entity catalog: {exc}") from exc
 

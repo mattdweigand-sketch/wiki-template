@@ -7,12 +7,15 @@ import functools
 import re
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from _fs import (
     HTTP_URL_RE,
     INTERNAL_WIKI_DIRS,
+    LEGACY_MAINTENANCE_META_PAGES,
     META_PAGES,
+    SHELF_INDEX_NAME,
+    URI_SCHEME_RE,
     RepoPathError,
     find_meta_path,
     is_http_url,
@@ -23,6 +26,7 @@ from _fs import (
 LINK_RE = re.compile(
     r"(?<!\\)\[\[(?:[^\[\]|#/\\]+/)*([^\[\]|#\\]+?)(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
 )
+MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)")
 FACTORY_RULE_PAGES: dict[str, str] = {
     "SCHEMA": "_meta/schema.md",
     "design-notes": "_meta/design-notes.md",
@@ -470,18 +474,58 @@ def glossary_entry_lines(glossary_text: str | None) -> Iterator[tuple[str, str]]
             yield term, line
 
 
+def extract_md_link_targets(text: str) -> list[str]:
+    """Return non-URI Markdown link targets from already-masked prose."""
+    out: list[str] = []
+    for m in MD_LINK_RE.finditer(text):
+        raw = m.group(1).strip().strip("<>")
+        if raw and not URI_SCHEME_RE.match(raw):
+            out.append(raw)
+    return out
+
+
+def extract_link_slugs(text: str) -> list[str]:
+    """Extract referenced wiki/rule page slugs from both relative Markdown links and [[wikilinks]]."""
+    out: list[str] = [s for s in LINK_RE.findall(text) if not s.endswith("/")]
+    for raw in extract_md_link_targets(text):
+        target = raw.split("?", 1)[0].partition("#")[0]
+        if not target or not target.lower().endswith(".md"):
+            continue
+        stem = PurePosixPath(target).stem
+        if stem and stem != "_index":
+            out.append(stem)
+    return out
+
+
+def has_internal_link(text: str) -> bool:
+    return bool(extract_link_slugs(text))
+
+
+def extract_leading_h1(parsed: ParsedPage) -> str | None:
+    """Return the first non-blank line's H1 heading text after frontmatter, or None."""
+    for raw in markdown_lines(parsed.body):
+        line = _strip_eol(raw)
+        if not line.strip():
+            continue
+        if (m := HEADING_RE.match(line)) and len(m.group(1)) == 1:
+            return TRAILING_HASH_RE.sub("", m.group(2)).strip()
+        return None
+    return None
+
+
 def dangling_slugs(text: str, valid_slugs: Collection[str]) -> list[str]:
     return [s for s in LINK_RE.findall(ParsedPage(Path("<mem>"), text).authored_link_view) if not s.endswith("/") and s not in valid_slugs]
 
 
-def get_entity_pages(wiki_root: Path) -> list[Path]:
+def get_entity_pages(wiki_root: Path, *, allow_legacy_root: bool = False) -> list[Path]:
     """Return sorted entity pages under wiki_root (1-level non-internal subfolders + non-meta root)."""
     if not wiki_root.exists():
         return []
+    meta_stems = META_PAGES | LEGACY_MAINTENANCE_META_PAGES if allow_legacy_root else META_PAGES
     return sorted(
         p for p in wiki_root.rglob("*.md")
-        if (len(parts := p.relative_to(wiki_root).parts) == 1 and p.stem not in META_PAGES)
-        or (len(parts) == 2 and parts[0] not in INTERNAL_WIKI_DIRS)
+        if (len(parts := p.relative_to(wiki_root).parts) == 1 and p.stem not in meta_stems)
+        or (len(parts) == 2 and parts[0] not in INTERNAL_WIKI_DIRS and p.name != SHELF_INDEX_NAME)
     )
 
 

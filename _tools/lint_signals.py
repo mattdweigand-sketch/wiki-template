@@ -4,19 +4,20 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, TypedDict
 
 from _fs import LOG_ROTATION_WARN_BYTES, LOG_ROTATION_WARN_LINES, parse_iso_date, parse_review_by
 from _wiki_parse import (
-    LINK_RE,
     STATUS_RE,
     VOLATILE_STATUS_RE,
     ParsedPage,
     authored_body_view,
+    extract_link_slugs,
     glossary_entry_lines,
+    has_internal_link,
     markdown_lines,
     normalize_quote,
     parse_log_entry_type,
@@ -26,11 +27,39 @@ from _wiki_parse import (
 
 SYNTHESIS_BURST_THRESHOLD = 8
 BLOATED_ENTITY_BYTES = 18_000
-QUOTED_CITATION_RE = re.compile(
-    r'["“]((?:(?!\n[ \t]*\n)[^"“”]){20,}?)["”]\s*\((?:own[^)]*?, )?source[sd]?:?\s*([^)]*\[\[[^)]*)\)',
-    re.IGNORECASE,
-)
+_QUOTED_LEAD_RE = re.compile(r'["“]((?:(?!\n[ \t]*\n)[^"“”]){20,}?)["”]\s*\(')
+_SOURCE_TAG_RE = re.compile(r"\bsource[sd]?\s*:", re.IGNORECASE)
 _OWN_FRAMING_RE = re.compile(r"\bown\b[^()]*\bframing\b", re.IGNORECASE)
+_MD_LINK_PROSE_RE = re.compile(r"(?<!\!)\[([^\]]+)\]\([^)]+\)")
+
+
+def _iter_quoted_citations(text: str) -> Iterator[tuple[str, list[str]]]:
+    """Yield (quoted_text, cited_slugs) for quoted claims followed by a source citation parenthetical."""
+    n = len(text)
+    for m in _QUOTED_LEAD_RE.finditer(text):
+        start = m.end() - 1
+        depth = 0
+        end = start
+        limit = min(n, start + 600)
+        while end < limit:
+            ch = text[end]
+            if ch == "\n" and end + 1 < limit and text[end + 1] == "\n":
+                break
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    end += 1
+                    break
+            end += 1
+        if depth != 0:
+            continue
+        cblob = text[start:end]
+        if not _SOURCE_TAG_RE.search(cblob) or _OWN_FRAMING_RE.search(cblob):
+            continue
+        if slugs := extract_link_slugs(cblob):
+            yield m.group(1), slugs
 
 Adjudications = dict[str, set[Any]]
 SignalResult = tuple[Sequence[str], int]
@@ -79,10 +108,10 @@ class Tier2Context:
             self.data[p] = {
                 "fm": fm,
                 "freshness": max(dates) if dates else None,
-                "body_links": bool(LINK_RE.search(ab)),
+                "body_links": has_internal_link(ab),
                 "source_items": parsed.source_items,
             }
-            self.outbound[p] = set(LINK_RE.findall(parsed.authored_link_view))
+            self.outbound[p] = set(extract_link_slugs(parsed.authored_link_view))
 
         stems = {p.stem: p for p in self.pages}
         for p in self.pages:
@@ -140,12 +169,11 @@ def _sig_quote_mismatch(ctx: Tier2Context) -> SignalResult:
     sup = 0
     for p in ctx.pages:
         rel = ctx.rel(p)
-        for m in QUOTED_CITATION_RE.finditer(ctx.parsed_pages[p].evidentiary_view):
-            qraw, cblob = m.group(1), m.group(2)
+        for qraw, cited_slugs in _iter_quoted_citations(ctx.parsed_pages[p].evidentiary_view):
             frags = [f for part in re.split(r"\.\.\.|…|\[[^\]]*\]", qraw) if len((f := normalize_quote(part)).split()) >= 6]
-            if not frags or _OWN_FRAMING_RE.search(m.group(0)):
+            if not frags:
                 continue
-            hs = [h for slug in LINK_RE.findall(cblob) for h in haystacks(slug)]
+            hs = [h for slug in cited_slugs for h in haystacks(slug)]
             if not hs or any(all(f in h for f in frags) for h in hs):
                 continue
             if ctx.suppress("quotes", (rel, normalize_quote(qraw))):
@@ -262,7 +290,8 @@ def _sig_bloated_entities(ctx: Tier2Context) -> SignalResult:
             continue
         if ctx.data[p]["fm"].get("authority_freshness", "").strip() == "deprecated":
             continue
-        size = len(ctx.parsed_pages[p].evidentiary_view.encode("utf-8"))
+        prose = _MD_LINK_PROSE_RE.sub(r"\1", ctx.parsed_pages[p].evidentiary_view)
+        size = len(prose.encode("utf-8"))
         if size > BLOATED_ENTITY_BYTES:
             rel = ctx.rel(p)
             if ctx.suppress("bloated_entities", rel):

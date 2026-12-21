@@ -6,17 +6,20 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from _fs import (
     LOG_ROTATION_WARN_LINES,
     META_PAGES,
+    SHELF_INDEX_NAME,
     RegistryError,
     RepoPathError,
     atomic_write_bytes,
+    load_folder_purposes,
     load_folder_types,
     meta_repo_relpath,
     meta_wiki_relpath,
@@ -25,6 +28,9 @@ from _fs import (
     resolve_repo_path,
 )
 from _wiki_parse import (
+    HEADING_RE,
+    MD_LINK_RE,
+    TRAILING_HASH_RE,
     ParsedPage,
     authored_body_view,
     get_entity_pages,
@@ -32,26 +38,43 @@ from _wiki_parse import (
     parse_log_entry_date,
 )
 
-DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str], ...] = (
-    ("overview.md", "Domain homepage — start here to browse by subject"),
-    ("glossary.md", "Canonical definitions of key terms and mental models"),
-    ("_maintenance/domain.md", "Context name, scope, and example questions"),
-    ("_maintenance/primer.md", "Agent entry points by question type"),
-    ("_maintenance/contradictions.md", "Open and resolved contradictions between sources"),
-    ("_maintenance/sourcing-queue.md", "Prioritized knowledge gaps and how to fill them"),
-    ("_maintenance/synthesis.md", "Synthesis ledger: current-state digest and run history of deltas"),
-    ("_maintenance/log.md", "Append-only record of every wiki action"),
+DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str, str], ...] = (
+    ("overview.md", "Overview", "Subject-grouped homepage — start here to browse by topic"),
+    ("glossary.md", "Glossary", "Canonical definitions of key terms and mental models"),
+    ("_maintenance/status.md", "Wiki Status", "On-disk health snapshot: lint verdict, contradictions, and review queue"),
+    ("_maintenance/domain.md", "Domain Config", "Context name, scope, and example questions"),
+    ("_maintenance/contradictions.md", "Contradictions", "Open and resolved contradictions between sources"),
+    ("_maintenance/sourcing-queue.md", "Sourcing Queue", "Prioritized knowledge gaps and how to fill them"),
+    ("_maintenance/synthesis.md", "Synthesis Ledger", "Current-state digest and run history of deltas"),
+    ("_maintenance/log.md", "Activity Log", "Append-only record of every wiki action"),
 )
-ENTITY_ROW_RE = re.compile(r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|\s*(.*?)\s*\|$")
+ENTITY_ROW_RE = re.compile(
+    r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|(?:\s*[^|]*\|\s*[^|]*\|)?\s*(.*?)\s*\|$"
+)
 SECTION_HEADING_RE = re.compile(r"^##\s+([a-z0-9-]+)/\s*$")
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
+_MD_LINK_TEXT_RE = re.compile(r"(?<!\!)\[([^\]]+)\]\([^)]+\)")
+_WIKILINK_TEXT_RE = re.compile(r"\[\[(?:[^\[\]|]+?\|)?([^\[\]|]+)\]\]")
 _LOG_TYPE_RE = re.compile(r"^[A-Za-z][\w-]*$")
 _FM_UPDATED_RE = re.compile(r"(?m)^(updated:[ \t]*)\d{4}-\d{2}-\d{2}([ \t]*)$")
+_CONTRADICTION_OPEN_RE = re.compile(r"^###\s+\[Status:\s*open\]\s*(.+)$", re.I)
+_SOURCING_OPEN_RE = re.compile(r"^###\s+\[Priority:\s*(high|medium|low)\]\s*(.+)$", re.I)
+
+SOURCE_TYPE_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("Product & Documentation", frozenset({"help-doc", "product-spec", "release-note", "book", "course"})),
+    ("Strategy & Sales Collateral", frozenset({"strategy-doc", "deck", "exec-memo", "board-doc", "sales-battlecard", "synthesis"})),
+    ("Market & Competitor Intelligence", frozenset({"competitor-collateral", "analyst-report", "research"})),
+    ("Conversations & Field Notes", frozenset({"slack-thread", "conversation", "notes", "journal", "call-transcript"})),
+    ("Articles, Media & Press", frozenset({"article", "press", "video", "podcast"})),
+    ("Records & Other", frozenset({"crm-export", "receipt", "other"})),
+)
+SHELF_GROUPING_THRESHOLD = 10
 
 DEFAULT_TARGET_LINES = 350
 MIN_HEADROOM = 25
-AUTO_SUMMARY_MAX_CHARS = 140
+AUTO_SUMMARY_MAX_CHARS = 180
 LOG_PATH = Path(meta_repo_relpath("log"))
+STATUS_PATH = Path(meta_repo_relpath("status"))
 ARCHIVE_DIR = Path("wiki/_archive/wiki-log")
 
 
@@ -129,6 +152,32 @@ def _sanitize_summary(raw: str) -> str:
     return _UNESCAPED_PIPE_RE.sub(r"\1\\|", " ".join(raw.replace("\r", " ").replace("\n", " ").split()))
 
 
+def _sanitize_label(raw: str) -> str:
+    cleaned = _sanitize_summary(raw).replace("[", "(").replace("]", ")")
+    return cleaned or "Untitled"
+
+
+def _plain_prose(text: str) -> str:
+    text = _MD_LINK_TEXT_RE.sub(r"\1", text)
+    text = _WIKILINK_TEXT_RE.sub(r"\1", text)
+    return " ".join(text.split())
+
+
+def _code_span(text: str) -> str:
+    """Wrap arbitrary diagnostic text in a Markdown inline code span immune to link lint."""
+    clean = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    runs = [len(m.group(0)) for m in re.finditer(r"`+", clean)]
+    fence = "`" * (max(runs, default=0) + 1)
+    if clean.startswith("`") or clean.endswith("`"):
+        return f"{fence} {clean} {fence}"
+    return f"{fence}{clean}{fence}"
+
+
+def _neutralize_links(text: str) -> str:
+    """Strip Markdown and wikilink markup from free-text diagnostic text."""
+    return _sanitize_summary(_plain_prose(text).replace("[[", "(").replace("]]", ")"))
+
+
 def _extract_auto_summary(parsed: ParsedPage) -> str:
     para: list[str] = []
     in_alert = False
@@ -148,18 +197,46 @@ def _extract_auto_summary(parsed: ParsedPage) -> str:
             line = line[2:].strip()
         para.append(line)
     if para:
-        joined = " ".join(para)
+        joined = _plain_prose(" ".join(para))
         if len(joined) > AUTO_SUMMARY_MAX_CHARS:
-            cut = AUTO_SUMMARY_MAX_CHARS - 3
-            joined = (joined[:cut].rsplit(" ", 1)[0] or joined[:cut]) + "..."
+            # Prefer a clean sentence boundary when the first sentence fits comfortably.
+            sent = re.match(r"^(.{40,}?[.!?])(?:\s|$)", joined)
+            if sent and len(sent.group(1)) <= AUTO_SUMMARY_MAX_CHARS:
+                joined = sent.group(1)
+            else:
+                cut = AUTO_SUMMARY_MAX_CHARS - 3
+                joined = (joined[:cut].rsplit(" ", 1)[0] or joined[:cut]) + "..."
         return _sanitize_summary(joined)
     return _sanitize_summary(parsed.fm["title"].strip()) if parsed.fm and parsed.fm.get("title", "").strip() else parsed.path.stem
 
 
+def _page_title(parsed: ParsedPage) -> str:
+    fm_title = (parsed.fm or {}).get("title", "").strip()
+    return _sanitize_label(fm_title) if fm_title else _sanitize_label(parsed.path.stem.replace("-", " ").title())
+
+
+def _page_meta_cells(parsed: ParsedPage) -> tuple[str, str]:
+    fm = parsed.fm or {}
+    conf = _sanitize_summary(fm.get("confidence", "").strip()) or "—"
+    updated = _sanitize_summary(fm.get("updated", "").strip()) or "—"
+    return conf, updated
+
+
 def _default_preamble(wiki_root: Path) -> str:
-    lines = ["# Wiki Index", "", "Alphabetical directory of all pages. Updated on every ingest, capture, or lint. For subject-grouped navigation, start with [overview.md](overview.md).", "", "---", "", "## Core Files", "", "| File | Summary |", "|---|---|"]
-    known = {f for f, _ in DEFAULT_CORE_SUMMARIES}
-    lines.extend(f"| [{f}]({f}) | {d} |" for f, d in DEFAULT_CORE_SUMMARIES if (wiki_root / f).is_file())
+    lines = [
+        "# Wiki Index",
+        "",
+        "Directory of all pages, generated by `_tools/wiki_ops.py sync`. For subject-grouped navigation, start with [overview.md](overview.md).",
+        "",
+        "---",
+        "",
+        "## Core Files",
+        "",
+        "| Page | Summary |",
+        "|---|---|",
+    ]
+    known = {f for f, _, _ in DEFAULT_CORE_SUMMARIES}
+    lines.extend(f"| [{label}]({f}) | {desc} |" for f, label, desc in DEFAULT_CORE_SUMMARIES if (wiki_root / f).is_file())
     lines.extend(
         f"| [{rel}]({rel}) | Governance page |"
         for m in sorted(META_PAGES - {"index"})
@@ -219,7 +296,7 @@ def build_index_markdown(
         raise OpsError(str(exc)) from exc
     idx_path = wiki_root / "index.md"
     existing_text = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else ""
-    preamble, existing_sections, _, existing_summaries = _parse_existing_index(existing_text, folder_types)
+    _, existing_sections, _, existing_summaries = _parse_existing_index(existing_text, folder_types)
     ordered_folders = [*existing_sections, *(f for f in folder_types if f not in existing_sections)]
     overrides: dict[str, str] = {}
     for raw_rel, raw_summary in (summary_overrides or {}).items():
@@ -236,7 +313,7 @@ def build_index_markdown(
         if not fdir.is_dir() or fdir.is_symlink():
             continue
         for entry in sorted(fdir.iterdir()):
-            if not entry.is_symlink() and entry.is_file() and entry.suffix == ".md":
+            if not entry.is_symlink() and entry.is_file() and entry.suffix == ".md" and entry.name != SHELF_INDEX_NAME:
                 rel = f"{folder}/{entry.name}"
                 live[folder][rel] = (parsed_map.get(entry) if parsed_map else None) or ParsedPage(entry, entry.read_text("utf-8"))
                 all_live.add(rel)
@@ -244,12 +321,22 @@ def build_index_markdown(
     added = sorted(all_live - set(existing_summaries))
     pruned = sorted(set(existing_summaries) - all_live)
     updated: list[str] = []
-    blocks: list[str] = [preamble if preamble is not None else _default_preamble(wiki_root)]
+    blocks: list[str] = [_default_preamble(wiki_root)]
     for folder in ordered_folders:
         pmap = live[folder]
         if not pmap:
             continue
-        rows = ["", "---", "", f"## {folder}/", "", "| File | Summary |", "|---|---|"]
+        rows = [
+            "",
+            "---",
+            "",
+            f"## {folder}/",
+            "",
+            f"Browse shelf directory: [`{folder}/{SHELF_INDEX_NAME}`]({folder}/{SHELF_INDEX_NAME}).",
+            "",
+            "| Page | Confidence | Updated | Summary |",
+            "|---|---|---|---|",
+        ]
         for rel in sorted(pmap):
             parsed = pmap[rel]
             fm_sum = (parsed.fm or {}).get("summary", "").strip()
@@ -261,9 +348,276 @@ def build_index_markdown(
                 summary = _sanitize_summary(fm_sum) if fm_sum else existing_summaries.get(rel) or _extract_auto_summary(parsed)
             if rel in existing_summaries and summary != existing_summaries[rel]:
                 updated.append(rel)
-            rows.append(f"| [{rel.split('/', 1)[1]}]({rel}) | {summary} |")
+            conf, upd = _page_meta_cells(parsed)
+            rows.append(f"| [{_page_title(parsed)}]({rel}) | {conf} | {upd} | {summary} |")
         blocks.append("\n".join(rows))
     return "\n".join(blocks).rstrip("\n") + "\n", existing_text, added, pruned, sorted(updated)
+
+
+def _overview_section_map(wiki_root: Path) -> tuple[list[str], dict[str, str]]:
+    """Map wiki-relative entity paths to their section heading in wiki/overview.md."""
+    overview = wiki_root / "overview.md"
+    if not overview.is_file() or overview.is_symlink():
+        return [], {}
+    order: list[str] = []
+    mapping: dict[str, str] = {}
+    section: str | None = None
+    skip_sections = {"browse the library", "open questions & maintenance"}
+    for raw in markdown_lines(authored_body_view(overview.read_text(encoding="utf-8"))):
+        line = raw.strip()
+        if (m := HEADING_RE.match(line)) and len(m.group(1)) == 2:
+            heading = TRAILING_HASH_RE.sub("", m.group(2)).strip()
+            if heading.casefold() in skip_sections:
+                section = None
+            else:
+                section = heading
+                if heading not in order:
+                    order.append(heading)
+        elif section is not None:
+            for lm in MD_LINK_RE.finditer(line):
+                target = lm.group(1).strip().split("?", 1)[0].partition("#")[0]
+                if "/" in target and target.endswith(".md") and not target.startswith(("_", "..")):
+                    mapping.setdefault(target, section)
+    return order, mapping
+
+
+def _source_group_name(parsed: ParsedPage) -> str:
+    st = (parsed.fm or {}).get("source_type", "").strip().lower()
+    for label, members in SOURCE_TYPE_GROUPS:
+        if st in members:
+            return label
+    return "Records & Other"
+
+
+def build_shelf_index_markdown(
+    repo_root: Path,
+    folder: str,
+    pmap: Mapping[str, ParsedPage],
+    *,
+    purpose: str = "",
+    summaries: Mapping[str, str] | None = None,
+) -> str:
+    """Build a human-friendly per-shelf _index.md for one non-empty entity folder."""
+    wiki_root = repo_root.resolve() / "wiki"
+    title = folder.replace("-", " ").title()
+    nav_links = [
+        f"[{label}](../{target})"
+        for target, label in (("overview.md", "Overview"), ("index.md", "All pages"), ("glossary.md", "Glossary"))
+        if (wiki_root / target).is_file()
+    ]
+    lines = [f"# {title}", ""]
+    if purpose:
+        lines.append(purpose)
+        lines.append("")
+    meta_line = f"{len(pmap)} page(s) in `wiki/{folder}/`."
+    if nav_links:
+        meta_line += " Navigation: " + " · ".join(nav_links) + "."
+    lines.extend([meta_line, ""])
+
+    def _row(rel: str, parsed: ParsedPage) -> str:
+        fm_sum = (parsed.fm or {}).get("summary", "").strip()
+        summary = (
+            _sanitize_summary(fm_sum)
+            if fm_sum
+            else (summaries.get(rel) if summaries and rel in summaries else _extract_auto_summary(parsed))
+        )
+        conf, upd = _page_meta_cells(parsed)
+        fname = rel.split("/", 1)[1]
+        return f"| [{_page_title(parsed)}]({fname}) | {conf} | {upd} | {summary} |"
+
+    items = sorted(pmap.items(), key=lambda kv: (_page_title(kv[1]).casefold(), kv[0]))
+    groups: list[tuple[str, list[tuple[str, ParsedPage]]]] = []
+    if len(items) > SHELF_GROUPING_THRESHOLD:
+        if folder == "sources":
+            buckets: dict[str, list[tuple[str, ParsedPage]]] = {}
+            for rel, parsed in items:
+                buckets.setdefault(_source_group_name(parsed), []).append((rel, parsed))
+            for label, _ in SOURCE_TYPE_GROUPS:
+                if label in buckets:
+                    groups.append((label, buckets[label]))
+        else:
+            sec_order, sec_map = _overview_section_map(wiki_root)
+            buckets = {}
+            for rel, parsed in items:
+                buckets.setdefault(sec_map.get(rel, "Other"), []).append((rel, parsed))
+            if any(k != "Other" for k in buckets):
+                for sec in sec_order:
+                    if sec in buckets:
+                        groups.append((sec, buckets[sec]))
+                if "Other" in buckets and "Other" not in sec_order:
+                    groups.append(("Other", buckets["Other"]))
+
+    if groups:
+        for heading, members in groups:
+            lines.extend([f"## {heading}", "", "| Page | Confidence | Updated | Summary |", "|---|---|---|---|"])
+            lines.extend(_row(rel, parsed) for rel, parsed in members)
+            lines.append("")
+    else:
+        lines.extend(["| Page | Confidence | Updated | Summary |", "|---|---|---|---|"])
+        lines.extend(_row(rel, parsed) for rel, parsed in items)
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _human_size(nbytes: int) -> str:
+    if nbytes < 1024:
+        return f"{nbytes} B"
+    if nbytes < 1024 * 1024:
+        return f"{nbytes / 1024:.1f} KB"
+    return f"{nbytes / (1024 * 1024):.1f} MB"
+
+
+def _deliverable_description(path: Path) -> str:
+    if path.suffix.lower() == ".md":
+        try:
+            for raw in markdown_lines(path.read_text(encoding="utf-8"))[:20]:
+                line = raw.strip()
+                if (m := HEADING_RE.match(line)) and len(m.group(1)) == 1:
+                    return _sanitize_summary(TRAILING_HASH_RE.sub("", m.group(2)).strip())
+        except (OSError, UnicodeDecodeError):
+            pass
+    ext = path.suffix.lstrip(".").upper() or "FILE"
+    return f"{ext} deliverable"
+
+
+def build_deliverables_index_markdown(repo_root: Path) -> str | None:
+    """Build local deliverables/_index.md when deliverables/ contains non-hidden artifacts."""
+    ddir = repo_root.resolve() / "deliverables"
+    if not ddir.is_dir() or ddir.is_symlink():
+        return None
+    entries = sorted(
+        p for p in ddir.iterdir()
+        if not p.is_symlink() and p.is_file() and not p.name.startswith(".") and p.name != SHELF_INDEX_NAME
+    )
+    if not entries:
+        return None
+    lines = [
+        "# Deliverables",
+        "",
+        "Local one-off outputs included in off-device backups (gitignored; never delete). Generated by `_tools/wiki_ops.py sync`.",
+        "",
+        "| File | Type | Size | Modified | Description |",
+        "|---|---|---|---|---|",
+    ]
+    for p in entries:
+        st = p.stat()
+        mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC).strftime("%Y-%m-%d")
+        ext = p.suffix.lstrip(".").lower() or "file"
+        label = _sanitize_label(p.name)
+        href = urllib.parse.quote(p.name)
+        lines.append(
+            f"| [{label}]({href}) | `{ext}` | {_human_size(st.st_size)} | {mtime} | {_deliverable_description(p)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def build_status_markdown(
+    repo_root: Path,
+    t1: Sequence[tuple[str, str, str]],
+    t2: Mapping[str, Sequence[str]],
+    parsed_map: Mapping[Path, ParsedPage],
+    meta_texts: Mapping[str, str],
+) -> str:
+    """Build deterministic wiki/_maintenance/status.md summarizing on-disk wiki health."""
+    wiki_root = repo_root.resolve() / "wiki"
+    counts: dict[str, int] = {}
+    for p in parsed_map:
+        folder = p.parent.name if p.parent != wiki_root else "root"
+        counts[folder] = counts.get(folder, 0) + 1
+
+    open_contradictions: list[str] = []
+    if ctext := meta_texts.get("contradictions"):
+        in_open = False
+        for raw in markdown_lines(authored_body_view(ctext)):
+            line = raw.strip()
+            if line.startswith("## "):
+                in_open = line[3:].strip().casefold() == "open"
+            elif in_open and (m := _CONTRADICTION_OPEN_RE.match(line)):
+                open_contradictions.append(m.group(1).strip())
+
+    open_gaps: dict[str, list[str]] = {"high": [], "medium": [], "low": []}
+    if sqtext := meta_texts.get("sourcing-queue"):
+        in_closed = False
+        for raw in markdown_lines(authored_body_view(sqtext)):
+            line = raw.strip()
+            if line.startswith("## "):
+                in_closed = line[3:].strip().casefold() == "closed"
+            elif not in_closed and (m := _SOURCING_OPEN_RE.match(line)):
+                open_gaps[m.group(1).lower()].append(m.group(2).strip())
+
+    t2_total = sum(len(items) for items in t2.values())
+    verdict = "PASS" if not t1 else f"FAIL ({len(t1)})"
+    shelf_summary = ", ".join(f"{k}: {counts[k]}" for k in sorted(counts)) or "none"
+    gap_total = sum(len(v) for v in open_gaps.values())
+
+    contr_note = "See [Contradictions](contradictions.md)" if (wiki_root / "_maintenance/contradictions.md").is_file() else "No contradictions ledger"
+    gap_suffix = " — see [Sourcing Queue](sourcing-queue.md)" if (wiki_root / "_maintenance/sourcing-queue.md").is_file() else ""
+
+    lines = [
+        "---",
+        "title: Wiki Status",
+        "type: status",
+        "---",
+        "",
+        "# Wiki Status",
+        "",
+        "On-disk health snapshot generated by `_tools/wiki_ops.py sync --lint`. Do not hand-edit.",
+        "",
+        "## Health Summary",
+        "",
+        "| Check | Status | Details |",
+        "|---|---|---|",
+        f"| Entity pages | {len(parsed_map)} | {shelf_summary} |",
+        f"| Tier-1 lint | **{verdict}** | Deterministic structure, links, headings, and provenance |",
+        f"| Tier-2 review queue | {t2_total} | Ranked review signals below |",
+        f"| Open contradictions | {len(open_contradictions)} | {contr_note} |",
+        f"| Open sourcing gaps | {gap_total} | High: {len(open_gaps['high'])}, Medium: {len(open_gaps['medium'])}, Low: {len(open_gaps['low'])}{gap_suffix} |",
+        "",
+    ]
+
+    if t1:
+        lines.extend(["## Tier-1 Failures", ""])
+        for chk, page, detail in t1[:25]:
+            lines.append(f"- `[{chk}]` `{page}`: {_code_span(detail)}")
+        lines.append("")
+
+    if t2_total:
+        lines.extend(["## Tier-2 Review Candidates", ""])
+        for key, items in t2.items():
+            if not items:
+                continue
+            lines.append(f"### `{key}` ({len(items)})")
+            lines.append("")
+            for item in items:
+                first_tok = item.split(" ", 1)[0].rstrip(":")
+                if first_tok.endswith(".md") and (wiki_root / first_tok).is_file():
+                    rest = _neutralize_links(item[len(first_tok) :])
+                    sep = "" if not rest or rest.startswith(":") else " "
+                    lines.append(f"- [{first_tok}](../{first_tok}){sep}{rest}")
+                else:
+                    lines.append(f"- {_neutralize_links(item)}")
+            lines.append("")
+
+    if open_contradictions:
+        lines.extend(["## Open Contradictions", ""])
+        lines.extend(f"- {_neutralize_links(c)}" for c in open_contradictions)
+        lines.append("")
+
+    nav = [
+        f"[{label}]({target})"
+        for target, label in (
+            ("../overview.md", "Overview"),
+            ("../index.md", "All pages"),
+            ("contradictions.md", "Contradictions"),
+            ("sourcing-queue.md", "Sourcing Queue"),
+            ("synthesis.md", "Synthesis Ledger"),
+            ("log.md", "Activity Log"),
+        )
+        if (wiki_root / "_maintenance" / target).resolve().is_file()
+    ]
+    if nav:
+        lines.extend(["## Navigation", "", " · ".join(nav), ""])
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 @dataclass(frozen=True)
@@ -417,19 +771,78 @@ def _iso_date_arg(value: str) -> date:
     return parsed
 
 
-def _run_index(root: Path, *, check: bool, overrides: dict[str, str], parsed_map: Mapping[Path, ParsedPage] | None = None) -> int:
+def _run_index(
+    root: Path, *, check: bool, overrides: dict[str, str], parsed_map: Mapping[Path, ParsedPage] | None = None
+) -> int:
     rendered, existing, added, pruned, updated = build_index_markdown(root, summary_overrides=overrides, parsed_map=parsed_map)
+    wiki_root = root / "wiki"
+    folder_types = load_folder_types(root)
+    purposes = load_folder_purposes(root)
+    _, _, _, idx_summaries = _parse_existing_index(rendered, folder_types)
+
+    shelf_updates: list[tuple[Path, str, bool]] = []
+    stale_shelves: list[Path] = []
+    for folder in folder_types:
+        fdir = wiki_root / folder
+        if not fdir.is_dir() or fdir.is_symlink():
+            continue
+        try:
+            canon_sidx = resolve_repo_path(
+                f"wiki/{folder}/{SHELF_INDEX_NAME}", repo_root=root, allowed_prefixes=("wiki",), must_exist=False
+            )
+        except RepoPathError as exc:
+            raise OpsError(str(exc)) from exc
+        sidx = root / canon_sidx
+        pmap: dict[str, ParsedPage] = {}
+        for entry in sorted(fdir.iterdir()):
+            if not entry.is_symlink() and entry.is_file() and entry.suffix == ".md" and entry.name != SHELF_INDEX_NAME:
+                rel = f"{folder}/{entry.name}"
+                pmap[rel] = (parsed_map.get(entry) if parsed_map else None) or ParsedPage(entry, entry.read_text("utf-8"))
+        if pmap:
+            s_rendered = build_shelf_index_markdown(root, folder, pmap, purpose=purposes.get(folder, ""), summaries=idx_summaries)
+            s_existing = sidx.read_text(encoding="utf-8") if sidx.is_file() else ""
+            shelf_updates.append((sidx, s_rendered, s_rendered != s_existing))
+        elif sidx.is_file():
+            stale_shelves.append(sidx)
+
     if check:
-        if rendered == existing:
-            print("wiki/index.md: synchronized")
+        drift: list[str] = []
+        if rendered != existing:
+            details = [f"{k}={len(v)} ({', '.join(v[:5])})" for k, v in (("missing", added), ("stale", pruned), ("summary_drift", updated)) if v] or ["formatting drift"]
+            drift.append("wiki/index.md: " + "; ".join(details))
+        drift.extend(f"{p.relative_to(root).as_posix()}: out of sync" for p, _, changed in shelf_updates if changed)
+        drift.extend(f"{p.relative_to(root).as_posix()}: stale empty shelf index" for p in stale_shelves)
+        if not drift:
+            print("wiki/index.md and shelf indexes: synchronized")
             return 0
-        details = [f"{k}={len(v)} ({', '.join(v[:5])})" for k, v in (("missing", added), ("stale", pruned), ("summary_drift", updated)) if v] or ["formatting drift"]
-        print("wiki/index.md: out of sync — " + "; ".join(details), file=sys.stderr)
+        print("index sync drift — " + "; ".join(drift), file=sys.stderr)
         return 1
+
     changed = rendered != existing
     if changed:
-        atomic_write_bytes(root / "wiki/index.md", rendered.encode("utf-8"), mode=0o644)
-    print(f"wiki/index.md: {'updated' if changed else 'unchanged'} (added={len(added)}, pruned={len(pruned)}, updated={len(updated)})")
+        atomic_write_bytes(wiki_root / "index.md", rendered.encode("utf-8"), mode=0o644)
+    shelves_written = 0
+    for sidx, s_rendered, s_changed in shelf_updates:
+        if s_changed:
+            atomic_write_bytes(sidx, s_rendered.encode("utf-8"), mode=0o644)
+            shelves_written += 1
+    for sidx in stale_shelves:
+        sidx.unlink(missing_ok=True)
+        shelves_written += 1
+    if (deliv_md := build_deliverables_index_markdown(root)) is not None:
+        try:
+            canon_didx = resolve_repo_path(
+                f"deliverables/{SHELF_INDEX_NAME}", repo_root=root, allowed_prefixes=("deliverables",), must_exist=False
+            )
+        except RepoPathError as exc:
+            raise OpsError(str(exc)) from exc
+        didx = root / canon_didx
+        if not didx.is_file() or didx.read_text(encoding="utf-8") != deliv_md:
+            atomic_write_bytes(didx, deliv_md.encode("utf-8"), mode=0o644)
+    print(
+        f"wiki/index.md: {'updated' if changed else 'unchanged'} "
+        f"(added={len(added)}, pruned={len(pruned)}, updated={len(updated)}, shelf_indexes_updated={shelves_written})"
+    )
     return 0
 
 
@@ -496,10 +909,57 @@ def main(argv: list[str] | None = None) -> int:
             return rc
 
         import lint
+        import lint_signals
 
-        t1, _, _ = lint.run_tier1_lint(
-            sorted(parsed_map), repo_root=root, provenance_view="live", parsed_pages=parsed_map
+        meta_texts: dict[str, str] = {}
+        raw_adj: dict[str, object] = {}
+        t1, lint_parsed, meta_texts = lint.run_tier1_lint(
+            sorted(parsed_map),
+            repo_root=root,
+            provenance_view="live",
+            parsed_pages=parsed_map,
+            meta_texts=meta_texts,
+            adjudications_out=raw_adj,
         )
+        maint_dir = wiki_root / "_maintenance"
+        if not args.check and not wiki_root.is_symlink() and maint_dir.is_dir() and not maint_dir.is_symlink():
+            try:
+                canon_status = resolve_repo_path(
+                    STATUS_PATH.as_posix(), repo_root=root, allowed_prefixes=("wiki/_maintenance",), must_exist=False
+                )
+            except RepoPathError as exc:
+                raise OpsError(str(exc)) from exc
+            status_path = root / canon_status
+            created_status = not status_path.is_file()
+            if created_status:
+                atomic_write_bytes(status_path, b"---\ntitle: Wiki Status\ntype: status\n---\n\n# Wiki Status\n", mode=0o644)
+                _run_index(root, check=False, overrides=overrides, parsed_map=parsed_map)
+                meta_texts.clear()
+                raw_adj.clear()
+                t1, lint_parsed, meta_texts = lint.run_tier1_lint(
+                    sorted(parsed_map),
+                    repo_root=root,
+                    provenance_view="live",
+                    parsed_pages=parsed_map,
+                    meta_texts=meta_texts,
+                    adjudications_out=raw_adj,
+                )
+            # Exclude stale diagnostics originating from the previous status.md before regenerating it.
+            status_labels = {"wiki/_maintenance/status.md", "_maintenance/status.md"}
+            t1_for_status = [f for f in t1 if f[1].split(":", 1)[0] not in status_labels]
+            t2, _ = lint_signals.run_tier2_lint(
+                sorted(lint_parsed),
+                lint.load_adjudications(lint_parsed, repo_root=root, raw_adjudications=raw_adj),
+                repo_root=root,
+                parsed_pages=lint_parsed,
+                meta_texts=meta_texts,
+            )
+            status_md = build_status_markdown(root, t1_for_status, t2, lint_parsed, meta_texts)
+            if not status_path.is_file() or status_path.read_text(encoding="utf-8") != status_md:
+                atomic_write_bytes(status_path, status_md.encode("utf-8"), mode=0o644)
+                t1, _, _ = lint.run_tier1_lint(
+                    sorted(parsed_map), repo_root=root, provenance_view="live", parsed_pages=parsed_map
+                )
         if t1:
             for chk, page_rel, detail in t1[:25]:
                 print(f"  [{chk}] {page_rel}: {detail}", file=sys.stderr)
