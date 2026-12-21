@@ -58,7 +58,7 @@ _WIKILINK_TEXT_RE = re.compile(r"\[\[(?:[^\[\]|]+?\|)?([^\[\]|]+)\]\]")
 _LOG_TYPE_RE = re.compile(r"^[A-Za-z][\w-]*$")
 _FM_UPDATED_RE = re.compile(r"(?m)^(updated:[ \t]*)\d{4}-\d{2}-\d{2}([ \t]*)$")
 _CONTRADICTION_OPEN_RE = re.compile(r"^###\s+\[Status:\s*open\]\s*(.+)$", re.I)
-_SOURCING_OPEN_RE = re.compile(r"^###\s+\[Priority:\s*(high|medium|low)\]\s*(.+)$", re.I)
+_SOURCING_OPEN_RE = re.compile(r"^###\s+\[(?:Priority:\s*)?(high|medium|low)\]\s*(.+)$", re.I)
 
 SOURCE_TYPE_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
     ("Product & Documentation", frozenset({"help-doc", "product-spec", "release-note", "book", "course"})),
@@ -541,7 +541,7 @@ def build_status_markdown(
         for raw in markdown_lines(authored_body_view(sqtext)):
             line = raw.strip()
             if line.startswith("## "):
-                in_closed = line[3:].strip().casefold() == "closed"
+                in_closed = line[3:].strip().casefold() in {"closed", "resolved"}
             elif not in_closed and (m := _SOURCING_OPEN_RE.match(line)):
                 open_gaps[m.group(1).lower()].append(m.group(2).strip())
 

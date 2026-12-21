@@ -196,6 +196,12 @@ class OpsTests(unittest.TestCase):
             (root / "wiki/_maintenance/contradictions.md").write_text(
                 "# Contradictions\n\n## Open\n\n### [Status: open] Example clash\nDetails.\n", encoding="utf-8"
             )
+            (root / "wiki/_maintenance/sourcing-queue.md").write_text(
+                "# Sourcing Queue\n\n## High Priority\n\n### [High] Short priority gap\nDetails.\n\n"
+                "## Medium Priority\n\n### [Priority: medium] Prefixed priority gap\nDetails.\n\n"
+                "## Resolved\n\n### [Low] Resolved gap excluded\nDone.\n",
+                encoding="utf-8",
+            )
             (root / "wiki/overview.md").write_text("# Overview\n\n## Core\n\n- [Alpha](concepts/alpha.md)\n", encoding="utf-8")
             (root / "wiki/concepts").mkdir(parents=True)
             (root / "wiki/concepts/alpha.md").write_text(
@@ -215,6 +221,7 @@ class OpsTests(unittest.TestCase):
             status = (root / "wiki/_maintenance/status.md").read_text("utf-8")
             self.assertIn("**PASS**", status)
             self.assertIn("Example clash", status)
+            self.assertIn("| Open sourcing gaps | 2 | High: 1, Medium: 1, Low: 0", status)
             # Drift in shelf index fails sync --check
             (root / "wiki/concepts/_index.md").write_text("# Stale\n", encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()):
