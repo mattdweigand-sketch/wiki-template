@@ -5,15 +5,14 @@ A clonable, human-readable and agent-readable knowledge base built on the [Karpa
 ## Start Here
 
 - **[Domain Homepage (`wiki/overview.md`)](wiki/overview.md)** — browse compiled knowledge by subject (customize as your wiki grows).
-- **[Glossary (`wiki/glossary.md`)](wiki/glossary.md)** — canonical terms and definitions.
-- **[All Pages (`wiki/index.md`)](wiki/index.md)** — alphabetical directory of all compiled pages and sources.
-- **Maintenance & open issues:** [Domain config](wiki/_maintenance/domain.md) · [Disputed claims](wiki/_maintenance/contradictions.md) · [Missing evidence](wiki/_maintenance/sourcing-queue.md) · [Activity log](wiki/_maintenance/log.md)
+- **[All Pages](wiki/index.md)** · **[Glossary](wiki/glossary.md)** (per-shelf `_index.md` directories appear automatically as shelves are populated)
+- **[Wiki Status](wiki/_maintenance/status.md)** · **[Domain Config](wiki/_maintenance/domain.md)** · **[Contradictions](wiki/_maintenance/contradictions.md)** · **[Missing Evidence](wiki/_maintenance/sourcing-queue.md)** · **[Activity Log](wiki/_maintenance/log.md)**
 
 ## Everyday Folders
 
 | Folder | Purpose |
 |---|---|
-| `wiki/` | Compiled knowledge (`overview.md`, `glossary.md`, `index.md`, entity shelves created on demand, plus `_maintenance/`) |
+| `wiki/` | Compiled knowledge (`overview.md`, `glossary.md`, `index.md`, on-demand entity shelves with `_index.md`, plus `_maintenance/`) |
 | `raw/` | Immutable local source originals (gitignored; buckets in [`_meta/raw-buckets.json`](_meta/raw-buckets.json)) |
 | `deliverables/` | Finished one-off outputs included in off-device backups |
 

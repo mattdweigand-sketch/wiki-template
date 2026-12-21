@@ -2,7 +2,7 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-12-19
+updated: 2026-12-21
 ---
 
 # Design Notes
@@ -37,11 +37,11 @@ Pages state confidence. Conflicting claims go in `wiki/_maintenance/contradictio
 
 ## Single-source current-state convention
 
-Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one owner page with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, `wiki/_maintenance/primer.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
+Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one owner page with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
 
 ## Deterministic writers & live backlinks
 
-Agents curate outbound `## Related pages`; `_tools/wiki_lookup.py backlinks <slug>` serves inbound links live from the SQLite index so entity files do not churn with generated `## Referenced by` blocks (`_tools/wiki_ops.py sync` synchronizes `wiki/index.md` alphabetically in one pass). `_tools/wiki_ops.py log-append` (which refreshes `updated:` in `wiki/_maintenance/log.md`) and `_tools/wiki_provenance.py register` own chronological log and provenance manifest writes deterministically.
+Agents curate outbound `## Related pages` with standard relative Markdown links (`[Title](../folder/slug.md)`); `_tools/wiki_lookup.py backlinks <slug>` serves inbound links live from the SQLite index so entity files do not churn with generated `## Referenced by` blocks. `_tools/wiki_ops.py sync` synchronizes `wiki/index.md`, grouped per-shelf `wiki/<folder>/_index.md` directories, local `deliverables/_index.md`, and (with `--lint`) an on-disk `wiki/_maintenance/status.md` health snapshot. `_tools/wiki_ops.py log-append` (which refreshes `updated:` in `wiki/_maintenance/log.md`) and `_tools/wiki_provenance.py register` own chronological log and provenance manifest writes deterministically.
 
 ## Minimal atomic writes and chat approval gate
 

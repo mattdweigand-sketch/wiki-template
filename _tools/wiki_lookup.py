@@ -14,19 +14,20 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from _fs import find_meta_path, load_folder_types, resolve_repo_path
-from _wiki_parse import HEADING_RE, LINK_RE, TRAILING_HASH_RE, ParsedPage, markdown_lines, mask_markdown
+from _fs import SHELF_INDEX_NAME, find_meta_path, load_folder_types, resolve_repo_path
+from _wiki_parse import HEADING_RE, TRAILING_HASH_RE, ParsedPage, extract_link_slugs, markdown_lines, mask_markdown
 from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "8-visible-status"
+_SCHEMA_VERSION = "9-relative-links-and-h1"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
-_SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "primer", "domain"})
+_SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _HL_TOKEN_RE = re.compile(r"\x01([^\x02]+)\x02")
+_MD_LINK_LABEL_RE = re.compile(r"(?<!\!)\[([^\]]+)\]\([^)]+\)")
 _STOPWORDS = frozenset({
     "a", "about", "all", "am", "an", "and", "any", "are", "as", "at", "be", "been", "being",
     "but", "by", "can", "could", "did", "do", "does", "doing", "for", "from", "had", "has",
@@ -175,7 +176,7 @@ def _collect_watched_files(root: Path, folders: dict[str, str]) -> dict[str, tup
     for folder in sorted(folders):
         fdir = wiki_root / folder
         if fdir.is_dir() and not fdir.is_symlink():
-            candidates.extend(sorted(p for p in fdir.iterdir() if p.suffix == ".md"))
+            candidates.extend(sorted(p for p in fdir.iterdir() if p.suffix == ".md" and p.name != SHELF_INDEX_NAME))
     for p in candidates:
         if p.is_file() and not p.is_symlink():
             st = p.stat()
@@ -251,7 +252,7 @@ def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[
         sec_rows.extend((rel, sidx, st, en, h, stext) for sidx, (h, st, en, stext) in enumerate(sections))
         link_rows.extend(
             (rel, folder, stem, dst)
-            for dst in set(LINK_RE.findall(parsed.authored_link_view))
+            for dst in set(extract_link_slugs(parsed.authored_link_view))
             if dst != stem and not dst.endswith("/")
         )
 
@@ -416,14 +417,15 @@ def _select_section_snippets(
             out[rel] = (1, 1, title, title)
             continue
         _sidx, heading, st, en, text = sec
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if not lines:
+        raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not raw_lines:
             out[rel] = (st, en, heading, heading)
             continue
+        lines = [_MD_LINK_LABEL_RE.sub(r"\1", ln) for ln in raw_lines]
         best_idx = 0
         if (hl_raw := hl_bodies.get(rel)) is not None:
             hl_lines = [ln.strip() for ln in hl_raw.splitlines() if ln.strip()]
-            if len(hl_lines) == len(lines):
+            if len(hl_lines) == len(raw_lines):
                 best_idx = max(range(len(hl_lines)), key=lambda i: len(set(_HL_TOKEN_RE.findall(hl_lines[i].casefold()))))
         lead = lines[0]
         # Keep a long table row from hiding the matched value in the next one.

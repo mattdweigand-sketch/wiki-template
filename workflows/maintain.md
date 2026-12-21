@@ -14,7 +14,7 @@ Load the candidate artifact, [`_meta/schema.md`](../_meta/schema.md), and direct
 
 Load `wiki/_maintenance/synthesis.md`, `_tools/wiki-run python3 _tools/lint.py` output, recent `wiki/_maintenance/log.md` entries since last `synthesis`, `wiki/overview.md`, and candidate pages via `wiki_lookup.py query`. Skip full wiki and `raw/`.
 
-- **Core question:** *What does the wiki now know that no single page says cleanly yet?* Primary targets: `wiki/overview.md` and `wiki/_maintenance/primer.md`; secondary: emergent frameworks across 3+ pages; backstop: missed gap sections. Recommending **no change** is valid.
+- **Core question:** *What does the wiki now know that no single page says cleanly yet?* Primary target: `wiki/overview.md`; secondary: emergent frameworks across 3+ pages; backstop: missed gap sections. Recommending **no change** is valid.
 - **Memo -> Draft -> Grade -> Gate:**
   1. Present ~5 ranked candidates in chat with zero file edits (Candidate, Pages consulted, Claim supported, Why it matters, Recommended home, Proposed change, Confidence, Classification, Approval needed). Cite underlying pages, never `wiki/_maintenance/synthesis.md`.
   2. Default new synthesized prose to `confidence: low` (restated in body) and `status: draft` on meta pages until the user grades it.

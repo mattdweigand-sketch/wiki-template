@@ -4,34 +4,34 @@ Authoring spec for entity pages, citations, cross-referencing, and approval gate
 
 ## Frontmatter Contract
 
-Entity pages under `wiki/<entity-type>/` require YAML frontmatter (copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md)). The starter catalog ships four universal core types (`analyses`, `concepts`, `decisions`, `sources`) with folders created on demand; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them in `AGENTS.md`). Meta pages (`overview`, `glossary`, `index` at `wiki/` root; `domain`, `primer`, `log`, `sourcing-queue`, `contradictions`, `synthesis` under `wiki/_maintenance/`) are exempt from entity frontmatter but still linted for dangling links and stray tags.
+Entity pages under `wiki/<entity-type>/` require YAML frontmatter (copy [`_templates/entity.md`](../_templates/entity.md) or [`_templates/source.md`](../_templates/source.md)) followed by a leading `# <Title>` H1 heading matching YAML `title:`. The starter catalog ships four universal core types (`analyses`, `concepts`, `decisions`, `sources`) with folders created on demand; add domain-specific entity types to `_meta/entity-catalog.json` (and mirror them in `AGENTS.md`). Meta pages (`overview`, `glossary`, `index` at `wiki/` root; `domain`, `status`, `log`, `sourcing-queue`, `contradictions`, `synthesis` under `wiki/_maintenance/`) and generated shelf indexes (`wiki/<entity-type>/_index.md`) are exempt from entity frontmatter but still linted for broken links and stray tags.
 
 - **Required keys:** `title`, `type` (matches folder per `_meta/entity-catalog.json`), `created` (`YYYY-MM-DD`), `updated` (`YYYY-MM-DD`), `sources` (list), `tags` (list), `confidence` (`high` | `medium` | `low` | `contested`).
 - **Type-specific required keys:** `source_type` on `wiki/sources/` only; `agent_use_cases` (nonempty list) on all non-source entity pages.
 - **Accepted `sources:` items:** existing `raw/...` path (directory owns its full regular-file closure; register via `_tools/wiki_provenance.py register --source wiki/sources/<slug>.md`), bare kebab-case slug matching a `wiki/sources/` page, `http(s)://` URL, or free text prefixed `experience:`, `web:`, `deliverable:`, or `source:`.
-- **Optional keys:** `aliases` (list of alternate names/shorthand indexed by `wiki_lookup.py`), `summary` (overrides `wiki/index.md` row; otherwise auto-extracted up to 140 chars), `review_by` (`YYYY-MM-DD` outcome-review checkpoint; required when `authority_freshness: predictive`).
+- **Optional keys:** `aliases` (list of alternate names/shorthand indexed by `wiki_lookup.py`), `summary` (overrides `wiki/index.md` row; otherwise auto-extracted up to 180 chars), `review_by` (`YYYY-MM-DD` outcome-review checkpoint; required when `authority_freshness: predictive`).
 - **Optional authority metadata:** `authority_kind` (required whenever any other authority key is set), `authority_ref` (full repo-relative path, URL, or `source:` prose for `mixed`/`local-resource`), `authority_freshness` (`immutable-source`, `stable-meaning`, `current-state`, `event-log`, `predictive`, `deprecated`), `verify_before_action` (`true` | `false`), `last_verified` (`YYYY-MM-DD`). Write `authority_freshness` when differing from type defaults, on registered current-state owners, or when `predictive`/`deprecated`.
 
 ## Required Page Sections & Rules
 
 - **Filenames:** lowercase kebab-case, no date prefix.
-- **Structure:** (1) one-line summary, (2) structured body (`<18 KB` authored body on non-source entities — distill rather than endlessly appending), (3) `## Open questions / gaps` (required on non-source entity pages), (4) `## Related pages`.
-- **Confidence restatement:** When `confidence` is `low` or `contested`, restate it in the body; `contested` also requires a `## Disagreement` section naming sources on each side and a link to `[[contradictions]]`.
+- **Structure:** (1) leading `# <Title>` H1 heading matching frontmatter `title:`, (2) one-line summary, (3) structured body (`<18 KB` authored body on non-source entities — distill rather than endlessly appending), (4) `## Open questions / gaps` (required on non-source entity pages), (5) `## Related pages`.
+- **Confidence restatement:** When `confidence` is `low` or `contested`, restate it in the body; `contested` also requires a `## Disagreement` section naming sources on each side and a link to `[Contradictions](../_maintenance/contradictions.md)`.
 - **Single-source current-state:** Keep volatile specifics (targets, prices, rates, dates, status, stages) on one owner page; other pages link the owner with stable pointers.
 
 ## Citations & Provenance
 
-Append `(source: [[source-filename]])` for specific facts; prefix opinions/inferences with `Inference:` or `Hypothesis:`.
+Append `(source: [<Source Title>](../sources/<source-slug>.md))` for specific facts (or `(sources: [A](../sources/a.md), [B](../sources/b.md))` for multiple sources); prefix opinions/inferences with `Inference:` or `Hypothesis:`.
 
-1. **Quotes are verbatim or unmarked:** Quoted text attributed to a source must appear verbatim in that source; drop quotes or label synthesized framing (`own framing, synthesized from [[page]]`).
+1. **Quotes are verbatim or unmarked:** Quoted text attributed to a source must appear verbatim in that source; drop quotes or label synthesized framing (`own framing, synthesized from [Page](../folder/slug.md)`).
 2. **Vague stays vague:** Preserve source uncertainty; never upgrade vague time/study references.
 3. **Assembled lists are labeled:** Prefix synthesized cross-source enumerations with `Inference:`.
 4. **Transcript attribution is raw-verified:** Follow [Transcript Evidence Rules](../workflows/ingest.md#transcript-evidence-rules) whenever speaker, exact wording, timestamp, sequence, or interaction direction matters.
 
 ## Cross-Referencing & Lookup
 
-- Use `[[filename-without-extension]]` for internal links.
-- In `## Related pages`, prefer typed labels from `_meta/schema-vocabularies.json` (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) as `- Label: [[page]]`. Plain-text entries without `[[ ]]` are valid for unwritten pages.
+- Use standard relative Markdown links (`[Page Title](../folder/slug.md)`) for all internal links so every link resolves cleanly in GitHub, VS Code, Obsidian, and lint checks. Do not use `[[wikilinks]]` on live pages.
+- In `## Related pages`, prefer typed labels from `_meta/schema-vocabularies.json` (`Supports`, `Contradicts`, `Depends on`, `Derived from`, `Part of`, `Related`) as `- Label: [Page Title](../folder/slug.md)`. Plain-text entries without links are valid for unwritten pages.
 - Do **not** add `## Referenced by` blocks; `_tools/wiki_lookup.py backlinks <slug>` serves live inbound links from the SQLite index.
 - Reciprocal link prompts: **Sources** ↔ Entity pages updated on ingest; **Concepts** ↔ Supporting sources, decisions, analyses; **Decisions** ↔ Affected concepts, analyses, domain entities; **Analyses** ↔ Synthesized pages and sources.
 - Use `_tools/wiki-run python3 _tools/wiki_lookup.py query|glossary|backlinks` instead of reading full `wiki/index.md` or `wiki/glossary.md`.
@@ -63,7 +63,7 @@ Before writing any gated change, preview the exact proposed page text or diff (i
 
 Canonical entry formats for live ledgers (kept here rather than duplicated inside human-facing pages):
 
-- **Glossary (`wiki/glossary.md`):** `### <Term>` followed by `Type: domain-term | framework | principle | workflow-convention`, `Definition:` (1–2 sentences), `Source:` (`[[source-page]]` or `experience: ...`), `Related:`.
+- **Glossary (`wiki/glossary.md`):** `### <Term>` followed by `Type: domain-term | framework | principle | workflow-convention`, `Definition:` (1–2 sentences), `Source:` (`[Source Title](sources/<slug>.md)` or `experience: ...`), `Related:`.
 - **Contradictions (`wiki/_maintenance/contradictions.md`):**
   - Open under `## Open`: `### [Status: open] <name>` with `Claim A:`, `Claim B:`, `Opened: YYYY-MM-DD`, `Why it matters:`, `Resolution needed:`.
   - Resolved under `## Resolved`: `### [Status: resolved] <name>` with `Opened:`, `Resolved:`, `Resolution:`, `Pages updated:`.

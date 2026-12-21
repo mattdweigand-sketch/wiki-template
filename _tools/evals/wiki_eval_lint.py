@@ -64,8 +64,9 @@ def _make_mini_wiki(root: Path) -> None:
         "---\n"
         "title: Sample Source\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-06-10\n"
         "sources: [raw/notes/sample.md]\ntags: [test]\nconfidence: high\n---\n\n"
+        "# Sample Source\n\n"
         "A detailed summary of the raw sample source file containing enough prose words to exceed the thin page threshold cleanly "
-        "while referencing the concept page [[alpha-concept]] and rule pages [[schema]] and [[SCHEMA]] so neither page is orphaned.\n"
+        "while referencing the concept page [Alpha Concept](../concepts/alpha-concept.md) and rule page [Wiki Schema](../../_meta/schema.md) so neither page is orphaned.\n"
         + ("Extra factual context for testing. " * 15) + "\n",
     )
     _write(
@@ -74,10 +75,11 @@ def _make_mini_wiki(root: Path) -> None:
         "---\n"
         "title: Alpha Concept\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-15\n"
         "sources: [sample-source]\ntags: [test]\nconfidence: high\nagent_use_cases:\n  - testing\n---\n\n"
-        'Alpha states "The exact quoted sentence from the raw source file appears verbatim here" (source: [[sample-source]]).\n'
+        "# Alpha Concept\n\n"
+        'Alpha states "The exact quoted sentence from the raw source file appears verbatim here" (source: [Sample Source](../sources/sample-source.md)).\n'
         + ("Additional grounded explanation to stay well above eighty words. " * 12) + "\n\n"
         "## Open questions / gaps\n\n- None.\n\n"
-        "## Related pages\n\n- Derived from: [[sample-source]]\n",
+        "## Related pages\n\n- Derived from: [Sample Source](../sources/sample-source.md)\n",
     )
     _write(
         root,
@@ -124,7 +126,7 @@ class LintTests(unittest.TestCase):
             _make_mini_wiki(root)
             _write(root, "README.md", "Use `wiki/log.md` and CONTEXT.md.\n")
             _write(root, "workflows/ask.md", "Read workflows/research/CONTEXT.md and `_tools/old.py`.\n")
-            _write(root, "wiki/_maintenance/primer.md", "Read `wiki/_maintenance/domain.md`.\n")
+            _write(root, "wiki/_maintenance/domain.md", "---\nstatus: configured\n---\n# Domain\nRead `wiki/_maintenance/log.md`.\n")
             _write(root, "wiki/_archive/history.md", "Formerly `wiki/log.md`.\n")
             _write(root, "wiki/_maintenance/log.md", "Formerly `wiki/log.md`.\n")
             _write(root, "wiki/_maintenance/synthesis.md", "Formerly `wiki/primer.md`.\n")
@@ -181,7 +183,8 @@ class LintTests(unittest.TestCase):
                 "---\n"
                 "title: Annotated Source\ntype: source\nsource_type: notes\ncreated: 2026-05-02\nupdated: 2026-05-02\n"
                 'sources: ["raw/notes/annotated.md (original export)"]\ntags: [test]\nconfidence: high\n---\n\n'
-                "Summary referencing [[alpha-concept]].\n",
+                "# Annotated Source\n\n"
+                "Summary referencing [Alpha Concept](../concepts/alpha-concept.md).\n",
             )
             wiki_provenance.register_source_artifact(root, "wiki/sources/annotated-source.md")
             _write(
@@ -265,7 +268,7 @@ class LintTests(unittest.TestCase):
             txt = p.read_text("utf-8").replace("confidence: high", "confidence: high\nreview_by: 2020-01-01")
             txt = txt.replace(
                 "## Open questions / gaps",
-                '"A completely fabricated long quote that never existed in the raw source" (source: [[sample-source]]).\n\n## Open questions / gaps',
+                '"A completely fabricated long quote that never existed in the raw source" (source: [Sample Source](../sources/sample-source.md)).\n\n## Open questions / gaps',
             )
             p.write_text(txt, encoding="utf-8")
             _, t2 = self._run_in(root)
@@ -339,6 +342,54 @@ class LintTests(unittest.TestCase):
             )
             t1_clean, _ = self._run_in(root)
             self.assertFalse(any(c == "contradictions-section" for c, _, _ in t1_clean))
+
+    def test_h1_relative_links_and_legacy_restore_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            # Live tree rejects missing H1, mismatched H1, raw [[wikilinks]], broken relative links, and legacy primer.md
+            p = root / "wiki/concepts/alpha-concept.md"
+            p.write_text(
+                p.read_text("utf-8")
+                .replace("# Alpha Concept\n\n", "# Wrong Heading\n\n")
+                .replace("[Sample Source](../sources/sample-source.md)", "[[sample-source]]", 1)
+                .replace("## Open questions / gaps", "Broken [Ghost](../concepts/ghost.md).\n\n## Open questions / gaps"),
+                encoding="utf-8",
+            )
+            _write(root, "wiki/_maintenance/primer.md", "# Legacy Primer\n")
+            t1_live, _ = self._run_in(root, provenance_view="live")
+            codes = {c for c, _, _ in t1_live}
+            self.assertIn("h1-title-mismatch", codes)
+            self.assertIn("wikilink-syntax", codes)
+            self.assertIn("dangling-link", codes)
+            self.assertIn("wiki-structure", codes)
+
+            # Restored legacy archive still accepts headless pages, [[wikilinks]], and legacy primer.md (both maintenance & root)
+            p.write_text(
+                p.read_text("utf-8")
+                .replace("# Wrong Heading\n\n", "")
+                .replace("Broken [Ghost](../concepts/ghost.md).\n\n", ""),
+                encoding="utf-8",
+            )
+            t1_restored, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
+            self.assertEqual(t1_restored, [])
+
+            # Legacy v3 root wiki/primer.md must also restore cleanly without being misclassified as an entity page
+            (root / "wiki/_maintenance/primer.md").unlink()
+            _write(root, "wiki/primer.md", "---\ntitle: Legacy Primer\ntype: primer\n---\n# Legacy Primer\n")
+            t1_v3, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
+            self.assertEqual(t1_v3, [])
+
+            # 4-space indented heading must not satisfy leading H1 on live pages
+            (root / "wiki/primer.md").unlink()
+            p.write_text(
+                p.read_text("utf-8")
+                .replace("[[sample-source]]", "[Sample Source](../sources/sample-source.md)")
+                .replace("---\n\n", "---\n\n    # Alpha Concept\n\n", 1),
+                encoding="utf-8",
+            )
+            t1_indent, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertIn("missing-h1", {c for c, _, _ in t1_indent})
 
 
 if __name__ == "__main__":
