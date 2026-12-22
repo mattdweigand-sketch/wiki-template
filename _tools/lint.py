@@ -409,6 +409,15 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
     }
 
 
+def _has_symlink_component(repo_root: Path, rel_path: str) -> bool:
+    cur = repo_root
+    for part in Path(rel_path).parts:
+        cur /= part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def _check_workflow_links(
     repo_root: Path, *, restored: bool = False, anchor_cache: dict[Path, set[str]] | None = None
 ) -> LintFailures:
@@ -454,7 +463,7 @@ def _check_workflow_links(
                     if ref == "_meta/lookup-benchmark.json" and rel in {"workflows/ask.md", "workflows/maintain.md"}:
                         continue
                     target = repo_root / ref
-                    if ".." in ref.split("/") or target.is_symlink() or not target.is_file():
+                    if ".." in ref.split("/") or _has_symlink_component(repo_root, ref) or not target.is_file():
                         fails.append(("stale-path", rel, f"line {lineno}: {ref}"))
         if doc in skill_docs:
             parsed_skills[doc] = parsed

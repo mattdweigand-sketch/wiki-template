@@ -475,7 +475,7 @@ class LintTests(unittest.TestCase):
                 root,
                 "AGENTS.md",
                 "# Agents\n\n## Trust boundary\n\n"
-                "See [ingest](workflows/ingest.md#step-1--read) and `_shared/file-link.md`.\n",
+                "See [ingest](workflows/ingest.md#step-1--read), `_shared/file-link.md`, and `_shared/ext-dir/broken.md`.\n",
             )
             _write(root, "_shared/README.md", "# Shared Assets\n\n## Catalog\n\nClean.\n")
             _write(root, "_shared/visuals/guide.md", "# Visual Guide\n\nClean.\n")
@@ -495,10 +495,16 @@ class LintTests(unittest.TestCase):
                 {"_shared/file-link.md", "_shared/dangling-link.md", "_shared/ext-dir"},
             )
             self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/file-link.md"), t1_sym)
+            self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/ext-dir/broken.md"), t1_sym)
             self.assertFalse(any("ext-dir/" in path for _, path, _ in t1_sym))
 
             # Symlinked top-level _shared fails as unexpected top-level entry without traversing external target
-            _write(root, "AGENTS.md", "# Agents\n\n## Trust boundary\n\nSee [ingest](workflows/ingest.md#step-1--read).\n")
+            _write(
+                root,
+                "AGENTS.md",
+                "# Agents\n\n## Trust boundary\n\n"
+                "See [ingest](workflows/ingest.md#step-1--read) and `_shared/broken.md`.\n",
+            )
             shutil.rmtree(root / "_shared")
             (root / "_shared").symlink_to(outside)
             alpha.write_text(
@@ -509,6 +515,7 @@ class LintTests(unittest.TestCase):
             )
             t1_top_sym, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
             self.assertIn(("repo-structure", "_shared", "unexpected top-level entry"), t1_top_sym)
+            self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/broken.md"), t1_top_sym)
             self.assertFalse(any(path.startswith("_shared/") for _, path, _ in t1_top_sym))
 
     def test_shared_anchor_to_invalid_utf8_target_reports_failure_without_crash(self) -> None:
