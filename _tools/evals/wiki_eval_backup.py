@@ -354,6 +354,37 @@ class BackupTests(unittest.TestCase):
                 rp.write_text(bad_payload, encoding="utf-8")
                 self.assertEqual(backup.receipt_status(rp)[0], "invalid")
 
+    def test_shared_assets_included_in_backup_restore_and_symlinks_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            src = base / "repo"
+            src.mkdir()
+            _seed_exportable_repo(src)
+
+            readme_bytes = b"# Shared Assets\n\nSee [Palette](visuals/palette.txt).\n"
+            palette_bytes = b"primary=#112233\naccent=#445566\n"
+            (src / "_shared/visuals").mkdir(parents=True)
+            (src / "_shared/README.md").write_bytes(readme_bytes)
+            (src / "_shared/visuals/palette.txt").write_bytes(palette_bytes)
+
+            zip_file, _, _, _ = backup.build_export(src)
+            manifest, errs = backup.verify_archive(zip_file)
+            self.assertEqual(errs, [])
+            member_paths = {m["path"] for m in manifest["members"]}
+            self.assertIn("_shared/README.md", member_paths)
+            self.assertIn("_shared/visuals/palette.txt", member_paths)
+
+            dest = base / "restored"
+            backup.restore_archive(zip_file, dest)
+            self.assertEqual((dest / "_shared/README.md").read_bytes(), readme_bytes)
+            self.assertEqual((dest / "_shared/visuals/palette.txt").read_bytes(), palette_bytes)
+
+            prior_bytes = zip_file.read_bytes()
+            (src / "_shared/visuals/link.txt").symlink_to(src / "_shared/visuals/palette.txt")
+            with self.assertRaises(backup.BackupError):
+                backup.build_export(src)
+            self.assertEqual(zip_file.read_bytes(), prior_bytes)
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

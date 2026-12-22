@@ -2,7 +2,7 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # Design Notes
@@ -11,7 +11,7 @@ Durable reasons for the live wiki design.
 
 ## Factory apart from product (ICM layout)
 
-`AGENTS.md` is the sole Layer-0 entry catalog and task router (replacing the former separate root router), while `README.md` serves as the human-first front door. Factory references and static JSON schemas live in `_meta/` (with cross-referencing, lookup, approval-gate, and maintenance entry formats consolidated into `_meta/schema.md`), copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and flat task contracts live in `workflows/`. Inside `wiki/`, human-facing orientation (`overview.md`, `glossary.md`, `index.md`) and entity shelves stay cleanly separated from operational maintenance pages (`wiki/_maintenance/`), machine ledgers (`wiki/_state/`), and rotated log slices (`wiki/_archive/`), while runtime caches/scratch stay in gitignored `tmp/`.
+`AGENTS.md` is the sole Layer-0 entry catalog and task router (replacing the former separate root router), while `README.md` serves as the human-first front door. Factory references and static JSON schemas live in `_meta/` (with cross-referencing, lookup, approval-gate, and maintenance entry formats consolidated into `_meta/schema.md`), tracked reusable assets live in `_shared/` (governed by [`_shared/README.md`](../_shared/README.md) with on-demand category subfolders), copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and flat task contracts live in `workflows/`. Inside `wiki/`, human-facing orientation (`overview.md`, `glossary.md`, `index.md`) and entity shelves stay cleanly separated from operational maintenance pages (`wiki/_maintenance/`), machine ledgers (`wiki/_state/`), and rotated log slices (`wiki/_archive/`), while local immutable inputs stay in `raw/`, finished one-off outputs stay in `deliverables/`, and runtime caches/scratch stay in gitignored `tmp/`.
 
 ## Ready-to-use clone
 
@@ -61,7 +61,7 @@ Agents curate outbound `## Related pages` with standard relative Markdown links 
 |---|---|
 | Ready clone & CI | Clean-slate `wiki/`, four universal core types, and neutral raw buckets ship with the clone. GitHub Actions runs portable checks on Python 3.13. |
 | Route-first workflows | `AGENTS.md` routes directly to flat task contracts in `workflows/` so agents load only task-relevant rules. |
-| Three-tier lint | `_tools/lint.py` enforces Tier-1 structure, links, anchors, skill wrappers, and full-hash raw provenance; `_tools/lint_signals.py` surfaces Tier-2 review candidates (`>18 KB` `bloated_entities`, etc.); Tier-3 judgment runs via `/wiki-lint`. |
+| Three-tier lint | `_tools/lint.py` enforces Tier-1 structure (including `_shared/` symlink bans), links, anchors, operational path references across governance and shared guidance, skill wrappers, and full-hash raw provenance; `_tools/lint_signals.py` surfaces Tier-2 review candidates (`>18 KB` `bloated_entities`, etc.); Tier-3 judgment runs via `/wiki-lint`. |
 | SQLite FTS5 lookup | `_tools/wiki_lookup.py` serves ranked `query` (default / `general` / legacy `auto`, never touching the raw registry), strict explicit `--intent document` and `--intent originals`, `glossary`, and `backlinks` with atomic cached FTS5 (`--no-rebuild` in-memory safety) and `_meta/aliases.json`. |
 | Raw provenance | `wiki/_state/raw-artifacts.json` binds every local `raw/` file to one source page, size, SHA-256 hash, and capture date; hooks and CI block deletion, mutation, rebinding, or tracked `raw/` bytes. |
 | Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run `_tools/wiki_evidence.py` with a hidden calibration plant and independent verifiers. |
@@ -71,7 +71,7 @@ Agents curate outbound `## Related pages` with standard relative Markdown links 
 
 ## Customization
 
-Run `/wiki-setup` (or edit [`wiki/_maintenance/domain.md`](../wiki/_maintenance/domain.md) directly) to name the context, describe its scope, and list target questions. Register new domain-specific entity types in [`_meta/entity-catalog.json`](entity-catalog.json) (and mirror in `AGENTS.md`), add synonym groups to [`_meta/aliases.json`](aliases.json), and update [`_meta/raw-buckets.json`](raw-buckets.json) alongside tracked `raw/` bucket placeholders if a different raw taxonomy fits better.
+Run `/wiki-setup` (or edit [`wiki/_maintenance/domain.md`](../wiki/_maintenance/domain.md) directly) to name the context, describe its scope, and list target questions. Register new domain-specific entity types in [`_meta/entity-catalog.json`](entity-catalog.json) (and mirror in `AGENTS.md`), add synonym groups to [`_meta/aliases.json`](aliases.json), create `_shared/` category folders on demand under [`_shared/README.md`](../_shared/README.md) when adding reusable assets, and update [`_meta/raw-buckets.json`](raw-buckets.json) alongside tracked `raw/` bucket placeholders if a different raw taxonomy fits better.
 
 ## Credits
 

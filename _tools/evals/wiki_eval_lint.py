@@ -391,6 +391,176 @@ class LintTests(unittest.TestCase):
             t1_indent, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
             self.assertIn("missing-h1", {c for c, _, _ in t1_indent})
 
+    def test_shared_root_allowed_forbids_symlinks_and_checks_links_and_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            root = base / "repo"
+            root.mkdir()
+            _make_mini_wiki(root)
+            _write(
+                root,
+                "AGENTS.md",
+                "# Agents\n\n## Trust boundary\n\n"
+                "See [ingest](workflows/ingest.md#step-1--read) and [Shared Assets](_shared/README.md).\n",
+            )
+            _write(
+                root,
+                "_shared/README.md",
+                "# Shared Assets\n\n## Catalog\n\n"
+                "See [Visual Guide](visuals/guide.md) and [Palette](visuals/palette.txt).\n",
+            )
+            _write(
+                root,
+                "_shared/visuals/guide.md",
+                "# Visual Guide\n\nSee [Shared Assets](../README.md#catalog) and [Palette](palette.txt).\n",
+            )
+            _write(root, "_shared/visuals/palette.txt", "primary=#112233\n")
+            alpha = root / "wiki/concepts/alpha-concept.md"
+            alpha.write_text(
+                alpha.read_text("utf-8").replace(
+                    "confidence: high",
+                    "confidence: high\nauthority_kind: local-resource\nauthority_ref: _shared/visuals/guide.md",
+                ),
+                encoding="utf-8",
+            )
+            t1, _ = self._run_in(root, provenance_view="live")
+            self.assertEqual(t1, [])
+
+            # Unknown top-level folder and Finder metadata inside _shared/ still fail
+            _write(root, "misc/stray.md", "# Stray\n")
+            _write(root, "_shared/.DS_Store", "junk")
+            t1_meta, _ = self._run_in(root, provenance_view="live")
+            self.assertIn(("repo-structure", "misc", "unexpected top-level entry"), t1_meta)
+            self.assertIn(("os-metadata", "_shared/.DS_Store", "remove Finder metadata file"), t1_meta)
+            shutil.rmtree(root / "misc")
+            (root / "_shared/.DS_Store").unlink()
+
+            # Broken relative link, escaping link, broken anchor, and stale operational paths
+            _write(
+                root,
+                "AGENTS.md",
+                "# Agents\n\n## Trust boundary\n\n"
+                "See [ingest](workflows/ingest.md#step-1--read) and `_shared/resources/missing.md`.\n",
+            )
+            _write(
+                root,
+                "_shared/README.md",
+                "# Shared Assets\n\n## Catalog\n\n"
+                "See [Missing](voice/missing.md), [Escape](../../outside.md), and `_shared/voice/missing.md`.\n",
+            )
+            _write(
+                root,
+                "_shared/visuals/guide.md",
+                "# Visual Guide\n\nSee [Missing Anchor](../README.md#missing-section).\n",
+            )
+            t1_links, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertIn(("workflow-link", "_shared/README.md", "broken link: voice/missing.md"), t1_links)
+            self.assertIn(("workflow-link", "_shared/README.md", "link escapes repo: ../../outside.md"), t1_links)
+            self.assertIn(
+                ("workflow-link", "_shared/visuals/guide.md", "broken anchor: ../README.md#missing-section"),
+                t1_links,
+            )
+            self.assertEqual(
+                sorted((doc, msg) for code, doc, msg in t1_links if code == "stale-path"),
+                [
+                    ("AGENTS.md", "line 5: _shared/resources/missing.md"),
+                    ("_shared/README.md", "line 5: _shared/voice/missing.md"),
+                ],
+            )
+            t1_restored, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
+            self.assertFalse(any(code == "stale-path" for code, _, _ in t1_restored))
+
+            # Reset clean docs before symlink checks
+            _write(
+                root,
+                "AGENTS.md",
+                "# Agents\n\n## Trust boundary\n\n"
+                "See [ingest](workflows/ingest.md#step-1--read), `_shared/file-link.md`, and `_shared/ext-dir/broken.md`.\n",
+            )
+            _write(root, "_shared/README.md", "# Shared Assets\n\n## Catalog\n\nClean.\n")
+            _write(root, "_shared/visuals/guide.md", "# Visual Guide\n\nClean.\n")
+
+            # Symlinks inside _shared/ (file, dangling, external dir) fail without traversing external targets
+            outside = base / "outside"
+            outside.mkdir()
+            _write(outside, ".DS_Store", "outside junk")
+            _write(outside, "broken.md", "# Outside\n\nSee [Nope](missing.md) and `_shared/voice/missing.md`.\n")
+            (root / "_shared/file-link.md").symlink_to(root / "_shared/README.md")
+            (root / "_shared/dangling-link.md").symlink_to(root / "_shared/no-such-file.md")
+            (root / "_shared/ext-dir").symlink_to(outside)
+            t1_sym, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            sym_paths = {path for code, path, msg in t1_sym if code == "repo-structure" and "symlink" in msg}
+            self.assertEqual(
+                sym_paths,
+                {"_shared/file-link.md", "_shared/dangling-link.md", "_shared/ext-dir"},
+            )
+            self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/file-link.md"), t1_sym)
+            self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/ext-dir/broken.md"), t1_sym)
+            self.assertFalse(any("ext-dir/" in path for _, path, _ in t1_sym))
+
+            # Symlinked top-level _shared fails as unexpected top-level entry without traversing external target
+            _write(
+                root,
+                "AGENTS.md",
+                "# Agents\n\n## Trust boundary\n\n"
+                "See [ingest](workflows/ingest.md#step-1--read) and `_shared/broken.md`.\n",
+            )
+            shutil.rmtree(root / "_shared")
+            (root / "_shared").symlink_to(outside)
+            alpha.write_text(
+                alpha.read_text("utf-8").replace(
+                    "\nauthority_kind: local-resource\nauthority_ref: _shared/visuals/guide.md", ""
+                ),
+                encoding="utf-8",
+            )
+            t1_top_sym, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertIn(("repo-structure", "_shared", "unexpected top-level entry"), t1_top_sym)
+            self.assertIn(("stale-path", "AGENTS.md", "line 5: _shared/broken.md"), t1_top_sym)
+            self.assertFalse(any(path.startswith("_shared/") for _, path, _ in t1_top_sym))
+
+    def test_shared_anchor_to_invalid_utf8_target_reports_failure_without_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(root, "_shared/README.md", "# Shared Assets\n\nSee [Copy](voice/guide.md#copy).\n")
+            guide = root / "_shared/voice/guide.md"
+            guide.parent.mkdir(parents=True, exist_ok=True)
+            guide.write_bytes(b"## Copy\n\xff")
+            fails, _, _ = lint.run_tier1_lint(repo_root=root)
+            self.assertTrue(
+                any(
+                    code == "workflow-link" and doc == "_shared/README.md" and "_shared/voice/guide.md" in msg
+                    for code, doc, msg in fails
+                ),
+                f"Expected workflow-link failure mentioning _shared/voice/guide.md, got: {fails}",
+            )
+            self.assertTrue(
+                any(code == "encoding" and doc == "_shared/voice/guide.md" for code, doc, _ in fails),
+                f"Expected encoding failure for _shared/voice/guide.md, got: {fails}",
+            )
+
+    def test_stale_path_exemptions_apply_only_to_generated_wiki_files_and_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            stale_ref = "Missing `_shared/voice/missing.md`.\n"
+            _write(root, "_shared/resources/status.md", f"# Status\n\n{stale_ref}")
+            _write(root, "_shared/visuals/_index.md", f"# Visuals\n\n{stale_ref}")
+            _write(root, "_shared/voice/guide.md", f"# Voice\n\n{stale_ref}")
+            _write(root, "wiki/_maintenance/status.md", f"# Wiki Status\n\n{stale_ref}")
+            _write(root, "wiki/concepts/_index.md", f"# Concepts\n\n{stale_ref}")
+            fails, _, _ = lint.run_tier1_lint(repo_root=root)
+            self.assertEqual(
+                sorted((doc, msg) for code, doc, msg in fails if code == "stale-path"),
+                [
+                    ("_shared/resources/status.md", "line 3: _shared/voice/missing.md"),
+                    ("_shared/visuals/_index.md", "line 3: _shared/voice/missing.md"),
+                    ("_shared/voice/guide.md", "line 3: _shared/voice/missing.md"),
+                ],
+            )
+            restored, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
+            self.assertFalse(any(code == "stale-path" for code, _, _ in restored))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

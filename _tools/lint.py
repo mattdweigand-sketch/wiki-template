@@ -75,7 +75,7 @@ LintFailures = list[LintFailure]
 ADJUDICATIONS_PATH = state_relpath("lint-adjudications.json")
 ROOT_ALLOWED_FILES = frozenset({".gitignore", "AGENTS.md", "LICENSE", "README.md", "pyproject.toml"})
 ROOT_ALLOWED_DIRS = frozenset({
-    ".agents", ".git", ".github", "_meta", "_templates", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
+    ".agents", ".git", ".github", "_meta", "_shared", "_templates", "_tools", "deliverables", "raw", "tmp", "wiki", "workflows",
 })
 WIKI_ALLOWED_FILES = frozenset(f"{n}.md" for n in ROOT_META_PAGES)
 WIKI_MAINTENANCE_ALLOWED_FILES = frozenset(f"{n}.md" for n in MAINTENANCE_META_PAGES)
@@ -101,7 +101,7 @@ _WORKFLOW_REF_RE = re.compile(r"`(workflows/[A-Za-z0-9._/-]+\.md)`")
 # Include literal paths in code spans and command examples that Markdown link checks skip.
 _OPERATIONAL_PATH_RE = re.compile(
     r"(?<![\w./-])(?:\./)?(?:"
-    r"(?:wiki|workflows|_meta|_templates|_tools|scripts|\.agents)/[\w.-]+(?:/[\w.-]+)*\.(?:md|py|jsonl?)"
+    r"(?:wiki|workflows|_meta|_shared|_templates|_tools|scripts|\.agents)/[\w.-]+(?:/[\w.-]+)*\.(?:md|py|jsonl?)"
     r"|(?:CONTEXT|REFERENCES|SCHEMA)\.md)(?![\w/-])"
 )
 _GFM_STRIP_RE = re.compile(r"[^\w\s-]")
@@ -193,7 +193,12 @@ def _check_md_links_in_text(
             fails.append((check_code, rel_label, f"broken link: {raw_target}"))
         elif frag and cand.is_file() and cand.suffix.lower() == ".md":
             if cand not in anchor_cache:
-                anchor_cache[cand] = _gfm_heading_slugs(cand, cand.read_text(encoding="utf-8"))
+                try:
+                    anchor_cache[cand] = _gfm_heading_slugs(cand, cand.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError) as exc:
+                    target_rel = cand.relative_to(repo_root).as_posix()
+                    fails.append((check_code, rel_label, f"cannot read anchor target {target_rel}: {exc}"))
+                    continue
             if frag.lower() not in anchor_cache[cand]:
                 fails.append((check_code, rel_label, f"broken anchor: {raw_target}"))
     return fails
@@ -319,9 +324,9 @@ def _check_folder_structure(
     for p in sorted(repo_root.iterdir()):
         if p.is_symlink() or (p.is_dir() and p.name not in ROOT_ALLOWED_DIRS) or (p.is_file() and p.name not in ROOT_ALLOWED_FILES):
             fails.append(("repo-structure", p.name, "unexpected top-level entry"))
-        elif p.is_dir() and p.name == "_templates":
+        elif p.is_dir() and p.name in {"_shared", "_templates"}:
             fails.extend(
-                ("repo-structure", e.relative_to(repo_root).as_posix(), "unexpected _templates/ symlink")
+                ("repo-structure", e.relative_to(repo_root).as_posix(), f"unexpected {p.name}/ symlink")
                 for e in sorted(p.rglob("*"))
                 if e.is_symlink()
             )
@@ -404,6 +409,15 @@ def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
     }
 
 
+def _has_symlink_component(repo_root: Path, rel_path: str) -> bool:
+    cur = repo_root
+    for part in Path(rel_path).parts:
+        cur /= part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def _check_workflow_links(
     repo_root: Path, *, restored: bool = False, anchor_cache: dict[Path, set[str]] | None = None
 ) -> LintFailures:
@@ -423,21 +437,33 @@ def _check_workflow_links(
     ]
     if (repo_root / "workflows").is_dir():
         docs.extend(sorted((repo_root / "workflows").rglob("*.md")))
+    shared_dir = repo_root / "_shared"
+    if shared_dir.is_dir() and not shared_dir.is_symlink():
+        docs.extend(sorted(p for p in shared_dir.rglob("*.md") if p.is_file() and not p.is_symlink()))
     if (repo_root / "wiki").is_dir():
         docs.extend(sorted(p for p in (repo_root / "wiki").glob(f"*/{SHELF_INDEX_NAME}") if p.is_file() and not p.is_symlink()))
     skill_docs = sorted((repo_root / ".agents/skills").glob("wiki-*/SKILL.md")) if (repo_root / ".agents/skills").is_dir() else []
     acache = anchor_cache if anchor_cache is not None else {}
     parsed_skills: dict[Path, ParsedPage] = {}
     for doc in (*docs, *skill_docs):
-        rel, text = doc.relative_to(repo_root).as_posix(), doc.read_text(encoding="utf-8")
+        rel = doc.relative_to(repo_root).as_posix()
+        try:
+            text = doc.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            fails.append(("encoding", rel, f"not valid UTF-8: {exc}"))
+            continue
         parsed = ParsedPage(doc, text)
-        if not restored and doc.name != SHELF_INDEX_NAME and doc.name != "status.md":
+        is_generated = rel == "wiki/_maintenance/status.md" or (
+            doc.name == SHELF_INDEX_NAME and doc.parent.parent == repo_root / "wiki"
+        )
+        if not restored and not is_generated:
             for lineno, line in enumerate(text.splitlines(), 1):
                 for ref in _OPERATIONAL_PATH_RE.findall(line):
                     # Fresh clones add the benchmark once real pages answer a user question.
                     if ref == "_meta/lookup-benchmark.json" and rel in {"workflows/ask.md", "workflows/maintain.md"}:
                         continue
-                    if ".." in ref.split("/") or not (repo_root / ref).is_file():
+                    target = repo_root / ref
+                    if ".." in ref.split("/") or _has_symlink_component(repo_root, ref) or not target.is_file():
                         fails.append(("stale-path", rel, f"line {lineno}: {ref}"))
         if doc in skill_docs:
             parsed_skills[doc] = parsed
@@ -447,11 +473,13 @@ def _check_workflow_links(
             )
         )
     for sdoc in skill_docs:
-        rel, parsed = sdoc.relative_to(repo_root).as_posix(), parsed_skills[sdoc]
-        if parsed.fm_error or parsed.fm is None or parsed.fm.get("name", "").strip() != sdoc.parent.name or not parsed.fm.get("description", "").strip():
+        if (sparsed := parsed_skills.get(sdoc)) is None:
+            continue
+        rel = sdoc.relative_to(repo_root).as_posix()
+        if sparsed.fm_error or sparsed.fm is None or sparsed.fm.get("name", "").strip() != sdoc.parent.name or not sparsed.fm.get("description", "").strip():
             fails.append(("skill-wrapper", rel, "invalid skill frontmatter (name must match folder with description)"))
         else:
-            wrefs = _WORKFLOW_REF_RE.findall(parsed.body)
+            wrefs = _WORKFLOW_REF_RE.findall(sparsed.body)
             if not wrefs:
                 fails.append(("skill-wrapper", rel, "skill wrapper must reference a workflows/*.md file"))
             fails.extend(("skill-wrapper", rel, f"missing workflow target: {r}") for r in wrefs if not (repo_root / r).is_file())

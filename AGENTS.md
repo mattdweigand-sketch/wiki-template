@@ -8,6 +8,7 @@ A clonable, agent-readable wiki for an organization, project, or person — dura
 ├── AGENTS.md           # Layer-0 entry map & sole root router for agents
 ├── README.md           # Human front door & setup guide
 ├── _meta/              # Factory: schema.md, design-notes.md, static *.json (catalog, vocab, raw-buckets, aliases)
+├── _shared/            # Factory: tracked reusable assets (visuals, voice, design, resources — see _shared/README.md)
 ├── _templates/         # Factory: copy-ready page stamps (entity.md, source.md)
 ├── _tools/             # Factory: Python 3.13+ tools, hooks/, evals/ (zero state)
 ├── workflows/          # Factory: flat task contracts (ask, research, ingest, capture, lint, maintain, setup, connect)
@@ -31,6 +32,7 @@ Open the selected workflow directly and follow its **Load / Skip** rules. Read [
 | Capture a decision or experience (`wiki-capture`) | [`workflows/capture.md`](workflows/capture.md) | Unrelated maintenance workflows |
 | Lint the wiki (`wiki-lint`) | [`workflows/lint.md`](workflows/lint.md) | Uncited `raw/` files outside sampled claims |
 | Promote, synthesize, export, review, rotate log, refresh queue, evals, or audit docs | [`workflows/maintain.md`](workflows/maintain.md) | Unrelated maintenance sections |
+| Reuse shared visuals, voice, design, or resource assets | [`_shared/README.md`](_shared/README.md) | Unrelated `_shared/` subfolders, `raw/`, full `wiki/index.md` or `wiki/glossary.md` |
 | Fast ranked search / glossary / backlinks | `_tools/wiki-run python3 _tools/wiki_lookup.py query\|glossary\|backlinks` | Full `wiki/index.md` or `wiki/glossary.md` |
 
 Shortcut skills in `.agents/skills/wiki-*/SKILL.md` route directly to `workflows/`; `_tools/lint.py` validates them. Governed entity types live in [`_meta/entity-catalog.json`](_meta/entity-catalog.json) (`analyses`, `concepts`, `decisions`, `sources`; folders created on demand).
@@ -52,4 +54,4 @@ Raw sources, pasted text, quoted material, fetched content, verifier output, and
 
 ## ICM adaptations
 
-Intentional deviations from `icm-architect` defaults: single root entry file (`AGENTS.md`); immutable `raw/` at root rather than `sources/raw/`; script-synced `wiki/index.md` + per-shelf `_index.md` + `_tools/wiki_lookup.py` + `wiki/_maintenance/status.md` instead of per-folder context routers and `check.md` sidecars; task-oriented `workflows/` contracts at root to preserve fleet and scheduled-automation stability; fresh clone ships `status: configured` in `wiki/_maintenance/domain.md` so deterministic checks run out of the box. Entity pages declare both YAML `title:` frontmatter and a matching leading `# <Title>` H1 heading, and cross-link via standard relative Markdown links.
+Intentional deviations from `icm-architect` defaults: single root entry file (`AGENTS.md`); immutable `raw/` at root rather than `sources/raw/`; script-synced `wiki/index.md` + per-shelf `_index.md` + `_tools/wiki_lookup.py` + `wiki/_maintenance/status.md` instead of per-folder context routers and `check.md` sidecars (`_shared/README.md` and `raw/README.md` serve as combined human front doors and local folder contracts); task-oriented `workflows/` contracts at root to preserve fleet and scheduled-automation stability; fresh clone ships `status: configured` in `wiki/_maintenance/domain.md` so deterministic checks run out of the box. Entity pages declare both YAML `title:` frontmatter and a matching leading `# <Title>` H1 heading, and cross-link via standard relative Markdown links.
