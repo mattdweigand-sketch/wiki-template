@@ -6,13 +6,14 @@ A clonable, human-readable and agent-readable knowledge base built on the [Karpa
 
 - **[Domain Homepage (`wiki/overview.md`)](wiki/overview.md)** — browse compiled knowledge by subject (customize as your wiki grows).
 - **[All Pages](wiki/index.md)** · **[Glossary](wiki/glossary.md)** (per-shelf `_index.md` directories appear automatically as shelves are populated)
-- **[Wiki Status](wiki/_maintenance/status.md)** · **[Domain Config](wiki/_maintenance/domain.md)** · **[Contradictions](wiki/_maintenance/contradictions.md)** · **[Missing Evidence](wiki/_maintenance/sourcing-queue.md)** · **[Activity Log](wiki/_maintenance/log.md)**
+- **[Shared Assets](_shared/README.md)** · **[Wiki Status](wiki/_maintenance/status.md)** · **[Domain Config](wiki/_maintenance/domain.md)** · **[Contradictions](wiki/_maintenance/contradictions.md)** · **[Missing Evidence](wiki/_maintenance/sourcing-queue.md)** · **[Activity Log](wiki/_maintenance/log.md)**
 
 ## Everyday Folders
 
 | Folder | Purpose |
 |---|---|
 | `wiki/` | Compiled knowledge (`overview.md`, `glossary.md`, `index.md`, on-demand entity shelves with `_index.md`, plus `_maintenance/`) |
+| [`_shared/`](_shared/README.md) | Tracked reusable assets (visuals, voice, design, resources — created on demand) |
 | `raw/` | Immutable local source originals (gitignored; buckets in [`_meta/raw-buckets.json`](_meta/raw-buckets.json)) |
 | `deliverables/` | Finished one-off outputs included in off-device backups |
 

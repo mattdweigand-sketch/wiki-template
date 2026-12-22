@@ -54,7 +54,7 @@ Choose the narrowest `source_type` governed by `_meta/schema-vocabularies.json`.
 Canonical contract for the three gated boundaries in [`AGENTS.md#approval-gate`](../AGENTS.md#approval-gate):
 
 1. **Analysis capture:** new `wiki/analyses/` page synthesizing 3+ pages (~300+ prose words) with durable domain value.
-2. **Artifact promotion:** reusable distinction, framework, open-question resolution, operating rule, or owner-page update.
+2. **Artifact promotion:** reusable distinction, framework, open-question resolution, operating rule, reusable shared asset ([`_shared/README.md`](../_shared/README.md)), or owner-page update.
 3. **Synthesis promotion:** reviewed synthesis drafts or graded confidence/status updates.
 
 Before writing any gated change, preview the exact proposed page text or diff (including log entry) in chat and wait for explicit `approve`. After approval, write files, append via `_tools/wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`. Git commit history is the durable audit log.
