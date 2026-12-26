@@ -93,7 +93,7 @@ def _inventory(repo_root: Path, output: Path) -> tuple[list[tuple[str, Path]], l
             rel = dp.relative_to(repo_root).as_posix()
             if dp.is_symlink():
                 raise BackupError(f"tree contains symlink: {rel}")
-            if rel != "tmp" and d not in SKIP_DIRS:
+            if rel != "tmp" and (rel.startswith("raw/") or d not in SKIP_DIRS):
                 dirs.append((rel, stat.S_IMODE(dp.lstat().st_mode) & 0o777))
                 kept.append(d)
         dirnames[:] = kept
@@ -338,7 +338,7 @@ def _run_rclone(rclone_bin: str, *args: str) -> str:
 
 
 def ensure_google_drive_remote(remote: str, rclone_bin: str = "rclone") -> None:
-    remotes = {line.strip().rstrip(":") for line in _run_rclone(rclone_bin, "listremotes").splitlines() if line.strip()}
+    remotes = {line.split()[0].rstrip(":") for line in _run_rclone(rclone_bin, "listremotes").splitlines() if line.strip()}
     if remote in remotes:
         return
     print(f"rclone remote {remote!r} was not found; starting Google Drive auth.", flush=True)
@@ -349,7 +349,7 @@ def ensure_google_drive_remote(remote: str, rclone_bin: str = "rclone") -> None:
         raise BackupError(f"{rclone_bin!r} not found; install rclone before upload") from exc
     if proc.returncode != 0:
         raise BackupError(f"{rclone_bin} config create {remote} failed with exit {proc.returncode}")
-    remotes = {line.strip().rstrip(":") for line in _run_rclone(rclone_bin, "listremotes").splitlines() if line.strip()}
+    remotes = {line.split()[0].rstrip(":") for line in _run_rclone(rclone_bin, "listremotes").splitlines() if line.strip()}
     if remote not in remotes:
         raise BackupError(f"rclone remote {remote!r} was not created")
 
@@ -359,10 +359,60 @@ def _previous_backup_dir(target: str) -> str:
     if parsed is None:
         raise BackupError("--upload-target must be an rclone path like remote:path/file.zip")
     remote, remote_path = parsed
-    parent = PurePosixPath(remote_path).parent.as_posix()
+    parent = PurePosixPath(remote_path.lstrip("/")).parent.as_posix()
     if parent in {"", ".", "/"}:
         return f"{remote}:backup-previous"
     return f"{remote}:{parent}-previous"
+
+
+def verify_upload_destination(
+    target: str,
+    rclone_bin: str = "rclone",
+    *,
+    allowed_target: str | None = None,
+    expected_drive_folder_id: str | None = None,
+) -> None:
+    """Optionally enforce an allowed destination and Google Drive root folder ID before upload."""
+    parsed = parse_rclone_target(target)
+    if parsed is None:
+        raise BackupError("--upload-target must be an rclone path like remote:path/file.zip")
+    if allowed_target and target != allowed_target:
+        raise BackupError(
+            f"refusing upload to {target!r}; only allowed destination {allowed_target!r} is permitted"
+        )
+    if not expected_drive_folder_id:
+        return
+    remote, remote_path = parsed
+    path_parts = PurePosixPath(remote_path.lstrip("/")).parts
+    if len(path_parts) < 2:
+        raise BackupError("refusing upload: --expected-drive-folder-id requires a folder path like remote:folder/file.zip")
+    folder_name = path_parts[0]
+    remote_types: dict[str, str] = {}
+    for line in _run_rclone(rclone_bin, "listremotes", "--long").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].endswith(":"):
+            remote_types[parts[0].rstrip(":")] = parts[1].strip().lower()
+    if remote_types.get(remote) != "drive":
+        raise BackupError(
+            f"refusing upload: rclone remote {remote!r} must be type 'drive' "
+            f"(observed {remote_types.get(remote)!r})"
+        )
+    try:
+        entries = json.loads(_run_rclone(rclone_bin, "lsjson", f"{remote}:", "--dirs-only", "--max-depth", "1"))
+    except ValueError as exc:
+        raise BackupError(f"cannot parse rclone lsjson output for {remote}:") from exc
+    if not isinstance(entries, list):
+        raise BackupError(f"unexpected rclone lsjson payload for {remote}:")
+    matched = [
+        e for e in entries
+        if isinstance(e, dict) and e.get("Name") == folder_name and e.get("IsDir") is True
+    ]
+    folder_ids = [str(e.get("ID", "")) for e in matched]
+    if folder_ids != [expected_drive_folder_id]:
+        raise BackupError(
+            f"refusing upload: remote {remote!r} folder {folder_name!r} IDs {folder_ids!r} "
+            f"must match expected Google Drive folder uniquely ({expected_drive_folder_id})"
+        )
 
 
 def upload_and_verify(
@@ -373,6 +423,8 @@ def upload_and_verify(
     rclone_bin: str = "rclone",
     *,
     init_drive_remote: str | None = None,
+    allowed_target: str | None = None,
+    expected_drive_folder_id: str | None = None,
 ) -> None:
     parsed = parse_rclone_target(target)
     if parsed is None:
@@ -380,8 +432,15 @@ def upload_and_verify(
     remote = parsed[0]
     if init_drive_remote and init_drive_remote != remote:
         raise BackupError(f"--init-rclone-drive {init_drive_remote!r} does not match --upload-target remote {remote!r}")
+    if allowed_target and target != allowed_target:
+        raise BackupError(
+            f"refusing upload to {target!r}; only allowed destination {allowed_target!r} is permitted"
+        )
     if init_drive_remote:
         ensure_google_drive_remote(init_drive_remote, rclone_bin)
+    verify_upload_destination(
+        target, rclone_bin, allowed_target=allowed_target, expected_drive_folder_id=expected_drive_folder_id
+    )
     prev_dir = _previous_backup_dir(target)
     _run_rclone(
         rclone_bin,
@@ -467,16 +526,66 @@ def write_receipt(
     return receipt
 
 
+def _git_is_dirty(repo_root: Path) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def _live_content_counts(repo_root: Path) -> tuple[int, int]:
+    counts: list[int] = []
+    for folder in ("raw", "deliverables"):
+        base = repo_root / folder
+        prefix = f"{folder}/"
+        if not base.is_dir() or base.is_symlink():
+            counts.append(0)
+            continue
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(base):
+            cur = Path(dirpath)
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not (cur / d).is_symlink() and (folder == "raw" or d not in SKIP_DIRS)
+            ]
+            for name in sorted(filenames):
+                p = cur / name
+                if p.is_symlink() or not p.is_file():
+                    continue
+                rel = p.relative_to(repo_root).as_posix()
+                if not _is_placeholder_member(prefix, rel):
+                    total += 1
+        counts.append(total)
+    return counts[0], counts[1]
+
+
 def _check_shrink_guard(receipt_path: Path, raw_count: int, deliverables_count: int) -> None:
     """Refuse remote overwrite when append-only raw/ or deliverables/ counts drop below the previous receipt."""
-    if not receipt_path.is_file():
+    if not receipt_path.exists() and not receipt_path.is_symlink():
         return
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise BackupError("backup receipt is not a regular file; inspect or remove it, or pass --allow-shrink to override")
     try:
         data = load_json(receipt_path)
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
+    except (OSError, ValueError) as exc:
+        raise BackupError(
+            f"backup receipt is unreadable or malformed ({exc}); inspect or remove it, or pass --allow-shrink to override"
+        ) from exc
+    if not isinstance(data, dict) or not is_strict_int(data.get("schema_version")) or data["schema_version"] != 1:
+        raise BackupError(
+            "backup receipt must be a valid schema_version=1 JSON object; inspect or remove it, or pass --allow-shrink to override"
+        )
+    for key in ("deliverables_count", "raw_count"):
+        if key in data and (not is_strict_int(data[key]) or data[key] < 0):
+            raise BackupError(
+                f"backup receipt has invalid {key}; inspect or remove it, or pass --allow-shrink to override"
+            )
     prev_deliv = data.get("deliverables_count")
     if is_strict_int(prev_deliv) and deliverables_count < prev_deliv:
         raise BackupError(
@@ -598,6 +707,16 @@ def receipt_status(
             return "outdated", f"repository HEAD changed since last verified backup ({ts}); run wiki-export"
         if rec_manifest is None and rec_head is None and _commits_since(root, ts) > 0:
             return "outdated", f"repository has commits since last verified backup ({ts}); run wiki-export"
+        if _git_is_dirty(root):
+            return "outdated", f"repository has uncommitted changes since last verified backup ({ts}); run wiki-export"
+        rec_raw = data.get("raw_count")
+        rec_deliv = data.get("deliverables_count")
+        if rec_raw is not None or rec_deliv is not None:
+            live_raw, live_deliv = _live_content_counts(root)
+            if rec_raw is not None and live_raw != rec_raw:
+                return "outdated", f"raw/ file count changed ({rec_raw} -> {live_raw}) since last verified backup ({ts}); run wiki-export"
+            if rec_deliv is not None and live_deliv != rec_deliv:
+                return "outdated", f"deliverables/ file count changed ({rec_deliv} -> {live_deliv}) since last verified backup ({ts}); run wiki-export"
     return "fresh", f"last verified remote backup: {ts}"
 
 
@@ -609,6 +728,8 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--dry-run", action="store_true")
     ex.add_argument("--skip-upload", action="store_true")
     ex.add_argument("--upload-target", default="", help="Optional rclone destination remote:path/file.zip.")
+    ex.add_argument("--allowed-upload-target", default="", help="Optional allowlisted rclone destination; refuses mismatches.")
+    ex.add_argument("--expected-drive-folder-id", default="", help="Optional Google Drive root folder ID to verify uniquely before upload.")
     ex.add_argument("--init-rclone-drive", default="", help="Initialize Google Drive rclone remote before upload.")
     ex.add_argument("--rclone-bin", default="rclone")
     ex.add_argument("--receipt-path", type=Path, default=DEFAULT_RECEIPT_REL)
@@ -627,14 +748,22 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.command == "export":
-            if args.init_rclone_drive and (args.skip_upload or not args.upload_target):
-                raise BackupError("--init-rclone-drive requires --upload-target without --skip-upload")
+            if (args.init_rclone_drive or args.allowed_upload_target or args.expected_drive_folder_id) and (
+                args.skip_upload or not args.upload_target
+            ):
+                raise BackupError("--init-rclone-drive, --allowed-upload-target, and --expected-drive-folder-id require --upload-target without --skip-upload")
             if args.upload_target and not args.skip_upload:
                 parsed = parse_rclone_target(args.upload_target)
                 if parsed is None:
                     raise BackupError("--upload-target must be an rclone path like remote:path/file.zip")
                 if args.init_rclone_drive and args.init_rclone_drive != parsed[0]:
                     raise BackupError(f"--init-rclone-drive {args.init_rclone_drive!r} does not match --upload-target remote {parsed[0]!r}")
+                if args.allowed_upload_target and args.upload_target != args.allowed_upload_target:
+                    raise BackupError(
+                        f"refusing upload to {args.upload_target!r}; only allowed destination {args.allowed_upload_target!r} is permitted"
+                    )
+                if args.expected_drive_folder_id and len(PurePosixPath(parsed[1].lstrip("/")).parts) < 2:
+                    raise BackupError("refusing upload: --expected-drive-folder-id requires a folder path like remote:folder/file.zip")
             root = args.repo_root.resolve()
             rpath = args.receipt_path if args.receipt_path.is_absolute() else root / args.receipt_path
             shrink_receipt = rpath if (args.upload_target and not args.skip_upload and not args.allow_shrink) else None
@@ -647,7 +776,16 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             print(f"Wiki export created: {snap.output}\nSize bytes: {snap.count_or_bytes}\nSHA-256: {snap.sha256}\nContent counts: raw={snap.raw_count}, deliverables={snap.deliverables_count}")
             if args.upload_target and not args.skip_upload:
-                upload_and_verify(snap.output, args.upload_target, snap.count_or_bytes, snap.md5, args.rclone_bin, init_drive_remote=args.init_rclone_drive or None)
+                upload_and_verify(
+                    snap.output,
+                    args.upload_target,
+                    snap.count_or_bytes,
+                    snap.md5,
+                    args.rclone_bin,
+                    init_drive_remote=args.init_rclone_drive or None,
+                    allowed_target=args.allowed_upload_target or None,
+                    expected_drive_folder_id=args.expected_drive_folder_id or None,
+                )
                 rec = write_receipt(
                     rpath,
                     snap.count_or_bytes,

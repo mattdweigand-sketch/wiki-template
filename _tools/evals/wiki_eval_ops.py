@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import shutil
 import tempfile
 import unittest
@@ -396,6 +397,115 @@ class OpsTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root)]), 0)
             self.assertIn("Updated role summary after change.", (root / "wiki/index.md").read_text("utf-8"))
+
+    def test_summary_links_byte_rotation_invalid_review_by_deliverables_dirs_and_ci_sync(self) -> None:
+        ci = (REPO_ROOT / ".github/workflows/wiki-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("_tools/wiki-run python3 _tools/wiki_ops.py sync --check", ci)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "_meta").mkdir(parents=True)
+            for reg in ("entity-catalog.json", "schema-vocabularies.json"):
+                shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
+            (root / "_meta/raw-buckets.json").write_text('{"buckets": {"notes": "n"}}', encoding="utf-8")
+            (root / "raw/notes").mkdir(parents=True)
+            (root / "raw/notes/.gitkeep").write_text("", encoding="utf-8")
+            (root / "deliverables/project-bundle").mkdir(parents=True)
+            (root / "deliverables/project-bundle/README.md").write_text("# Project Bundle\nDetails.\n", encoding="utf-8")
+            (root / "deliverables/no-h1-bundle").mkdir(parents=True)
+            (root / "deliverables/no-h1-bundle/README.md").write_text("Plain notes without a heading.\n", encoding="utf-8")
+            (root / "deliverables/no-h1-bundle/.hidden").mkdir(parents=True)
+            (root / "deliverables/no-h1-bundle/.hidden/ignored.txt").write_text("ignored\n", encoding="utf-8")
+            (root / "wiki/_state").mkdir(parents=True)
+            (root / "wiki/_state/raw-artifacts.json").write_text('{"schema_version": 1, "artifacts": []}\n', encoding="utf-8")
+            (root / "wiki/_maintenance").mkdir(parents=True)
+            (root / "wiki/_maintenance/domain.md").write_text("---\nstatus: configured\n---\n# Domain\n", encoding="utf-8")
+            (root / "wiki/overview.md").write_text("# Overview\n\n- [Alpha](concepts/alpha.md)\n", encoding="utf-8")
+            (root / "wiki/concepts").mkdir(parents=True)
+            (root / "wiki/concepts/alpha.md").write_text(
+                "---\ntitle: Alpha\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n\n"
+                "# Alpha\n\nBody.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/beta.md").write_text(
+                '---\ntitle: Beta\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n'
+                'summary: "Extends [Alpha [v2] guide](concepts/alpha.md)."\n'
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n\n"
+                "# Beta\n\nBody.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("Extends Alpha [v2] guide.", (root / "wiki/concepts/_index.md").read_text("utf-8"))
+            deliv_idx = (root / "deliverables/_index.md").read_text("utf-8")
+            self.assertIn("[project-bundle/](project-bundle/)", deliv_idx)
+            self.assertIn("Project Bundle", deliv_idx)
+            self.assertIn("[no-h1-bundle/](no-h1-bundle/) | `dir`", deliv_idx)
+            self.assertIn("Folder (1 file)", deliv_idx)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    wiki_ops.main([
+                        "sync", "--repo-root", str(root), "--lint",
+                        "--set-summary", "concepts/alpha.md", "See [Beta](concepts/beta.md).",
+                    ]),
+                    0,
+                )
+            self.assertIn("See Beta.", (root / "wiki/concepts/_index.md").read_text("utf-8"))
+            idx_path = root / "wiki/index.md"
+            idx_path.write_text(idx_path.read_text("utf-8").replace("See Beta.", "See [Legacy Beta](concepts/beta.md)."), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("See Legacy Beta.", idx_path.read_text("utf-8"))
+            self.assertIn("See Legacy Beta.", (root / "wiki/concepts/_index.md").read_text("utf-8"))
+
+            (root / "wiki/sources").mkdir(parents=True)
+            (root / "wiki/sources/s-one.md").write_text(
+                "---\ntitle: S One\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [raw/notes/missing.md]\ntags: [t]\nconfidence: high\n---\n\n# S One\n\nSummary.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/_state/raw-artifacts.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [{
+                        "captured_at": "2026-05-01",
+                        "source_slug": "s-one",
+                        "files": [{"path": "raw/notes/missing.md", "size": 5, "sha256": "a" * 64}],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            (root / "raw/notes/.gitkeep").unlink()
+            (root / "raw/notes").rmdir()
+            err_raw = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_raw):
+                rc_raw = wiki_ops.main(["sync", "--repo-root", str(root), "--lint"])
+            self.assertEqual(rc_raw, 1)
+            self.assertIn("[raw-missing]", err_raw.getvalue())
+            self.assertNotIn("[source-ref]", err_raw.getvalue())
+            self.assertIn("raw-missing", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+
+            chunk = "x" * 2000
+            dates = [f"2026-05-{d:02d}" for d in range(1, 32)] + [f"2026-06-{d:02d}" for d in range(1, 25)]
+            entries = "\n".join(f"## [{dt}] ingest | Entry {i}\n{chunk}\n" for i, dt in enumerate(dates, 1))
+            (root / "wiki/_maintenance/log.md").write_text("# Activity Log\n\n" + entries, encoding="utf-8")
+            plan = wiki_ops.build_rotation_plan(root, target_lines=350, rotation_date="2026-06-01")
+            self.assertFalse(plan.no_op)
+            self.assertLessEqual(len(plan.live_text.encode("utf-8")), 100_000)
+
+            (root / "wiki/concepts/alpha.md").write_text(
+                (root / "wiki/concepts/alpha.md").read_text("utf-8").replace(
+                    "updated: 2026-05-01\n", "updated: 2026-05-01\nreview_by: 2026-02-30\n"
+                ),
+                encoding="utf-8",
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc_bad = wiki_ops.main(["review-due", "--repo-root", str(root), "--today", "2026-06-01"])
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("invalid review_by", err.getvalue())
 
 
 if __name__ == "__main__":

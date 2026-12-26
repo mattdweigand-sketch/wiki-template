@@ -605,12 +605,133 @@ class EvidenceTests(unittest.TestCase):
             (root / "raw/notes/src.md").write_bytes(orig_raw)
             self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "CURRENT (CLEAR)")])
 
+            # Tampered unverified_quotes must stay INVALID when only the claim page drifts (evidence files untouched)
+            orig_c1 = (root / "wiki/concepts/c1.md").read_bytes()
+            (root / "wiki/concepts/c1.md").write_bytes(orig_c1 + b"\nExtra unrelated line.\n")
+            for bad_uq in (0, 3):
+                saved["metrics"]["unverified_quotes"] = bad_uq
+                (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "INVALID")])
+            saved["metrics"]["unverified_quotes"] = 1
+            (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "STALE")])
+            (root / "wiki/concepts/c1.md").write_bytes(orig_c1)
+
             # Corrupt non-UTF-8 text file cited alongside a PDF must fail verification instead of returning True
             vobj["verdicts"][0]["evidence_paths"] = ["raw/notes/corrupt.txt", "raw/notes/scan.pdf"]
             vp.write_text(json.dumps(vobj), encoding="utf-8")
             res_corrupt = we.validate_evidence_run(root, run_rel)
             self.assertEqual(res_corrupt.status, "FAILED")
             self.assertTrue(any("unreadable or non-UTF-8 text" in e for e in res_corrupt.errors))
+
+    def test_decisive_quote_word_boundaries_signs_and_entity_citation_loops(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            raw_bytes = b"The actual fee is $10 on page one.\nNet change was -$25 on page two.\nGrowth was 10%-20%.\n"
+            (root / "raw/notes/src.md").write_bytes(raw_bytes)
+            (root / "wiki/_state/raw-artifacts.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [{
+                        "captured_at": "2026-05-01",
+                        "source_slug": "src-one",
+                        "files": [{"path": "raw/notes/src.md", "size": len(raw_bytes), "sha256": sha256_bytes(raw_bytes)}],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            init_git_repo(root)
+
+            mf = we.create_evidence_sample(root, "20260501-150000", requested_count=25)
+            sample = json.loads((mf.run_dir / "sample.json").read_text("utf-8"))
+            c0 = sample["claims"][0]
+            run_rel = mf.run_dir.relative_to(root)
+            we.publish_evidence_batches(
+                root, run_rel, 2, plant_claim_id=c0["claim_id"], plant_text="Overstated fee claim (source: [[src-one]])."
+            )
+            vdir = mf.run_dir / "verdicts"
+            vdir.mkdir()
+            for bp in sorted((mf.run_dir / "batches").glob("batch-*.json")):
+                b = json.loads(bp.read_text("utf-8"))
+                verdicts = [
+                    {
+                        "item_id": it["item_id"],
+                        "verdict": "OVEREXTENDED" if it["kind"] == "plant" else "VERIFIED",
+                        "decisive_quote": "actual fee ... $10",
+                        "evidence_paths": ["raw/notes/src.md"],
+                    }
+                    for it in b["items"]
+                ]
+                (vdir / bp.name).write_text(
+                    json.dumps({"schema_version": 1, "run_id": b["run_id"], "batch_id": b["batch_id"], "verdicts": verdicts}),
+                    encoding="utf-8",
+                )
+            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "PASSED")
+            vp = vdir / "batch-01.json"
+            vobj = json.loads(vp.read_text("utf-8"))
+            vobj["verdicts"][0]["decisive_quote"] = "Net change was -$25"
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "PASSED")
+            vobj["verdicts"][0]["decisive_quote"] = "20%"
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            self.assertEqual(we.validate_evidence_run(root, run_rel).status, "PASSED")
+
+            for bad_quote in (
+                "$999 ... on page one",
+                "0 on page one",
+                "-$10 on page one",
+                "+$25 on page two",
+                "-20%",
+                "never ... on page one",
+                "[never] ... on page one",
+            ):
+                with self.subTest(bad_quote=bad_quote):
+                    vobj["verdicts"][0]["decisive_quote"] = bad_quote
+                    vp.write_text(json.dumps(vobj), encoding="utf-8")
+                    res = we.validate_evidence_run(root, run_rel)
+                    self.assertEqual(res.status, "FAILED")
+                    self.assertTrue(any("decisive_quote not found" in e for e in res.errors))
+
+            (root / "wiki/concepts/loop-a.md").write_text(
+                "---\ntitle: Loop A\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: []\ntags: [t]\nconfidence: high\nagent_use_cases: [x]\n---\n\n"
+                "# Loop A\n\nClaim A (source: [Loop B](loop-b.md)).\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/loop-b.md").write_text(
+                "---\ntitle: Loop B\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: []\ntags: [t]\nconfidence: high\nagent_use_cases: [x]\n---\n\n"
+                "# Loop B\n\nClaim B (source: [Loop A](loop-a.md)).\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_loop = we.check_evidence(root)
+            self.assertEqual(rc_loop, 1)
+            self.assertIn("no independent evidence for cited page", buf.getvalue())
+
+            with self.assertRaisesRegex(we.EvidenceError, "no independent evidence for cited page"):
+                we.create_evidence_sample(root, "20260501-160000", page_paths=["wiki/concepts/loop-a.md"])
+
+            (root / "wiki/concepts/loop-a.md").write_text(
+                "---\ntitle: Loop A\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [loop-b]\ntags: [t]\nconfidence: high\nagent_use_cases: [x]\n---\n\n# Loop A\n\nBody.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/loop-b.md").write_text(
+                "---\ntitle: Loop B\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [loop-a]\ntags: [t]\nconfidence: high\nagent_use_cases: [x]\n---\n\n# Loop B\n\nBody.\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/overview.md").write_text(
+                "# Overview\n\nSummary (source: [Loop A](concepts/loop-a.md)).\n", encoding="utf-8"
+            )
+            buf_meta = io.StringIO()
+            with contextlib.redirect_stdout(buf_meta):
+                rc_meta_loop = we.check_evidence(root)
+            self.assertEqual(rc_meta_loop, 1)
+            self.assertIn("no independent evidence for cited page", buf_meta.getvalue())
 
 
 if __name__ == "__main__":

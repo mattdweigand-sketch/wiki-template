@@ -195,6 +195,38 @@ class ProvenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wp.register_source_artifact(root, "wiki/sources/item-one.md")
 
+    def test_pre_push_blocks_manifest_deletion_remote_raw_leak_and_corrupt_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            base = _seed(root)
+            (root / wp.MANIFEST_PATH).write_text('{"artifacts":[],"schema_version":1}\n', encoding="utf-8")
+            git_run(root, "add", wp.MANIFEST_PATH)
+            git_run(root, "commit", "-q", "-m", "drop manifest entry")
+            head_sha = git_run(root, "rev-parse", "HEAD").stdout.strip()
+            pp_del = wp.validate_pre_push(root, [f"refs/heads/main {head_sha} refs/heads/main {base}"], check_live=False)
+            self.assertTrue(any("was deleted" in i for i in pp_del))
+
+            git_run(root, "reset", "--hard", base)
+            git_run(root, "add", "-f", "raw/notes/item.md")
+            git_run(root, "commit", "-q", "-m", "leak on branch")
+            leak_sha = git_run(root, "rev-parse", "HEAD").stdout.strip()
+            git_run(root, "update-ref", "refs/remotes/origin/leaked", leak_sha)
+            pp_new = wp.validate_pre_push(
+                root, [f"refs/heads/new-branch {leak_sha} refs/heads/new-branch {'0' * 40}"], check_live=False
+            )
+            self.assertTrue(any("commit history" in i for i in pp_new))
+
+            git_run(root, "reset", "--hard", base)
+            git_run(root, "update-ref", "-d", "refs/remotes/origin/leaked")
+            (root / wp.MANIFEST_PATH).write_text("{corrupt\n", encoding="utf-8")
+            git_run(root, "add", wp.MANIFEST_PATH)
+            git_run(root, "commit", "-q", "-m", "corrupt manifest")
+            bad_sha = git_run(root, "rev-parse", "HEAD").stdout.strip()
+            pp_no_rem = wp.validate_pre_push(
+                root, [f"refs/heads/fresh {bad_sha} refs/heads/fresh {'0' * 40}"], check_live=False
+            )
+            self.assertTrue(any("invalid JSON" in i for i in pp_no_rem))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

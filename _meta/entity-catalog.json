@@ -7,7 +7,7 @@
       "type": "analysis",
       "purpose": "A synthesized answer, comparison, brief, or other durable output.",
       "review_date": "optional",
-      "authority_freshness": "contextual",
+      "authority_freshness": "stable-meaning",
       "verification": "when-authority-requires"
     },
     {
@@ -23,7 +23,7 @@
       "type": "decision",
       "purpose": "A decision, its reasoning, rejected alternatives, and outcome-review checkpoint.",
       "review_date": "optional",
-      "authority_freshness": "contextual",
+      "authority_freshness": "event-log",
       "verification": "when-authority-requires"
     },
     {

@@ -6,14 +6,15 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from _fs import KEBAB_RE, resolve_repo_path, validate_repo_path
+from _fs import KEBAB_RE, META_PAGES, find_meta_path, resolve_repo_path, validate_repo_path
+from _wiki_parse import ParsedPage, extract_leading_h1
 from wiki_provenance import MANIFEST_PATH, _parse_manifest_bytes
 
 INTENTS = ("auto", "general", "document", "originals")
+_NON_FTS_META = frozenset({"glossary", "index", "log", "status"}) & META_PAGES
 
 
-def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]]:
-    """Return every matching (owner, path), including repeated basenames under one owner."""
+def load_manifest_records(root: Path) -> list[dict[str, Any]]:
     manifest = root / MANIFEST_PATH
     if (root / "wiki").is_symlink() or manifest.parent.is_symlink() or manifest.is_symlink():
         raise ValueError("symlink not permitted for document registry")
@@ -23,7 +24,14 @@ def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]
     records, errors = _parse_manifest_bytes(manifest.read_bytes())
     if errors:
         raise ValueError(errors[0])
+    return records
 
+
+def _originals(
+    root: Path, key: str, *, owner: str = "", manifest_records: list[dict[str, Any]] | None = None
+) -> list[tuple[str, str]]:
+    """Return every matching (owner, path), including repeated basenames under one owner."""
+    records = load_manifest_records(root) if manifest_records is None else manifest_records
     found: list[tuple[str, str]] = []
     for record in records:
         slug = record.get("source_slug") if isinstance(record, dict) else None
@@ -49,12 +57,52 @@ def _originals(root: Path, key: str, *, owner: str = "") -> list[tuple[str, str]
     return found
 
 
+def _non_fts_meta_pages(root: Path) -> list[dict[str, Any]]:
+    wiki_root = root / "wiki"
+    if not wiki_root.is_dir() or wiki_root.is_symlink():
+        return []
+    out: list[dict[str, Any]] = []
+    for name in sorted(_NON_FTS_META):
+        path = find_meta_path(wiki_root, name, allow_legacy_root=True)
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            continue
+        rel = path.relative_to(root).as_posix()
+        parts = rel[len("wiki/") :].split("/")
+        folder = "wiki root" if len(parts) == 1 else parts[0]
+        try:
+            parsed = ParsedPage(path, path.read_text(encoding="utf-8"))
+            title = (parsed.fm or {}).get("title", "").strip() or extract_leading_h1(parsed) or path.stem
+        except (OSError, UnicodeDecodeError):
+            title = path.stem
+        out.append({
+            "rel": rel,
+            "folder": folder,
+            "stem": path.stem,
+            "title": title,
+            "freshness": "",
+            "is_meta": True,
+            "is_source": False,
+            "is_deprecated": False,
+            "partial": False,
+            "historical": False,
+            "raw_path": None,
+        })
+    return out
+
+
 def is_document_path(key: str) -> bool:
     return key.startswith(("wiki/", "raw/", "/", "./", "../")) or "\\" in key
 
 
 def resolve_documents(
-    root: Path, conn: sqlite3.Connection, query: str, folder: str, intent: str,
+    root: Path,
+    conn: sqlite3.Connection,
+    query: str,
+    folder: str,
+    intent: str,
+    *,
+    manifest_records: list[dict[str, Any]] | None = None,
+    extra_meta: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Return strict exact matches for document/originals intents, or None for ranked search."""
     if intent not in INTENTS:
@@ -68,7 +116,7 @@ def resolve_documents(
         owner = key.removeprefix("wiki/sources/").removesuffix(".md")
         if not KEBAB_RE.fullmatch(owner) or folder not in ("", "sources"):
             return []
-    originals = [] if folder not in ("", "sources") else _originals(root, key, owner=owner)
+    originals = [] if folder not in ("", "sources") else _originals(root, key, owner=owner, manifest_records=manifest_records)
     wanted = {src for src, _ in originals}
     pages: dict[str, dict[str, Any]] = {}
     hits: list[dict[str, Any]] = []
@@ -90,6 +138,18 @@ def resolve_documents(
         pages[rel] = page
         if exact:
             hits.append(page)
+    if not owner and not folder:
+        meta_pages = _non_fts_meta_pages(root) if extra_meta is None else extra_meta
+        for page in meta_pages:
+            rel = str(page["rel"])
+            if rel in pages:
+                continue
+            name = rel.rsplit("/", 1)[-1].casefold()
+            if key in (rel.casefold(), name, str(page["stem"]).casefold()) or (
+                not path_like and key == str(page["title"]).casefold()
+            ):
+                pages[rel] = dict(page)
+                hits.append(pages[rel])
     for source, path in originals:
         if source not in pages:
             raise ValueError(f"missing registered owner: {source}")

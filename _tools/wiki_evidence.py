@@ -37,7 +37,6 @@ from _wiki_parse import (
     get_entity_pages,
     is_nonrepository_source_reference,
     markdown_lines,
-    normalize_quote,
 )
 from wiki_provenance import MANIFEST_PATH, SourceProvenanceSnapshot, load_live_provenance_snapshot
 
@@ -53,6 +52,8 @@ _EXPLICIT_CITATION_RE = re.compile(rf"\(\s*(?:[^()]*?[;,]\s*)?(?P<label>(?i:sour
 _SOURCE_LINK_RE = re.compile(_SOURCE_LINK)
 _TABLE_SOURCE_LINK_RE = re.compile(rf"\[[^\[\]\r\n]+\]\((?:(?:\.\./)?sources/)({_SOURCE_SLUG})\.md(?:#[^()\s]+)?\)")
 _TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]")
+_UNARY_NUM_SIGN_RE = re.compile(r"(?<![a-z0-9%)\]}])([+-])(?:[$€£¥])?(?=\d)")
+_QUOTE_SPLIT_RE = re.compile(r"\.\.\.|…|\[\s*(?:\.\.\.|…)\s*\]")
 _TEXT_EVIDENCE_EXTS = frozenset({".md", ".txt", ".json", ".csv", ".tsv", ".yaml", ".yml"})
 
 EvidenceRunStatus = Literal["PASSED", "FAILED", "STALE SNAPSHOT"]
@@ -261,6 +262,7 @@ def _resolve_closure(
     files: dict[str, dict[str, Any]] = {}
     visited: set[str] = set()
     sources: dict[str, _Refs] = {}
+    all_refs: dict[str, _Refs] = {}
 
     def visit(name: str) -> None:
         if name in visited:
@@ -271,6 +273,12 @@ def _resolve_closure(
         if rel != primary_rel:
             files[rel] = {"path": rel, "size": len(raw), "sha256": sha256_bytes(raw)}
         refs = _walk_refs(repo_root, page, refs_cache)
+        is_terminal = (
+            page.parent == repo_root / "_meta"
+            or page.parent == repo_root / "wiki"
+            or page.parent.name == "_maintenance"
+        )
+        owner_slugs: list[str] = []
         if page.parent.name == "sources":
             sources[name] = refs
             if refs.raws:
@@ -281,14 +289,19 @@ def _resolve_closure(
                 owners = _raw_owners(prov, r)
                 if not owners:
                     raise EvidenceError(f"declared raw evidence has no owner: {r}")
+                owner_slugs.extend(owners)
                 for owner in owners:
                     visit(owner)
+        all_refs[name] = _Refs(list(dict.fromkeys([*refs.slugs, *owner_slugs])), refs.raws, refs.external or is_terminal)
         for ref in refs.slugs:
             visit(ref)
 
     visit(slug)
-    if unsupported := _unsupported_sources(sources):
-        raise EvidenceError("no independent evidence for source(s): " + ", ".join(sorted(unsupported)))
+    unsupported = _unsupported_sources(all_refs)
+    if bad_sources := sorted(sources.keys() & unsupported):
+        raise EvidenceError("no independent evidence for source(s): " + ", ".join(bad_sources))
+    if slug in unsupported:
+        raise EvidenceError(f"no independent evidence for cited page: {primary_rel}")
     return {"source_slug": slug, "source_path": primary_rel, "source_sha256": sha256_file(primary), "files": [files[p] for p in sorted(files)]}
 
 
@@ -573,7 +586,7 @@ def _finish(
 def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidation:
     root = repo_root.resolve()
     resolved = _safe_run_dir(root, run_dir.as_posix())
-    res = _inspect_evidence_run(root, resolved)
+    res, _ = _inspect_evidence_run(root, resolved)
     _write_json(resolved / "validation.json", {"schema_version": 1, **asdict(res)})
     return res
 
@@ -591,6 +604,19 @@ def _evidence_files_match_snapshot(root: Path, paths: Sequence[str], expected: d
     return True
 
 
+def _normalize_evidence_quote(text: str) -> str:
+    """Normalize text for decisive_quote matching while preserving unary +/- numeric signs."""
+    text = _TIMESTAMP_RE.sub(" ", text)
+    for a, b in (("’", "'"), ("‘", "'"), ("“", '"'), ("”", '"'), ("—", " "), ("–", " ")):
+        text = text.replace(a, b)
+    marked = _UNARY_NUM_SIGN_RE.sub(
+        lambda m: " \x01" if m.group(1) == "-" else " \x02",
+        text.lower(),
+    )
+    cleaned = re.sub(r"[^a-z0-9'\x01\x02 ]+", " ", marked)
+    return re.sub(r"\s+", " ", cleaned).strip().replace("\x01", "-").replace("\x02", "+")
+
+
 def _quote_matches_evidence(root: Path, quote: str, evidence_paths: Sequence[str]) -> QuoteCheckStatus:
     """Verify decisive_quote against cited text evidence files; distinguish unreadable files and binary-only evidence."""
     haystacks: list[str] = []
@@ -606,29 +632,25 @@ def _quote_matches_evidence(root: Path, quote: str, evidence_paths: Sequence[str
             text = p.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return "unreadable"
-        haystacks.append(normalize_quote(_TIMESTAMP_RE.sub(" ", text)))
-    parts = [normalize_quote(_TIMESTAMP_RE.sub(" ", part)) for part in re.split(r"\.\.\.|…|\[[^\]]*\]", quote)]
-    frags = [f for f in parts if len(f.split()) >= 2]
+        haystacks.append(f" {_normalize_evidence_quote(text)} ")
+    frags = [norm for part in _QUOTE_SPLIT_RE.split(quote) if (norm := _normalize_evidence_quote(part))]
     if not frags:
-        whole = normalize_quote(_TIMESTAMP_RE.sub(" ", quote))
-        if not whole:
-            return "mismatch"
-        frags = [whole]
-    if any(all(f in h for f in frags) for h in haystacks):
+        return "mismatch"
+    if any(all(f" {f} " in h for f in frags) for h in haystacks):
         return "matched"
     if has_binary:
         return "unverified_binary"
     return "mismatch"
 
 
-def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
+def _inspect_evidence_run(root: Path, resolved: Path) -> tuple[EvidenceRunValidation, int]:
     run_id = resolved.name
     errors: list[str] = []
     sample, plant = _load_obj(resolved / "sample.json", "sample.json", errors), _load_obj(resolved / "plant.json", "plant.json", errors)
     if sample is None or not isinstance(sample.get("claims"), list):
         if sample is not None:
             errors.append("sample.json: claims must be a list")
-        return _finish(run_id, None, errors, [], [], None)
+        return _finish(run_id, None, errors, [], [], None), 0
 
     msha = str(sample.get("manifest_sha256", ""))
     exp_msha = sha256_bytes(json.dumps({k: v for k, v in sample.items() if k != "manifest_sha256"}, sort_keys=True, separators=(",", ":")).encode("utf-8"))
@@ -637,7 +659,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
 
     by_cid = {c["claim_id"]: c for c in sample["claims"] if isinstance(c, dict) and isinstance(c.get("claim_id"), str)}
     if plant is None:
-        return _finish(run_id, msha, errors, _check_snapshot(root, sample), [], None)
+        return _finish(run_id, msha, errors, _check_snapshot(root, sample), [], None), 0
     if _validate_plant(plant, by_cid) is None:
         errors.append("plant.json: invalid schema or source claim binding")
 
@@ -685,6 +707,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
     real_verdicts: list[str] = []
     flagged_ids: list[str] = []
     unverified_quotes = 0
+    skipped_binary_quotes = 0
     for bp in bpaths:
         if not (vp := vdir / bp.name).is_file():
             errors.append(f"missing verdict file {bp.name}")
@@ -735,15 +758,17 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
                         and verdict != "NOT-FOUND"
                         and isinstance(v.get("decisive_quote"), str)
                         and v["decisive_quote"].strip()
-                        and _evidence_files_match_snapshot(root, cited_ev, src_digests)
                     ):
-                        qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
-                        if qstatus == "unreadable":
-                            errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
-                        elif qstatus == "mismatch":
-                            errors.append(f"{bp.name}: {iid}: decisive_quote not found in cited evidence_paths")
-                        elif qstatus == "unverified_binary":
-                            unverified_quotes += 1
+                        if _evidence_files_match_snapshot(root, cited_ev, src_digests):
+                            qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
+                            if qstatus == "unreadable":
+                                errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
+                            elif qstatus == "mismatch":
+                                errors.append(f"{bp.name}: {iid}: decisive_quote not found in cited evidence_paths")
+                            elif qstatus == "unverified_binary":
+                                unverified_quotes += 1
+                        elif any(Path(p).suffix.lower() not in _TEXT_EVIDENCE_EXTS for p in cited_ev):
+                            skipped_binary_quotes += 1
             if item["kind"] == "plant":
                 plant_verdict = verdict
             else:
@@ -762,7 +787,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
         plant_verdict or "MISSING",
         unverified_quotes,
     )
-    return _finish(run_id, msha, errors, _check_snapshot(root, sample), flagged_ids, metrics)
+    return _finish(run_id, msha, errors, _check_snapshot(root, sample), flagged_ids, metrics), skipped_binary_quotes
 
 
 def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
@@ -783,13 +808,18 @@ def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
                 del original["snapshot"], original["structure"]
                 if original.get("diagnostics") is None:
                     original.pop("diagnostics", None)
-            result = _inspect_evidence_run(root, resolved)
+            result, skipped_binary_quotes = _inspect_evidence_run(root, resolved)
             has_snapshot_drift = any(e.startswith("STALE SNAPSHOT:") for e in result.errors)
             metrics_for_prior = result.metrics
             if isinstance(original, dict) and isinstance(original.get("metrics"), dict) and metrics_for_prior is not None:
                 original["metrics"].setdefault("unverified_quotes", metrics_for_prior.unverified_quotes)
                 orig_uq = original["metrics"].get("unverified_quotes")
-                if has_snapshot_drift and is_strict_int(orig_uq) and 0 <= orig_uq <= metrics_for_prior.sampled + 1:
+                if (
+                    has_snapshot_drift
+                    and skipped_binary_quotes > 0
+                    and is_strict_int(orig_uq)
+                    and metrics_for_prior.unverified_quotes <= orig_uq <= metrics_for_prior.unverified_quotes + skipped_binary_quotes
+                ):
                     metrics_for_prior = EvidenceRunMetrics(
                         metrics_for_prior.sampled,
                         metrics_for_prior.batches,
@@ -848,12 +878,17 @@ def check_evidence(repo_root: Path) -> int:
     incoming: dict[str, set[str]] = {}
     claims: dict[str, list[str]] = {}
     sources: dict[str, _Refs] = {}
+    all_refs: dict[str, _Refs] = {slug: _Refs([], [], True) for slug in FACTORY_RULE_PAGES}
+    slug_to_rel: dict[str, str] = {}
+    cited_by_claims: set[str] = set()
     malformed: set[str] = set()
     for page in sorted({p for paths in pages.values() for p in paths}):
         source = page.parent.name == "sources"
+        is_meta = page.parent == root / "wiki" or page.parent.name == "_maintenance"
         if page.parent == root / "_meta":
             continue  # Factory rules are terminal.
         rel = page.relative_to(root).as_posix()
+        slug_to_rel[page.stem] = rel
         try:
             path = resolve_repo_path(rel, repo_root=root, allowed_prefixes=("wiki",))
             parsed = ParsedPage(page, (root / path).read_text(encoding="utf-8"))
@@ -875,14 +910,18 @@ def check_evidence(repo_root: Path) -> int:
                 if not owners:
                     errors.append(f"{rel}:sources: declared raw evidence has no owner: {ref}")
                 declared.extend(owners)
+        cited_in_page: list[str] = []
         for ln, cited, issues in (() if source else citation_lines(parsed)):
             location = f"{rel}:{ln}"
             errors.extend(f"{location}: {issue}" for issue in issues)
             refs.append((location, cited))
-            if page.parent != root / "wiki" and page.parent.name != "_maintenance":
+            cited_in_page.extend(cited)
+            cited_by_claims.update(cited)
+            if not is_meta:
                 claims[location] = cited
                 if issues:
                     malformed.add(location)
+        all_refs[page.stem] = _Refs(list(dict.fromkeys([*declared, *cited_in_page])), raw, links.external or is_meta)
         for location, slugs in refs:
             for slug in slugs:
                 incoming.setdefault(slug, set()).add(page.stem)
@@ -891,8 +930,12 @@ def check_evidence(repo_root: Path) -> int:
                     broken.add(slug)
         if len(errors) != before:
             broken.add(page.stem)
-    for slug in sorted(_unsupported_sources(sources) - broken):
+    unsupported = _unsupported_sources(all_refs)
+    for slug in sorted((sources.keys() & unsupported) - broken):
         errors.append(f"wiki/sources/{slug}.md: no independent evidence for source")
+        broken.add(slug)
+    for slug in sorted(((cited_by_claims & unsupported) - sources.keys()) - broken):
+        errors.append(f"{slug_to_rel.get(slug, slug)}: no independent evidence for cited page")
         broken.add(slug)
     _propagate_to_parents(broken, incoming)
     affected = [loc for loc, slugs in claims.items() if loc in malformed or broken.intersection(slugs)]

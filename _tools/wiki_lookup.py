@@ -16,13 +16,28 @@ from pathlib import Path
 from typing import Any
 
 from _fs import META_PAGES, SHELF_INDEX_NAME, find_meta_path, load_folder_types, resolve_repo_path
-from _wiki_parse import HEADING_RE, TRAILING_HASH_RE, ParsedPage, extract_link_slugs, markdown_lines, mask_markdown
-from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
+from _wiki_parse import (
+    HEADING_RE,
+    TRAILING_HASH_RE,
+    ParsedPage,
+    extract_leading_h1,
+    extract_link_slugs,
+    markdown_lines,
+    mask_markdown,
+)
+from wiki_documents import (
+    INTENTS,
+    _non_fts_meta_pages,
+    document_marker,
+    document_notice,
+    load_manifest_records,
+    resolve_documents,
+)
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "10-glossary-backlinks"
+_SCHEMA_VERSION = "11-meta-h1-titles"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -248,7 +263,7 @@ def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[
         parts = rel[len("wiki/") :].split("/")
         is_meta = int(len(parts) == 1 or parts[0] == "_maintenance")
         folder = "wiki root" if len(parts) == 1 else parts[0]
-        title = fm.get("title", "").strip() or stem
+        title = fm.get("title", "").strip() or (extract_leading_h1(parsed) if is_meta else None) or stem
         summary = fm.get("summary", "").strip()
         freshness = fm.get("authority_freshness", "").strip().casefold()
         sections = _extract_sections(parsed, title)
@@ -571,6 +586,79 @@ def _score_and_rank_docs(
     return [item for _, item in scored], used_partial, groups
 
 
+class LookupSession:
+    """Reusable read-only lookup handle for batch document/query verification."""
+
+    def __init__(self, repo_root: Path, *, allow_rebuild: bool = True) -> None:
+        self.root = repo_root.resolve()
+        self.folders = _folders(self.root, "", MAX_RESULTS, 0)
+        self.conn = _open_db(self.root, self.folders, allow_rebuild=allow_rebuild)
+        try:
+            self.aliases = _load_alias_groups(self.root)
+            self.manifest_records = load_manifest_records(self.root)
+            self.extra_meta = _non_fts_meta_pages(self.root)
+        except BaseException:
+            self.conn.close()
+            raise
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> LookupSession:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def query(self, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0, intent: str = "general") -> str:
+        if not query.strip():
+            raise ValueError("query lookup requires a nonempty query")
+        _folders(self.root, folder, limit, offset)
+        return _run_lookup_query(
+            self.root, self.conn, query, folder, limit=limit, offset=offset, intent=intent,
+            aliases=self.aliases, manifest_records=self.manifest_records, extra_meta=self.extra_meta,
+        )
+
+
+def _run_lookup_query(
+    root: Path,
+    conn: sqlite3.Connection,
+    query: str,
+    folder: str,
+    *,
+    limit: int,
+    offset: int,
+    intent: str,
+    aliases: list[list[str]],
+    manifest_records: list[dict[str, Any]] | None = None,
+    extra_meta: list[dict[str, Any]] | None = None,
+) -> str:
+    exact = resolve_documents(
+        root, conn, query, folder, intent, manifest_records=manifest_records, extra_meta=extra_meta
+    )
+    if exact is None:
+        docs, used_partial, groups = _score_and_rank_docs(
+            conn, query, folder, include_meta=not bool(folder), alias_groups=aliases
+        )
+    else:
+        docs, used_partial = exact, False
+        groups = _build_term_groups(_tokenize(query), aliases)
+    selected = docs[offset : offset + limit]
+    snippets = _select_section_snippets(conn, selected, groups)
+    lines = [
+        _header("Matching pages", len(docs), offset, len(selected)),
+        document_notice(len(docs), intent) if exact is not None else
+        "Ranked via BM25+Porter FTS5 (entity & current-state owners prioritized over sources/deprecated).",
+    ]
+    if used_partial and selected:
+        lines.append("No page matched all query terms. Showing closest partial matches.")
+    for doc in selected:
+        st, en, heading, snippet = snippets[doc["rel"]]
+        marker = document_marker(doc) + (" [partial match]" if doc["partial"] else "")
+        lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}{marker}\n  {snippet}")
+    return _bounded(lines)
+
+
 def lookup_wiki_query(
     repo_root: Path, query: str, folder: str = "", *, limit: int = MAX_RESULTS, offset: int = 0,
     intent: str = "general", allow_rebuild: bool = True,
@@ -582,29 +670,10 @@ def lookup_wiki_query(
     folders = _folders(root, folder, limit, offset)
     conn = _open_db(root, folders, allow_rebuild=allow_rebuild)
     try:
-        exact = resolve_documents(root, conn, query, folder, intent)
-        aliases = _load_alias_groups(root)
-        if exact is None:
-            docs, used_partial, groups = _score_and_rank_docs(
-                conn, query, folder, include_meta=not bool(folder), alias_groups=aliases
-            )
-        else:
-            docs, used_partial = exact, False
-            groups = _build_term_groups(_tokenize(query), aliases)
-        selected = docs[offset : offset + limit]
-        snippets = _select_section_snippets(conn, selected, groups)
-        lines = [
-            _header("Matching pages", len(docs), offset, len(selected)),
-            document_notice(len(docs), intent) if exact is not None else
-            "Ranked via BM25+Porter FTS5 (entity & current-state owners prioritized over sources/deprecated).",
-        ]
-        if used_partial and selected:
-            lines.append("No page matched all query terms. Showing closest partial matches.")
-        for doc in selected:
-            st, en, heading, snippet = snippets[doc["rel"]]
-            marker = document_marker(doc) + (" [partial match]" if doc["partial"] else "")
-            lines.append(f"{doc['rel']}:{st}-{en} | {doc['title']} | {heading}{marker}\n  {snippet}")
-        return _bounded(lines)
+        return _run_lookup_query(
+            root, conn, query, folder, limit=limit, offset=offset, intent=intent,
+            aliases=_load_alias_groups(root),
+        )
     finally:
         conn.close()
 

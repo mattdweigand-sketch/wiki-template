@@ -21,7 +21,10 @@ import backup
 
 
 def _seed_exportable_repo(root: Path) -> None:
-    (root / ".gitignore").write_text("raw/*/*\n!raw/*/.gitkeep\n!raw/.gitkeep\ntmp/\n", encoding="utf-8")
+    (root / ".gitignore").write_text(
+        "raw/*/*\n!raw/*/.gitkeep\n!raw/.gitkeep\ndeliverables/*\n!deliverables/.gitkeep\ntmp/\n",
+        encoding="utf-8",
+    )
     (root / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
     (root / "README.md").write_text("# Readme\n", encoding="utf-8")
     (root / "LICENSE").write_text("MIT\n", encoding="utf-8")
@@ -562,7 +565,14 @@ class BackupTests(unittest.TestCase):
             pre_msha = sha256_bytes((src / backup.RAW_MANIFEST_REPO_PATH).read_bytes())
 
             def _mutating_upload(
-                archive: Path, tgt: str, nbytes: int, md5: str, rclone_bin: str = "rclone", *, init_drive_remote: str | None = None
+                archive: Path,
+                tgt: str,
+                nbytes: int,
+                md5: str,
+                rclone_bin: str = "rclone",
+                *,
+                init_drive_remote: str | None = None,
+                **_kwargs: object,
             ) -> None:
                 upload_calls.append(tgt)
                 (src / "README.md").write_text("# Updated during upload\n", encoding="utf-8")
@@ -585,6 +595,146 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(rec_race["raw_artifact_manifest_sha256"], pre_msha)
             self.assertNotEqual(backup._git_head(src), pre_head)
             self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "outdated")
+
+    def test_optional_destination_pinning_corrupt_receipt_status_and_raw_pycache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            src = base / "repo"
+            src.mkdir()
+            _seed_exportable_repo(src)
+            zip_file, nbytes, sha, md5 = backup.build_export(src)
+            target = "gdrive:wiki-exports/wiki-export.zip"
+            pin_id = "EXAMPLE_DRIVE_FOLDER_ID_123"
+
+            # Optional --allowed-upload-target blocks mismatched remote/path before upload and on --dry-run
+            with self.assertRaisesRegex(backup.BackupError, "only allowed destination"):
+                backup.upload_and_verify(
+                    zip_file, "other:wiki-exports/wiki-export.zip", nbytes, md5, "rclone", allowed_target=target
+                )
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(
+                    backup.main([
+                        "export", "--repo-root", str(src), "--dry-run",
+                        "--upload-target", "gdrive:other/wiki-export.zip",
+                        "--allowed-upload-target", target,
+                    ]),
+                    1,
+                )
+
+            # Optional --expected-drive-folder-id blocks wrong folder ID, duplicate folder names, and non-drive remotes
+            copy_marker = base / "copy-ran.txt"
+            ok_rclone = base / "ok-rclone"
+            ok_rclone.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  listremotes) echo "gdrive: drive" ;;\n'
+                f'  lsjson) echo \'[{{"Name":"wiki-exports","IsDir":true,"ID":"{pin_id}"}}]\' ;;\n'
+                f'  copyto) touch "{copy_marker}"; exit 0 ;;\n'
+                f'  lsl) echo "{nbytes} 2026-12-25 00:00:00.000000000 wiki-export.zip" ;;\n'
+                f'  md5sum) echo "{md5}  wiki-export.zip" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            ok_rclone.chmod(stat.S_IRWXU)
+            backup.upload_and_verify(
+                zip_file, target, nbytes, md5, str(ok_rclone),
+                allowed_target=target, expected_drive_folder_id=pin_id,
+            )
+            self.assertTrue(copy_marker.exists())
+            copy_marker.unlink()
+
+            wrong_rclone = base / "wrong-rclone"
+            wrong_rclone.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  listremotes) echo "gdrive: drive" ;;\n'
+                f'  lsjson) echo \'[{{"Name":"wiki-exports","IsDir":true,"ID":"OTHER_ID"}},{{"Name":"wiki-exports","IsDir":true,"ID":"{pin_id}"}}]\' ;;\n'
+                f'  copyto) touch "{copy_marker}"; exit 0 ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            wrong_rclone.chmod(stat.S_IRWXU)
+            with self.assertRaisesRegex(backup.BackupError, "must match expected Google Drive folder uniquely"):
+                backup.upload_and_verify(
+                    zip_file, target, nbytes, md5, str(wrong_rclone), expected_drive_folder_id=pin_id
+                )
+            self.assertFalse(copy_marker.exists())
+
+            s3_rclone = base / "s3-rclone"
+            s3_rclone.write_text('#!/bin/sh\necho "gdrive: s3"\n', encoding="utf-8")
+            s3_rclone.chmod(stat.S_IRWXU)
+            with self.assertRaisesRegex(backup.BackupError, "must be type 'drive'"):
+                backup.upload_and_verify(
+                    zip_file, target, nbytes, md5, str(s3_rclone), expected_drive_folder_id=pin_id
+                )
+
+            # Corrupt or invalid-schema receipt fails closed in shrink guard
+            rpath = base / "receipt.json"
+            for bad_rec in (
+                "{corrupt json",
+                "{}",
+                json.dumps({"schema_version": 99, "raw_count": 1}),
+                json.dumps({"schema_version": 1, "raw_count": None}),
+            ):
+                rpath.write_text(bad_rec, encoding="utf-8")
+                with self.assertRaises(backup.BackupError):
+                    backup._check_shrink_guard(rpath, 1, 1)
+
+            # receipt_status detects deliverables/ count changes and uncommitted edits
+            msha = sha256_bytes((src / backup.RAW_MANIFEST_REPO_PATH).read_bytes())
+            head = backup._git_head(src)
+            backup.write_receipt(
+                rpath, nbytes, sha, target,
+                raw_artifact_manifest_sha256=msha, git_head=head, raw_count=1, deliverables_count=0,
+            )
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "fresh")
+            (src / "deliverables/new-doc.txt").write_text("added\n", encoding="utf-8")
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "outdated")
+            (src / "deliverables/new-doc.txt").unlink()
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "fresh")
+            (src / "README.md").write_text("# Uncommitted edit\n", encoding="utf-8")
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "outdated")
+            (src / "README.md").write_text("# Readme\n", encoding="utf-8")
+
+            # Registered raw bundle containing __pycache__ is preserved in backup inventory
+            pc_bytes = b"raw pycache artifact\n"
+            (src / "raw/notes/bundle/__pycache__").mkdir(parents=True)
+            (src / "raw/notes/bundle/__pycache__/mod.txt").write_bytes(pc_bytes)
+            orig_bytes = (src / "raw/notes/note.md").read_bytes()
+            (src / "wiki/sources/bundle-src.md").write_text(
+                "---\ntitle: Bundle\ntype: source\nsource_type: notes\ncreated: 2026-05-02\nupdated: 2026-05-02\n"
+                "sources: [raw/notes/bundle/]\ntags: [t]\nconfidence: high\n---\n\n# Bundle\n\nSummary.\n",
+                encoding="utf-8",
+            )
+            (src / "wiki/index.md").write_text(
+                (src / "wiki/index.md").read_text("utf-8") + "| [bundle-src.md](sources/bundle-src.md) | Bundle |\n",
+                encoding="utf-8",
+            )
+            (src / "wiki/_state/raw-artifacts.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [
+                        {
+                            "captured_at": "2026-05-02",
+                            "source_slug": "bundle-src",
+                            "files": [
+                                {"path": "raw/notes/bundle/__pycache__/mod.txt", "size": len(pc_bytes), "sha256": sha256_bytes(pc_bytes)},
+                            ],
+                        },
+                        {
+                            "captured_at": "2026-05-01",
+                            "source_slug": "note-src",
+                            "files": [
+                                {"path": "raw/notes/note.md", "size": len(orig_bytes), "sha256": sha256_bytes(orig_bytes)},
+                            ],
+                        },
+                    ],
+                }, sort_keys=True, separators=(",", ":")) + "\n",
+                encoding="utf-8",
+            )
+            z2, _, _, _ = backup.build_export(src, output=base / "pycache.zip")
+            with zipfile.ZipFile(z2) as zf:
+                self.assertIn("raw/notes/bundle/__pycache__/mod.txt", zf.namelist())
 
 
 if __name__ == "__main__":
