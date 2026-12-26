@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from _fs import (
+    LOG_ROTATION_WARN_BYTES,
     LOG_ROTATION_WARN_LINES,
     META_PAGES,
     SHELF_INDEX_NAME,
@@ -53,7 +54,9 @@ ENTITY_ROW_RE = re.compile(
 )
 SECTION_HEADING_RE = re.compile(r"^##\s+([a-z0-9-]+)/\s*$")
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
-_MD_LINK_TEXT_RE = re.compile(r"(?<!\!)\[([^\]]+)\]\([^)]+\)")
+_MD_LINK_TEXT_RE = re.compile(
+    r"(?<!\!)\[((?:\\.|[^\[\]]|\[(?:\\.|[^\[\]])*\])*)\]\((?:<[^<>\r\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)"
+)
 _WIKILINK_TEXT_RE = re.compile(r"\[\[(?:[^\[\]|]+?\|)?([^\[\]|]+)\]\]")
 _LOG_TYPE_RE = re.compile(r"^[A-Za-z][\w-]*$")
 _FM_UPDATED_RE = re.compile(r"(?m)^(updated:[ \t]*)\d{4}-\d{2}-\d{2}([ \t]*)$")
@@ -307,7 +310,7 @@ def build_index_markdown(
         parts = clean.split("/")
         if len(parts) != 2 or parts[0] not in folder_types or not clean.endswith(".md") or not (wiki_root / clean).is_file() or not raw_summary.strip():
             raise OpsError(f"invalid --set-summary target or empty summary: {raw_rel!r}")
-        overrides[clean] = _sanitize_summary(raw_summary)
+        overrides[clean] = _neutralize_links(raw_summary)
 
     live: dict[str, dict[str, ParsedPage]] = {f: {} for f in folder_types}
     all_live: set[str] = set()
@@ -349,7 +352,7 @@ def build_index_markdown(
                     raise OpsError(f"--set-summary conflicts with frontmatter summary on wiki/{rel}")
                 summary = overrides[rel]
             elif fm_sum:
-                summary = _sanitize_summary(fm_sum)
+                summary = _neutralize_links(fm_sum)
             elif existing_summaries.get(rel) and existing_updated.get(rel) == upd:
                 summary = existing_summaries[rel]
             else:
@@ -424,7 +427,7 @@ def build_shelf_index_markdown(
     def _row(rel: str, parsed: ParsedPage) -> str:
         fm_sum = (parsed.fm or {}).get("summary", "").strip()
         summary = (
-            _sanitize_summary(fm_sum)
+            _neutralize_links(fm_sum)
             if fm_sum
             else (summaries.get(rel) if summaries and rel in summaries else _extract_auto_summary(parsed))
         )
@@ -474,17 +477,45 @@ def _human_size(nbytes: int) -> str:
     return f"{nbytes / (1024 * 1024):.1f} MB"
 
 
+def _markdown_h1(path: Path) -> str | None:
+    if path.suffix.lower() != ".md":
+        return None
+    try:
+        for raw in markdown_lines(path.read_text(encoding="utf-8"))[:20]:
+            line = raw.strip()
+            if (m := HEADING_RE.match(line)) and len(m.group(1)) == 1:
+                return _sanitize_summary(TRAILING_HASH_RE.sub("", m.group(2)).strip())
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
 def _deliverable_description(path: Path) -> str:
-    if path.suffix.lower() == ".md":
-        try:
-            for raw in markdown_lines(path.read_text(encoding="utf-8"))[:20]:
-                line = raw.strip()
-                if (m := HEADING_RE.match(line)) and len(m.group(1)) == 1:
-                    return _sanitize_summary(TRAILING_HASH_RE.sub("", m.group(2)).strip())
-        except (OSError, UnicodeDecodeError):
-            pass
+    if (h1 := _markdown_h1(path)) is not None:
+        return h1
     ext = path.suffix.lstrip(".").upper() or "FILE"
     return f"{ext} deliverable"
+
+
+def _deliverable_dir_stats(path: Path) -> tuple[int, int, float]:
+    count, total_bytes, latest = 0, 0, path.stat().st_mtime
+    for child in path.rglob("*"):
+        if child.is_symlink() or not child.is_file() or child.name.startswith("."):
+            continue
+        st = child.stat()
+        count += 1
+        total_bytes += st.st_size
+        if st.st_mtime > latest:
+            latest = st.st_mtime
+    return count, total_bytes, latest
+
+
+def _deliverable_dir_description(path: Path, count: int) -> str:
+    for candidate in ("README.md", "spec.md"):
+        readme = path / candidate
+        if readme.is_file() and not readme.is_symlink() and (h1 := _markdown_h1(readme)) is not None:
+            return h1
+    return f"Folder ({count} file{'s' if count != 1 else ''})"
 
 
 def build_deliverables_index_markdown(repo_root: Path) -> str | None:
@@ -494,7 +525,10 @@ def build_deliverables_index_markdown(repo_root: Path) -> str | None:
         return None
     entries = sorted(
         p for p in ddir.iterdir()
-        if not p.is_symlink() and p.is_file() and not p.name.startswith(".") and p.name != SHELF_INDEX_NAME
+        if not p.is_symlink()
+        and (p.is_file() or p.is_dir())
+        and not p.name.startswith(".")
+        and p.name != SHELF_INDEX_NAME
     )
     if not entries:
         return None
@@ -507,6 +541,15 @@ def build_deliverables_index_markdown(repo_root: Path) -> str | None:
         "|---|---|---|---|---|",
     ]
     for p in entries:
+        if p.is_dir():
+            count, total_bytes, latest = _deliverable_dir_stats(p)
+            mtime = datetime.fromtimestamp(latest, tz=UTC).strftime("%Y-%m-%d")
+            label = _sanitize_label(p.name) + "/"
+            href = urllib.parse.quote(p.name) + "/"
+            lines.append(
+                f"| [{label}]({href}) | `dir` | {_human_size(total_bytes)} | {mtime} | {_deliverable_dir_description(p, count)} |"
+            )
+            continue
         st = p.stat()
         mtime = datetime.fromtimestamp(st.st_mtime, tz=UTC).strftime("%Y-%m-%d")
         ext = p.suffix.lstrip(".").lower() or "file"
@@ -678,7 +721,10 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
     if any((resolved_root / d).is_symlink() for d in ("wiki/_archive", ARCHIVE_DIR.as_posix())):
         raise OpsError("symlink not permitted in log archive ancestry")
     raw_lines = markdown_lines(log_text := (resolved_root / canon_log).read_text(encoding="utf-8"))
-    if len(raw_lines) <= target_lines:
+    log_bytes = len(log_text.encode("utf-8"))
+    over_bytes = log_bytes > LOG_ROTATION_WARN_BYTES
+    target_bytes = int(LOG_ROTATION_WARN_BYTES * 0.70)
+    if len(raw_lines) <= target_lines and not over_bytes:
         return RotationPlan(True, len(raw_lines), len(raw_lines), target_lines)
 
     masked_lines = markdown_lines(authored_body_view(log_text))
@@ -700,16 +746,25 @@ def build_rotation_plan(root: Path, target_lines: int, rotation_date: str) -> Ro
             new_hdr_base[-1] += "\n"
         new_hdr_base.append("\n")
     needs_blank = not (entries[-1][1] and entries[-1][1][-1].strip() == "")
-    rot_len = len(_rotation_entry_lines(rotation_date, "", "", ARCHIVE_DIR / "x.md", 0, 0, 0, 0, needs_blank))
+    rot_sample = _rotation_entry_lines(rotation_date, "0000-00-00", "0000-00-00", ARCHIVE_DIR / "0000-00-00-to-0000-00-00.md", 9999, 9999, 999, 999, needs_blank)
+    rot_len = len(rot_sample)
+    hdr_bytes = len("".join(new_hdr_base).encode("utf-8")) + 120 + len("".join(rot_sample).encode("utf-8"))
     kept_total = sum(len(el) for _, el in entries)
+    kept_bytes = sum(len("".join(el).encode("utf-8")) for _, el in entries)
     cut: int | None = None
     for idx in range(1, len(entries)):
         kept_total -= len(entries[idx - 1][1])
-        if len(new_hdr_base) + 2 + kept_total + rot_len <= target_lines:
+        kept_bytes -= len("".join(entries[idx - 1][1]).encode("utf-8"))
+        lines_ok = len(new_hdr_base) + 2 + kept_total + rot_len <= target_lines
+        bytes_ok = (not over_bytes) or (hdr_bytes + kept_bytes <= target_bytes)
+        if lines_ok and bytes_ok:
             cut = idx
             break
     if cut is None:
-        raise OpsError("cannot rotate under target while retaining newest entry; raise --target-lines")
+        if over_bytes and len(new_hdr_base) + 2 + len(entries[-1][1]) + rot_len <= target_lines:
+            cut = len(entries) - 1
+        else:
+            raise OpsError("cannot rotate under target while retaining newest entry; raise --target-lines")
 
     moved, kept = entries[:cut], entries[cut:]
     oldest, newest = moved[0][0], moved[-1][0]
@@ -886,8 +941,8 @@ def main(argv: list[str] | None = None) -> int:
             for ov, rel, val in due:
                 print(f"  {rel}  (review_by {val}, {ov} day(s) overdue)")
             for rel, val in bad:
-                print(f"  invalid review_by {rel}: '{val}'")
-            return 0
+                print(f"  invalid review_by {rel}: '{val}'", file=sys.stderr)
+            return 1 if bad else 0
         if args.command == "log-append":
             entry = append_log_entry(
                 root, entry_type=args.entry_type, title=args.title, fields=args.field, entry_date=args.date
@@ -966,9 +1021,16 @@ def main(argv: list[str] | None = None) -> int:
             status_md = build_status_markdown(root, t1_for_status, t2, lint_parsed, meta_texts)
             if not status_path.is_file() or status_path.read_text(encoding="utf-8") != status_md:
                 atomic_write_bytes(status_path, status_md.encode("utf-8"), mode=0o644)
-                t1, _, _ = lint.run_tier1_lint(
-                    sorted(parsed_map), repo_root=root, provenance_view="live", parsed_pages=parsed_map
+                prov_fails = [f for f in t1 if f[0] in {"raw-provenance", "raw-missing"}]
+                has_raw_missing = any(f[0] == "raw-missing" for f in t1)
+                t1_post, _, _ = lint.run_tier1_lint(
+                    sorted(parsed_map),
+                    repo_root=root,
+                    provenance_view="none",
+                    allow_missing_raw=has_raw_missing,
+                    parsed_pages=parsed_map,
                 )
+                t1 = list(dict.fromkeys([*prov_fails, *t1_post]))
         if t1:
             for chk, page_rel, detail in t1[:25]:
                 print(f"  [{chk}] {page_rel}: {detail}", file=sys.stderr)

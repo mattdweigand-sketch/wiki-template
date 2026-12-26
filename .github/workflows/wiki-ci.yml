@@ -30,7 +30,7 @@ jobs:
 
       - name: Static lint and type check (ruff + mypy)
         run: |
-          python3 -m pip install --quiet ruff mypy
+          python3 -m pip install --quiet ruff==0.17.8 mypy==2.5.0
           ruff check _tools
           mypy
 
@@ -49,3 +49,6 @@ jobs:
 
       - name: Run portable Tier-1 wiki lint
         run: _tools/wiki-run python3 _tools/lint.py --tier1 --allow-missing-raw
+
+      - name: Check index and shelf synchronization
+        run: _tools/wiki-run python3 _tools/wiki_ops.py sync --check

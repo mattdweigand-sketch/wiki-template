@@ -7,6 +7,7 @@ import argparse
 import os
 import re
 import sys
+import urllib.parse
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,9 @@ from _wiki_parse import (
     MD_LINK_RE,
     TRAILING_HASH_RE,
     VOLATILE_STATUS_RE,
+    FrontmatterError,
     ParsedPage,
+    _split_frontmatter_region,
     authored_body_view,
     canonical_authored_text,
     dangling_slugs,
@@ -55,6 +58,7 @@ from _wiki_parse import (
     has_internal_link,
     is_nonrepository_source_reference,
     markdown_lines,
+    mask_markdown,
     normalize_quote,
     parse_log_entry_date,
     read_meta,
@@ -213,7 +217,8 @@ def _check_md_links_in_text(
         if not raw_target or URI_SCHEME_RE.match(raw_target):
             continue
         target, _, frag = raw_target.split("?", 1)[0].partition("#")
-        cand = (doc.parent / target).resolve() if target else doc.resolve()
+        target_path = urllib.parse.unquote(target)
+        cand = (doc.parent / target_path).resolve() if target_path else doc.resolve()
         if not cand.is_relative_to(repo_root):
             fails.append((check_code, rel_label, f"link escapes repo: {raw_target}"))
         elif not cand.exists():
@@ -274,6 +279,8 @@ def _check_page(
     if folder == "sources":
         if (st := fm.get("source_type", "").strip()) and st not in vocab.source_types:
             fails.append(("source-type", rel, f"invalid value '{st}'"))
+        if "sources" in fm and not parsed.source_items:
+            fails.append(("frontmatter", rel, "source pages must declare at least one source"))
     elif "source_type" in fm:
         fails.append(("source-type", rel, "source_type set on non-source page"))
     for k in ("created", "updated", "review_by"):
@@ -449,12 +456,22 @@ def _check_folder_structure(
 
 
 def _gfm_heading_slugs(path: Path, text: str) -> set[str]:
-    masked = ParsedPage(path, text).masked.replace("\x00", " ")
-    return {
-        _GFM_STRIP_RE.sub("", TRAILING_HASH_RE.sub("", m.group(2)).strip().lower()).replace(" ", "-")
-        for line in markdown_lines(masked)
-        if (m := HEADING_RE.match(line.rstrip("\r\n")))
-    }
+    try:
+        region = _split_frontmatter_region(text)
+        body_offset = region[2] if region is not None else 0
+    except FrontmatterError:
+        body_offset = 0
+    masked = mask_markdown(text, body_offset=body_offset, mask_inline_code=False).replace("\x00", " ")
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in markdown_lines(masked):
+        if m := HEADING_RE.match(line.rstrip("\r\n")):
+            raw_heading = TRAILING_HASH_RE.sub("", m.group(2)).strip().replace("`", "")
+            base = _GFM_STRIP_RE.sub("", raw_heading.lower()).replace(" ", "-")
+            seen = counts.get(base, 0)
+            slugs.add(base if seen == 0 else f"{base}-{seen}")
+            counts[base] = seen + 1
+    return slugs
 
 
 def _has_symlink_component(repo_root: Path, rel_path: str) -> bool:
@@ -865,6 +882,8 @@ def run_tier1_lint(
     by_stem: dict[str, list[Path]] = {}
     for p in regular:
         by_stem.setdefault(p.stem, []).append(p)
+        if p.stem in META_PAGES:
+            fails.append(("duplicate-stem", p.relative_to(wiki_root).as_posix(), f"stem '{p.stem}' collides with reserved meta page"))
     for stem, ps in sorted(by_stem.items()):
         if len(ps) > 1:
             others = ", ".join(q.relative_to(wiki_root).as_posix() for q in ps)

@@ -283,6 +283,26 @@ class DocumentTests(unittest.TestCase):
                         if q in ("dental benefits", self.title):
                             self.assertIn(self.source, _extract_ranked_paths("query", out))
 
+    def test_exact_document_lookup_resolves_non_fts_meta_files(self) -> None:
+        (self.root / "wiki/_maintenance").mkdir(exist_ok=True)
+        (self.root / "wiki/_maintenance/domain.md").write_text("---\nstatus: configured\n---\n# Domain Config\n", encoding="utf-8")
+        (self.root / "wiki/_maintenance/log.md").write_text("# Activity Log\n\n## [2026-05-01] ingest | Seed\n", encoding="utf-8")
+        (self.root / "wiki/_maintenance/status.md").write_text("# Wiki Status\n\nAll pass.\n", encoding="utf-8")
+        for query, expected_rel in (
+            ("wiki/glossary.md", "wiki/glossary.md"),
+            ("glossary", "wiki/glossary.md"),
+            ("wiki/index.md", "wiki/index.md"),
+            ("wiki/_maintenance/log.md", "wiki/_maintenance/log.md"),
+            ("wiki/_maintenance/status.md", "wiki/_maintenance/status.md"),
+            ("Domain Config", "wiki/_maintenance/domain.md"),
+        ):
+            with self.subTest(query=query):
+                out = self.query(query, intent="document")
+                self.assertIn("Exact document", out)
+                self.assertIn(f"{expected_rel}:", out)
+        ranked = self.query("Activity Log", intent="general")
+        self.assertNotIn("wiki/_maintenance/log.md:", ranked)
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

@@ -776,6 +776,54 @@ class LintTests(unittest.TestCase):
             t1_bad, _ = self._run_in(root, provenance_view="live")
             self.assertTrue(any(c == "adjudication-stale" for c, _, _ in t1_bad))
 
+    def test_gfm_anchors_percent_encoded_links_meta_stem_and_empty_source_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(root, "_shared/my doc.md", "# My Doc\n")
+            _write(
+                root,
+                "wiki/concepts/anchor-target.md",
+                "---\ntitle: Anchor Target\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [sample-source]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n\n"
+                "# Anchor Target\n\n### `AGENTS.md` content\n\nText.\n\n## Notes\n\nOne.\n\n## Notes\n\nTwo.\n\n"
+                "Links: [code](#agentsmd-content), [dup](#notes-1), [encoded](../../_shared/my%20doc.md).\n\n"
+                "## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/index.md",
+                (root / "wiki/index.md").read_text("utf-8")
+                + "| [anchor-target.md](concepts/anchor-target.md) | Anchor |\n",
+            )
+            t1, _ = self._run_in(root, provenance_view="live")
+            self.assertEqual(t1, [])
+
+            _write(
+                root,
+                "wiki/concepts/overview.md",
+                "---\ntitle: Bad Overview\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [sample-source]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - x\n---\n\n"
+                "# Bad Overview\n\nUse \\` [Broken](../sources/missing.md) \\`.\n\n## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/sources/empty-src.md",
+                "---\ntitle: Empty Source\ntype: source\nsource_type: notes\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: []\ntags: [t]\nconfidence: high\n---\n\n# Empty Source\n\nSummary.\n",
+            )
+            _write(
+                root,
+                "wiki/index.md",
+                (root / "wiki/index.md").read_text("utf-8")
+                + "| [overview.md](concepts/overview.md) | Collide |\n"
+                + "| [empty-src.md](sources/empty-src.md) | Empty |\n",
+            )
+            t1_bad, _ = self._run_in(root, provenance_view="live")
+            self.assertTrue(any(c == "duplicate-stem" and p == "concepts/overview.md" for c, p, _ in t1_bad))
+            self.assertTrue(any(c == "dangling-link" and p == "concepts/overview.md" for c, p, _ in t1_bad))
+            self.assertTrue(any(c == "frontmatter" and p == "sources/empty-src.md" and "at least one source" in d for c, p, d in t1_bad))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

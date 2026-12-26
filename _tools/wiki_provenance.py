@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -482,13 +483,38 @@ def validate_ci_provenance(repo_root: Path, trusted_base: str) -> tuple[str, ...
     )[2]
 
 
+def _pre_push_baseline_sha(root: Path, local_sha: str, remote_sha: str) -> str | None:
+    if not ZERO_BASE_RE.fullmatch(remote_sha):
+        return remote_sha
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/HEAD"):
+        mb = _git(root, "merge-base", ref, local_sha)
+        if mb.returncode == 0 and (sha := mb.stdout.decode("ascii", "replace").strip()):
+            return sha
+    return None
+
+
 def validate_pre_push(repo_root: Path, stdin_lines: Sequence[str], *, check_live: bool = True) -> tuple[str, ...]:
     root = repo_root.resolve()
     issues: list[str] = []
     for line in stdin_lines:
         parts = line.split()
         if len(parts) == 4 and not ZERO_BASE_RE.fullmatch(parts[1]) and parts[0] != "(delete)":
-            issues.extend(f"{parts[1][:12]}: {i}" for i in history_tracked_raw_issues(root, parts[3], parts[1], exclude_remotes=True))
+            local_sha, remote_sha = parts[1], parts[3]
+            issues.extend(f"{local_sha[:12]}: {i}" for i in history_tracked_raw_issues(root, remote_sha, local_sha, exclude_remotes=False))
+            base_sha = _pre_push_baseline_sha(root, local_sha, remote_sha)
+            mbytes = _git_show(root, f"{local_sha}:{MANIFEST_PATH}")
+            bbytes = _git_show(root, f"{local_sha}:{RAW_BUCKETS_PATH}")
+            base_manifest = _git_show(root, f"{base_sha}:{MANIFEST_PATH}") if base_sha is not None else None
+            _, _, view_issues = _validate_view(
+                manifest_bytes=mbytes,
+                missing_label=f"missing at {local_sha[:12]}",
+                bucket_bytes=bbytes,
+                sources_fn=functools.partial(_git_sources_for, root, f"{local_sha}:"),
+                raw_digests=None,
+                baseline_bytes=base_manifest,
+                initial_issues=(),
+            )
+            issues.extend(f"{local_sha[:12]}: {i}" for i in view_issues)
     if check_live:
         issues.extend(f"live: {i}" for i in validate_live_provenance(root))
     return tuple(dict.fromkeys(issues))

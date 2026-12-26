@@ -26,7 +26,9 @@ from _fs import (
 LINK_RE = re.compile(
     r"(?<!\\)\[\[(?:[^\[\]|#/\\]+/)*([^\[\]|#\\]+?)(?:#[^\[\]|\\]+)?(?:\\?\|[^\]]+)?\]\]"
 )
-MD_LINK_RE = re.compile(r"(?<!\!)\[(?:\\.|[^\[\]])*\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)")
+MD_LINK_RE = re.compile(
+    r"(?<!\!)\[(?:\\.|[^\[\]]|\[(?:\\.|[^\[\]])*\])*\]\((<[^<>\r\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s[^)]*)?\)"
+)
 FACTORY_RULE_PAGES: dict[str, str] = {
     "SCHEMA": "_meta/schema.md",
     "design-notes": "_meta/design-notes.md",
@@ -234,8 +236,8 @@ def _parse_frontmatter(block: str) -> tuple[dict[str, str], dict[str, list[str]]
                 raise FrontmatterError(f"unexpected list item before key: {line}")
             if item := _unquote_scalar(cur_key, bm.group(1)):
                 lists[cur_key].append(item)
-        elif line[0] not in " \t":
-            raise FrontmatterError(f"malformed frontmatter line: {line}")
+        else:
+            raise FrontmatterError(f"unsupported or malformed frontmatter line: {line}")
     return fm, lists
 
 
@@ -305,6 +307,15 @@ def mask_markdown(
             out.append(_NON_EOL_RE.sub("\x00", text[start:end]) if mask_comments else text[start:end])
             pos = end
         elif text[start] == "`":
+            bs = 0
+            k = start - 1
+            while k >= 0 and text[k] == "\\":
+                bs += 1
+                k -= 1
+            if bs % 2 == 1:
+                out.append("`")
+                pos = start + 1
+                continue
             run_end = start
             while run_end < n and text[run_end] == "`":
                 run_end += 1

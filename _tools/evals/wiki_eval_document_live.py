@@ -8,10 +8,10 @@ from collections import defaultdict
 from pathlib import Path
 
 from eval_lib import REPO_ROOT
-from _fs import find_meta_path, load_json, resolve_repo_path
-from _wiki_parse import ParsedPage, get_entity_pages
+from _fs import META_PAGES, find_meta_path, load_json, resolve_repo_path
+from _wiki_parse import ParsedPage, extract_leading_h1, get_entity_pages
 from wiki_documents import is_document_path
-from wiki_lookup import _SEARCHABLE_META, lookup_wiki_query
+from wiki_lookup import LookupSession
 
 # The visible result must identify both the owning wiki page and the original.
 type Target = tuple[str, str]
@@ -35,14 +35,14 @@ def _inventory(root: Path) -> tuple[Cases, dict[str, set[Target]]]:
         add("page path", page, page, meta=meta)
         add("page filename", path.name, page, meta=meta)
         add("page slug", path.stem, page, meta=meta)
-        title = (parsed.fm or {}).get("title", "").strip() or path.stem
+        title = (parsed.fm or {}).get("title", "").strip() or (extract_leading_h1(parsed) if meta else None) or path.stem
         # A path always identifies the file, even if another page uses it as a title.
         if not is_document_path(title.casefold()):
             add("page title", title, page, meta=meta)
 
     for path in get_entity_pages(root / "wiki"):
         add_page(path, meta=False)
-    for name in _SEARCHABLE_META:
+    for name in sorted(META_PAGES):
         path = find_meta_path(root / "wiki", name, allow_legacy_root=True)
         if path.is_file() and not path.is_symlink():
             add_page(path, meta=True)
@@ -57,13 +57,13 @@ def _inventory(root: Path) -> tuple[Cases, dict[str, set[Target]]]:
     return cases, targets
 
 
-def _check(root: Path, query: str, intent: str, expected: set[Target]) -> bool:
+def _check(session: LookupSession, query: str, intent: str, expected: set[Target]) -> bool:
     notice = "Ambiguous" if len(expected) > 1 else "Exact document"
     if intent == "originals":
         notice = "Registered originals"
     found: list[Target] = []
     for offset in range(0, len(expected), 5):
-        text = lookup_wiki_query(root, query, limit=5, offset=offset, intent=intent)
+        text = session.query(query, limit=5, offset=offset, intent=intent)
         lines = text.splitlines()
         if not any(line.startswith(notice) for line in lines):
             return False
@@ -84,25 +84,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     failures = 0
-    for kind, queries in cases.items():
-        for ambiguous in (False, True):
-            selected = [(key, q) for key, q in queries.items() if (len(targets[key]) > 1) == ambiguous]
-            if not selected:
-                continue
-            misses = [i for i, (key, q) in enumerate(selected, 1) if not _check(root, q, "document", targets[key])]
-            label = "ambiguous" if ambiguous else "unique"
-            print(f"{kind} ({label}) {len(selected) - len(misses)}/{len(selected)}")
-            if misses:
-                print("  Failed case numbers (first 10)", misses[:10])
-                failures += len(misses)
-    owners: dict[str, set[Target]] = defaultdict(set)
-    for key in cases.get("original path", {}):
-        for page, path in targets[key]:
-            owners[page].add((page, path))
-    if owners:
-        passed = sum(_check(root, page, "originals", files) for page, files in owners.items())
-        print(f"source originals {passed}/{len(owners)}")
-        failures += len(owners) - passed
+    with LookupSession(root) as session:
+        for kind, queries in cases.items():
+            for ambiguous in (False, True):
+                selected = [(key, q) for key, q in queries.items() if (len(targets[key]) > 1) == ambiguous]
+                if not selected:
+                    continue
+                misses = [i for i, (key, q) in enumerate(selected, 1) if not _check(session, q, "document", targets[key])]
+                label = "ambiguous" if ambiguous else "unique"
+                print(f"{kind} ({label}) {len(selected) - len(misses)}/{len(selected)}")
+                if misses:
+                    print("  Failed case numbers (first 10)", misses[:10])
+                    failures += len(misses)
+        owners: dict[str, set[Target]] = defaultdict(set)
+        for key in cases.get("original path", {}):
+            for page, path in targets[key]:
+                owners[page].add((page, path))
+        if owners:
+            passed = sum(_check(session, page, "originals", files) for page, files in owners.items())
+            print(f"source originals {passed}/{len(owners)}")
+            failures += len(owners) - passed
     return int(failures > 0)
 
 

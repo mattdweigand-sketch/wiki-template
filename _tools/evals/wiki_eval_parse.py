@@ -165,6 +165,27 @@ class ParseAndFsTests(unittest.TestCase):
             self.assertEqual(load_folder_types(root), {"custom": "custom"})
             self.assertEqual(load_schema_vocabularies(root).related_labels, frozenset({"Related"}))
 
+    def test_rejects_indented_non_list_yaml_and_parses_escaped_backticks_and_bracket_links(self) -> None:
+        from _wiki_parse import MD_LINK_RE, mask_markdown
+
+        for bad_fm in (
+            "---\ntitle: T\nsummary: >\n  folded line\n---\nBody.\n",
+            "---\ntitle: T\nnested:\n  child: dropped\n---\nBody.\n",
+        ):
+            p = ParsedPage(Path("wiki/concepts/t.md"), bad_fm)
+            self.assertIsNotNone(p.fm_error)
+            self.assertIsNone(p.fm)
+
+        escaped = "Use \\` to escape, see [Broken](../sources/missing.md) and [[dangling]] and \\` end.\n"
+        masked = mask_markdown(escaped)
+        self.assertIn("../sources/missing.md", masked)
+        self.assertIn("[[dangling]]", masked)
+
+        links = MD_LINK_RE.findall(
+            "[[Status: open] Broken](../sources/missing.md) and [Spaced](<../sources/my file.md>)"
+        )
+        self.assertEqual(links, ["../sources/missing.md", "<../sources/my file.md>"])
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))
