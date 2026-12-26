@@ -342,6 +342,31 @@ class WikiBehaviorTests(unittest.TestCase):
                 dest2, _ = backup.sync_backup(root, dry_run=True, rclone_bin=str(mock_bin))
                 self.assertEqual(dest2, "s3-private:team-wiki")
 
+            # Env drive_folder_id does not leak onto a different CLI --target, and explicit "" clears pin
+            with mock.patch.dict(os.environ, {backup.ENV_TARGET: target, backup.ENV_DRIVE_FOLDER_ID: folder_id}):
+                self.assertEqual(
+                    backup.resolve_backup_config(root, target="s3-private:other-wiki"),
+                    ("s3-private:other-wiki", None),
+                )
+                self.assertEqual(
+                    backup.resolve_backup_config(root, target=target, drive_folder_id=""),
+                    (target, None),
+                )
+                dest3, _ = backup.sync_backup(root, target="s3-private:other-wiki", dry_run=True, rclone_bin=str(mock_bin))
+                self.assertEqual(dest3, "s3-private:other-wiki")
+
+            # Unknown keys in local backup config fail closed so mistyped pins never silently skip verification
+            bad_cfg = _write(root / "tmp/bad-config.json", json.dumps({"target": target, "folder_id": folder_id}))
+            with self.assertRaises(backup.BackupError):
+                backup.resolve_backup_config(root, config_path=bad_cfg)
+
+            # Malformed ignored config target does not break explicit CLI override
+            bad_tgt_cfg = _write(root / "tmp/bad-target-config.json", json.dumps({"target": "not-a-target", "drive_folder_id": folder_id}))
+            self.assertEqual(
+                backup.resolve_backup_config(root, target="s3-private:other-wiki", config_path=bad_tgt_cfg),
+                ("s3-private:other-wiki", None),
+            )
+
             # Wrong Drive folder ID refuses sync
             bad_bin = root / "bad-rclone"
             _write(bad_bin, (

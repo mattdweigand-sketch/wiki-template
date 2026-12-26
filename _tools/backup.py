@@ -66,6 +66,8 @@ def _load_local_config(path: Path, *, explicit: bool) -> dict[str, str]:
         raise BackupError(f"unreadable backup config {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise BackupError(f"malformed backup config {path}: expected JSON object")
+    if unknown := sorted(set(data) - {"target", "drive_folder_id"}):
+        raise BackupError(f"malformed backup config {path}: unknown key(s): {', '.join(unknown)}")
     out: dict[str, str] = {}
     for key in ("target", "drive_folder_id"):
         if key in data and data[key] is not None:
@@ -74,6 +76,13 @@ def _load_local_config(path: Path, *, explicit: bool) -> dict[str, str]:
             if val := data[key].strip():
                 out[key] = val
     return out
+
+
+def _same_target(raw: str, expected_base: str) -> bool:
+    try:
+        return parse_remote_base(raw)[2] == expected_base
+    except BackupError:
+        return False
 
 
 def resolve_backup_config(
@@ -108,14 +117,13 @@ def resolve_backup_config(
 
     _, _, remote_base, _ = parse_remote_base(chosen_target)
 
-    cli_id = (drive_folder_id or "").strip()
     env_id = os.environ.get(ENV_DRIVE_FOLDER_ID, "").strip()
     cfg_id = cfg.get("drive_folder_id", "")
-    if cli_id:
-        chosen_id: str | None = cli_id
-    elif env_id:
+    if drive_folder_id is not None:
+        chosen_id: str | None = drive_folder_id.strip() or None
+    elif env_id and (not env_target or _same_target(env_target, remote_base)):
         chosen_id = env_id
-    elif cfg_id and (not cfg_target or parse_remote_base(cfg_target)[2] == remote_base):
+    elif cfg_id and (not cfg_target or _same_target(cfg_target, remote_base)):
         chosen_id = cfg_id
     else:
         chosen_id = None
