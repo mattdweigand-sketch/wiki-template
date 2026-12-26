@@ -259,6 +259,29 @@ class WikiBehaviorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wiki_sample.sample_claims(root, paths=["wiki/sources/glass-invoice.md"])
 
+    def test_corrupt_counts_block_sync_before_remote_access(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(backup, "_run_rclone") as remote:
+            root = Path(td)
+            _write(root / "raw/source.txt", "source")
+            _write(root / "deliverables/out.txt", "output")
+            for folder in ("raw", "deliverables"):
+                for invalid in (None, True, -1, "1", 1.0):
+                    record = {"raw_count": 1, "deliverables_count": 1}
+                    key = f"{folder}_count"
+                    if invalid is None:
+                        del record[key]
+                    else:
+                        record[key] = invalid
+                    original = json.dumps(record)
+                    receipt = _write(root / backup.RECEIPT_REL, original)
+                    for allow in (False, True):
+                        with self.subTest(folder=folder, invalid=invalid, allow_shrink=allow):
+                            remote.reset_mock()
+                            with self.assertRaises(backup.BackupError):
+                                backup.sync_backup(root, target="testremote:wiki-backups", allow_shrink=allow)
+                            remote.assert_not_called()
+                            self.assertEqual(receipt.read_text(encoding="utf-8"), original)
+
     def test_backup_guards_config_and_rclone_commands(self) -> None:
         folder_id = "test-drive-folder-id-123"
         target = "remote-drive:wiki-backups"

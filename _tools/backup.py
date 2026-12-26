@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -190,18 +191,37 @@ def count_folder_files(repo_root: Path, folder: str) -> int:
     return total
 
 
-def _check_shrink(receipt_path: Path, counts: dict[str, int]) -> None:
-    if not receipt_path.is_file():
-        return
+def _load_receipt(receipt_path: Path) -> tuple[dict[str, object], dict[str, int]] | None:
+    """Return receipt data and validated counts, or None only for a missing receipt."""
     try:
-        data = load_json(receipt_path)
+        mode = receipt_path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError("receipt must be a regular file")
+    data = load_json(receipt_path)
+    if not isinstance(data, dict):
+        raise ValueError("receipt must be a JSON object")
+    counts = {}
+    for folder in FOLDERS:
+        count = _strict_nonneg_int(data.get(f"{folder}_count"))
+        if count is None:
+            raise ValueError(f"receipt requires a nonnegative integer {folder}_count")
+        counts[folder] = count
+    return data, counts
+
+
+def _check_shrink(receipt_path: Path, counts: dict[str, int], *, allow_shrink: bool) -> None:
+    try:
+        receipt = _load_receipt(receipt_path)
     except (OSError, ValueError) as exc:
         raise BackupError(f"unreadable receipt {receipt_path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise BackupError(f"malformed receipt {receipt_path}")
+    if receipt is None or allow_shrink:
+        return
+    _, previous = receipt
     for folder, cur in counts.items():
-        prev = data.get(f"{folder}_count")
-        if isinstance(prev, int) and not isinstance(prev, bool) and cur < prev:
+        prev = previous[folder]
+        if cur < prev:
             raise BackupError(f"{folder}/ shrank from {prev} to {cur} files; pass --allow-shrink to override")
 
 
@@ -231,8 +251,7 @@ def sync_backup(
                 f"(or pass --allow-empty if {f}/ is intentionally empty)"
             )
     receipt_path = root / RECEIPT_REL
-    if not allow_shrink:
-        _check_shrink(receipt_path, counts)
+    _check_shrink(receipt_path, counts, allow_shrink=allow_shrink)
     verify_remote(remote, clean_path, drive_folder_id=folder_id, rclone_bin=rclone_bin)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%SZ")
     for f in FOLDERS:
@@ -310,15 +329,11 @@ def backup_status(
     )
     receipt_path = root / RECEIPT_REL
     live = {f: count_folder_files(root, f) for f in FOLDERS}
-    if not receipt_path.is_file():
-        return "not-configured", f"no backup receipt found (local raw={live['raw']}, deliverables={live['deliverables']})"
     try:
-        data = load_json(receipt_path)
-        if not isinstance(data, dict):
-            raise ValueError("receipt must be a JSON object")
-        counts = {f: _strict_nonneg_int(data.get(f"{f}_count")) for f in FOLDERS}
-        if any(v is None for v in counts.values()):
-            raise ValueError("receipt missing valid integer raw_count/deliverables_count")
+        receipt = _load_receipt(receipt_path)
+        if receipt is None:
+            return "not-configured", f"no backup receipt found (local raw={live['raw']}, deliverables={live['deliverables']})"
+        data, counts = receipt
         ts = data.get("synced_at") if data.get("schema_version") == 2 else data.get("verified_at")
         if not isinstance(ts, str) or not ts:
             raise ValueError("receipt missing timestamp")
