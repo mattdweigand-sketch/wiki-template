@@ -268,10 +268,10 @@ def _build_export_snapshot(
     t1 = run_tier1_lint(repo_root=root, provenance_view="live" if dry_run else "none")[0]
     if t1:
         raise BackupError("export Tier-1 lint failed: " + "; ".join(f"[{k}] {r}: {msg}" for k, r, msg in t1[:5]))
-    if dry_run:
-        return ExportSnapshot(out, len(items), "", "", raw_count, deliv_count, None, head_before)
     if shrink_receipt is not None:
         _check_shrink_guard(shrink_receipt, raw_count, deliv_count)
+    if dry_run:
+        return ExportSnapshot(out, len(items), "", "", raw_count, deliv_count, None, head_before)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".wiki-export.", suffix=".tmp", dir=out.parent)
@@ -360,7 +360,7 @@ def _previous_backup_dir(target: str) -> str:
         raise BackupError("--upload-target must be an rclone path like remote:path/file.zip")
     remote, remote_path = parsed
     parent = PurePosixPath(remote_path).parent.as_posix()
-    if parent in {"", "."}:
+    if parent in {"", ".", "/"}:
         return f"{remote}:backup-previous"
     return f"{remote}:{parent}-previous"
 

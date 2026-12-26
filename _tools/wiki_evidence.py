@@ -578,6 +578,19 @@ def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidati
     return res
 
 
+def _evidence_files_match_snapshot(root: Path, paths: Sequence[str], expected: dict[str, str]) -> bool:
+    for rel in paths:
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            return False
+        try:
+            if sha256_file(p) != expected.get(rel):
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def _quote_matches_evidence(root: Path, quote: str, evidence_paths: Sequence[str]) -> QuoteCheckStatus:
     """Verify decisive_quote against cited text evidence files; distinguish unreadable files and binary-only evidence."""
     haystacks: list[str] = []
@@ -700,22 +713,31 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
                 continue
             if (cobj := by_cid.get(str(plant.get("source_claim_id", "")) if item["kind"] == "plant" else str(item.get("source_id", "")))) is not None:
                 cpath = str(cobj["path"])
-                src_paths = {p for sc in cobj["source_closure"] for p in (sc["source_path"], *(m["path"] for m in sc["files"]))} - {cpath}
+                src_digests: dict[str, str] = {}
+                for sc in cobj["source_closure"]:
+                    if sc["source_path"] != cpath:
+                        src_digests[str(sc["source_path"])] = str(sc["source_sha256"])
+                    for m in sc["files"]:
+                        if m["path"] != cpath:
+                            src_digests[str(m["path"])] = str(m["sha256"])
+                src_paths = set(src_digests)
                 ev = v.get("evidence_paths")
                 if not isinstance(ev, list) or not ev or not all(isinstance(p, str) for p in ev):
                     errors.append(f"{bp.name}: {iid}: evidence_paths must be a nonempty list of strings")
                 else:
                     if outside := [p for p in ev if p not in (src_paths | {cpath})]:
                         errors.append(f"{bp.name}: {iid}: evidence_paths outside closure: {outside}")
-                    if not any(p in src_paths for p in ev):
+                    cited_ev = [p for p in ev if p in src_paths]
+                    if not cited_ev:
                         errors.append(f"{bp.name}: {iid}: evidence_paths must cite a source closure file")
                     elif (
                         not outside
                         and verdict != "NOT-FOUND"
                         and isinstance(v.get("decisive_quote"), str)
                         and v["decisive_quote"].strip()
+                        and _evidence_files_match_snapshot(root, cited_ev, src_digests)
                     ):
-                        qstatus = _quote_matches_evidence(root, v["decisive_quote"], [p for p in ev if p in src_paths])
+                        qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
                         if qstatus == "unreadable":
                             errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
                         elif qstatus == "mismatch":
@@ -762,12 +784,25 @@ def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
                 if original.get("diagnostics") is None:
                     original.pop("diagnostics", None)
             result = _inspect_evidence_run(root, resolved)
-            if isinstance(original, dict) and isinstance(original.get("metrics"), dict) and result.metrics is not None:
-                original["metrics"].setdefault("unverified_quotes", result.metrics.unverified_quotes)
+            has_snapshot_drift = any(e.startswith("STALE SNAPSHOT:") for e in result.errors)
+            metrics_for_prior = result.metrics
+            if isinstance(original, dict) and isinstance(original.get("metrics"), dict) and metrics_for_prior is not None:
+                original["metrics"].setdefault("unverified_quotes", metrics_for_prior.unverified_quotes)
+                orig_uq = original["metrics"].get("unverified_quotes")
+                if has_snapshot_drift and is_strict_int(orig_uq) and 0 <= orig_uq <= metrics_for_prior.sampled + 1:
+                    metrics_for_prior = EvidenceRunMetrics(
+                        metrics_for_prior.sampled,
+                        metrics_for_prior.batches,
+                        metrics_for_prior.verified,
+                        metrics_for_prior.flagged,
+                        metrics_for_prior.missing,
+                        metrics_for_prior.plant_verdict,
+                        orig_uq,
+                    )
             # Only snapshot changes and earlier prompt formats can make a valid review stale.
             # Compare the remaining verdicts and metrics with the original passing record first.
             faults = [e for e in result.errors if not e.startswith("STALE SNAPSHOT:") and not e.endswith(": legacy batch prompt")]
-            prior = _finish(run.name, result.manifest_sha256, faults, [], list(result.flagged_ids), result.metrics)
+            prior = _finish(run.name, result.manifest_sha256, faults, [], list(result.flagged_ids), metrics_for_prior)
             if faults or json.dumps(original, sort_keys=True) != json.dumps({"schema_version": 1, **asdict(prior)}, sort_keys=True):
                 status = "INVALID"
             elif result.errors:

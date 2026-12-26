@@ -593,6 +593,18 @@ class EvidenceTests(unittest.TestCase):
             (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "INVALID")])
 
+            # Restore valid saved validation.json, then edit or remove raw evidence: prior review must become STALE, not INVALID
+            saved["metrics"]["unverified_quotes"] = 1
+            (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "CURRENT (CLEAR)")])
+            orig_raw = (root / "raw/notes/src.md").read_bytes()
+            (root / "raw/notes/src.md").write_bytes(b"Reworded raw evidence without old quote.\n")
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "STALE")])
+            (root / "raw/notes/src.md").unlink()
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "STALE")])
+            (root / "raw/notes/src.md").write_bytes(orig_raw)
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "CURRENT (CLEAR)")])
+
             # Corrupt non-UTF-8 text file cited alongside a PDF must fail verification instead of returning True
             vobj["verdicts"][0]["evidence_paths"] = ["raw/notes/corrupt.txt", "raw/notes/scan.pdf"]
             vp.write_text(json.dumps(vobj), encoding="utf-8")

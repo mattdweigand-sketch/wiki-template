@@ -513,10 +513,19 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(rec1["raw_count"], 1)
             self.assertEqual(rec1["deliverables_count"], 3)
 
-            # 2. Removing 2 of 3 deliverables must block upload before rclone AND preserve the previous good local ZIP
+            # 2. Removing 2 of 3 deliverables must block both dry-run and real upload before rclone AND preserve the previous good local ZIP
             (src / "deliverables/second.txt").unlink()
             (src / "deliverables/third.txt").unlink()
             (base / "uploaded-path.txt").unlink()
+            dry_err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(dry_err):
+                rc_dry_shrink = backup.main([
+                    "export", "--dry-run", "--repo-root", str(src), "--upload-target", target,
+                    "--rclone-bin", str(fake_rclone), "--receipt-path", str(rpath),
+                ])
+            self.assertEqual(rc_dry_shrink, 1)
+            self.assertIn("deliverables count shrank from 3 to 1", dry_err.getvalue())
+            self.assertEqual(backup._previous_backup_dir("gdrive:/wiki-export.zip"), "gdrive:backup-previous")
             err_buf = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_buf):
                 rc_shrink = backup.main([
