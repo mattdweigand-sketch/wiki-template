@@ -49,7 +49,7 @@ DEFAULT_CORE_SUMMARIES: tuple[tuple[str, str, str], ...] = (
     ("_maintenance/log.md", "Activity Log", "Append-only record of every wiki action"),
 )
 ENTITY_ROW_RE = re.compile(
-    r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|(?:\s*[^|]*\|\s*[^|]*\|)?\s*(.*?)\s*\|$"
+    r"^\|\s*\[[^\]]+\]\(([^)]+\.md)\)\s*\|(?:\s*[^|]*\|\s*([^|]*?)\s*\|)?\s*(.*?)\s*\|$"
 )
 SECTION_HEADING_RE = re.compile(r"^##\s+([a-z0-9-]+)/\s*$")
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\|")
@@ -247,7 +247,7 @@ def _default_preamble(wiki_root: Path) -> str:
 
 def _parse_existing_index(
     text: str, folder_types: dict[str, str]
-) -> tuple[str | None, list[str], dict[str, list[str]], dict[str, str]]:
+) -> tuple[str | None, list[str], dict[str, list[str]], dict[str, str], dict[str, str]]:
     lines = [line.rstrip("\r\n") for line in markdown_lines(text)]
     first_idx: int | None = None
     section_order: list[str] = []
@@ -271,14 +271,17 @@ def _parse_existing_index(
             preamble = "\n".join(lines[:cut])
     order: dict[str, list[str]] = {f: [] for f in folder_types}
     summaries: dict[str, str] = {}
+    updated_dates: dict[str, str] = {}
     for line in lines[first_idx or 0 :]:
         if m := ENTITY_ROW_RE.match(line):
             rel = m.group(1).strip()
             parts = rel.split("/")
             if len(parts) == 2 and parts[0] in folder_types and rel not in summaries:
-                summaries[rel] = m.group(2).strip()
+                summaries[rel] = m.group(3).strip()
+                if m.group(2) is not None:
+                    updated_dates[rel] = m.group(2).strip()
                 order[parts[0]].append(rel)
-    return preamble, section_order, order, summaries
+    return preamble, section_order, order, summaries, updated_dates
 
 
 def build_index_markdown(
@@ -296,7 +299,7 @@ def build_index_markdown(
         raise OpsError(str(exc)) from exc
     idx_path = wiki_root / "index.md"
     existing_text = idx_path.read_text(encoding="utf-8") if idx_path.is_file() else ""
-    _, existing_sections, _, existing_summaries = _parse_existing_index(existing_text, folder_types)
+    _, existing_sections, _, existing_summaries, existing_updated = _parse_existing_index(existing_text, folder_types)
     ordered_folders = [*existing_sections, *(f for f in folder_types if f not in existing_sections)]
     overrides: dict[str, str] = {}
     for raw_rel, raw_summary in (summary_overrides or {}).items():
@@ -339,16 +342,20 @@ def build_index_markdown(
         ]
         for rel in sorted(pmap):
             parsed = pmap[rel]
+            conf, upd = _page_meta_cells(parsed)
             fm_sum = (parsed.fm or {}).get("summary", "").strip()
             if rel in overrides:
                 if fm_sum:
                     raise OpsError(f"--set-summary conflicts with frontmatter summary on wiki/{rel}")
                 summary = overrides[rel]
+            elif fm_sum:
+                summary = _sanitize_summary(fm_sum)
+            elif existing_summaries.get(rel) and existing_updated.get(rel) == upd:
+                summary = existing_summaries[rel]
             else:
-                summary = _sanitize_summary(fm_sum) if fm_sum else existing_summaries.get(rel) or _extract_auto_summary(parsed)
+                summary = _extract_auto_summary(parsed)
             if rel in existing_summaries and summary != existing_summaries[rel]:
                 updated.append(rel)
-            conf, upd = _page_meta_cells(parsed)
             rows.append(f"| [{_page_title(parsed)}]({rel}) | {conf} | {upd} | {summary} |")
         blocks.append("\n".join(rows))
     return "\n".join(blocks).rstrip("\n") + "\n", existing_text, added, pruned, sorted(updated)
@@ -778,7 +785,7 @@ def _run_index(
     wiki_root = root / "wiki"
     folder_types = load_folder_types(root)
     purposes = load_folder_purposes(root)
-    _, _, _, idx_summaries = _parse_existing_index(rendered, folder_types)
+    _, _, _, idx_summaries, _ = _parse_existing_index(rendered, folder_types)
 
     shelf_updates: list[tuple[Path, str, bool]] = []
     stale_shelves: list[Path] = []
@@ -921,6 +928,7 @@ def main(argv: list[str] | None = None) -> int:
             meta_texts=meta_texts,
             adjudications_out=raw_adj,
         )
+        t2_report: dict[str, list[str]] = {}
         maint_dir = wiki_root / "_maintenance"
         if not args.check and not wiki_root.is_symlink() and maint_dir.is_dir() and not maint_dir.is_symlink():
             try:
@@ -954,6 +962,7 @@ def main(argv: list[str] | None = None) -> int:
                 parsed_pages=lint_parsed,
                 meta_texts=meta_texts,
             )
+            t2_report = t2
             status_md = build_status_markdown(root, t1_for_status, t2, lint_parsed, meta_texts)
             if not status_path.is_file() or status_path.read_text(encoding="utf-8") != status_md:
                 atomic_write_bytes(status_path, status_md.encode("utf-8"), mode=0o644)
@@ -966,6 +975,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Tier-1 lint failed: {len(t1)} failure(s)", file=sys.stderr)
             return 1
         print(f"Tier-1 lint passed ({len(parsed_map)} entity pages).")
+        if stale_links := t2_report.get("stale_owner_links"):
+            print(f"Stale owner links ({len(stale_links)}): review live pages linking to newer current-state/deprecated owners:")
+            for item in stale_links[:10]:
+                print(f"  - {item}")
+            if len(stale_links) > 10:
+                print(f"  ... and {len(stale_links) - 10} more in {STATUS_PATH}")
         return 0
     except (OpsError, OSError, UnicodeDecodeError) as exc:
         print(f"wiki_ops.py: {exc}", file=sys.stderr)

@@ -23,7 +23,7 @@ Load `wiki/_maintenance/synthesis.md`, `_tools/wiki-run python3 _tools/lint.py` 
 
 ## Export & Restore
 
-Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a new private remote). Backup ZIP includes gitignored `raw/`, `deliverables/`, `.git/`, and `BACKUP-MANIFEST.json` (SHA-256 verified; symlinks refused). Require explicit confirmation that any upload destination is private, never persist targets/credentials in tracked files, and never log exports in `wiki/_maintenance/log.md`.
+Load nothing beyond this section (and [`connect.md`](connect.md) if setting up a new private remote). Backup ZIP includes gitignored `raw/`, `deliverables/`, `.git/`, and `BACKUP-MANIFEST.json` (SHA-256 verified; symlinks refused). Require explicit confirmation that any upload destination is private, never persist targets/credentials in tracked files, and never log exports in `wiki/_maintenance/log.md`. Uploads move the prior remote archive to `<parent>-previous/` with `-previous` suffix so two versions are kept, and refuse remote overwrites if `raw/` or `deliverables/` counts shrink below the prior receipt unless `--allow-shrink` is passed.
 
 Running `wiki-export` or asking to export or back up this wiki requests a verified upload by default. Use only the exact destination the user confirmed as private for this wiki. If missing or unclear, ask for the private target. Never infer it from a configured remote, an example or another wiki. Follow [connect.md](connect.md) for new connections.
 
@@ -32,7 +32,7 @@ Running `wiki-export` or asking to export or back up this wiki requests a verifi
 - **Temporary recovery test:** `_tools/wiki-run python3 _tools/backup.py check` leaves the saved archive and receipt untouched.
 - **Local only when specified.** `_tools/wiki-run python3 _tools/backup.py export` tests restoration before replacing the local ZIP.
 - **Verify an existing archive:** `_tools/wiki-run python3 _tools/backup.py verify tmp/wiki-export.zip` restores into temporary storage. Older archives keep their original review records.
-- **Status:** `_tools/wiki-run python3 _tools/backup.py status`
+- **Status:** `_tools/wiki-run python3 _tools/backup.py status` (checks both backup age and changes to `raw-artifacts.json` or `HEAD` since the last verified export).
 - **Restore (absent destination only):** `_tools/wiki-run python3 _tools/backup.py restore tmp/wiki-export.zip /absent/destination`
 - **Fresh-machine bootstrap:** install `python@3.13`, `ripgrep`, `rclone`, `git`, and `uv` (or `ruff` + `mypy`) -> configure private remote -> clone repo to a temporary bootstrap folder -> download `wiki-export.zip` into `tmp/wiki-export.zip` -> restore to the target folder -> `git config core.hooksPath _tools/hooks && git fetch origin && git merge --ff-only origin/main && _tools/wiki-run python3 _tools/wiki_eval.py`.
 
@@ -43,7 +43,7 @@ Run monthly or when `review_due` fires. Load `_tools/wiki-run python3 _tools/wik
 1. Gather actual outcomes from cited sources, newer ingests, and the user (never invent; advance `review_by` if unknowable).
 2. Add a dated `## Review log` entry and update `confidence:` (outcome-driven updates skip synthesis approval; log `contested` misses in `wiki/_maintenance/contradictions.md`).
 3. For resolved predictions, pick a non-predictive `authority_freshness` (`event-log` or `stable-meaning`) before removing `review_by`.
-4. Append a `review` log entry via `wiki_ops.py log-append` and run `_tools/wiki-run python3 _tools/lint.py --tier1`.
+4. Append a `review` log entry via `wiki_ops.py log-append` and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.
 
 ## Rotate Log
 
@@ -55,7 +55,7 @@ Run only when `log_rotation_due` fires (never in hooks or cron):
 
 ## Refresh Sourcing Queue
 
-Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_maintenance/log.md`. Re-prioritize gaps and name the best source per priority gap, append a `refresh-sourcing-queue` log entry via `wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/lint.py --tier1`.
+Load `wiki/_maintenance/sourcing-queue.md` and the last ~10 entries of `wiki/_maintenance/log.md`. Re-prioritize gaps and name the best source per priority gap, append a `refresh-sourcing-queue` log entry via `wiki_ops.py log-append`, and run `_tools/wiki-run python3 _tools/wiki_ops.py sync --lint`.
 
 ## Evals
 

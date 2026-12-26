@@ -385,6 +385,198 @@ class BackupTests(unittest.TestCase):
                 backup.build_export(src)
             self.assertEqual(zip_file.read_bytes(), prior_bytes)
 
+    def test_placeholder_raw_guards_two_slot_upload_and_drift_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            src = base / "repo"
+            src.mkdir()
+            _seed_exportable_repo(src)
+
+            # Populated manifest rejects placeholder-only raw/ (README.md, .gitkeep, .DS_Store)
+            (src / "raw/notes/note.md").unlink()
+            (src / "raw/README.md").write_text("# Raw\n", encoding="utf-8")
+            (src / "raw/.DS_Store").write_bytes(b"finder")
+            with self.assertRaisesRegex(backup.BackupError, "archive missing raw/"):
+                backup.build_export(src, dry_run=True)
+
+            # Empty manifest (fresh template) permits placeholder-only raw/ and deliverables/
+            empty_src = base / "empty_repo"
+            empty_src.mkdir()
+            _seed_exportable_repo(empty_src)
+            shutil.rmtree(empty_src / ".git")
+            (empty_src / "raw/notes/note.md").unlink()
+            (empty_src / "raw/README.md").write_text("# Raw\n", encoding="utf-8")
+            (empty_src / "wiki/sources/note-src.md").unlink()
+            (empty_src / "wiki/_state/raw-artifacts.json").write_text(
+                '{"schema_version": 1, "artifacts": []}\n',
+                encoding="utf-8",
+            )
+            (empty_src / "wiki/concepts").mkdir(parents=True)
+            (empty_src / "wiki/concepts/c1.md").write_text(
+                "---\ntitle: C1\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - t\n---\n\n# C1\n\nBody.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            (empty_src / "wiki/index.md").write_text(
+                "# Index\n\n| File | Summary |\n|---|---|\n| [c1.md](concepts/c1.md) | Body |\n",
+                encoding="utf-8",
+            )
+            init_git_repo(empty_src)
+            empty_zip, _, _, _ = backup.build_export(empty_src, output=base / "empty.zip")
+            self.assertEqual(backup.verify_archive(empty_zip)[1], [])
+
+            # Placeholder-only raw/ fails coverage when require_raw_content=True and does not inflate counts
+            placeholder_names = [
+                ".gitignore", "AGENTS.md", "README.md",
+                ".agents/skills/x.md", ".github/workflows/ci.yml", ".git/HEAD",
+                "_meta/x.json", "_tools/x.py",
+                "deliverables/sample.txt", "raw/.gitkeep", "raw/README.md", "raw/.DS_Store",
+                "wiki/index.md", "wiki/_archive/a.md", "wiki/_state/raw-artifacts.json", "workflows/ask.md",
+            ]
+            self.assertEqual(backup._check_coverage(placeholder_names, require_raw_content=False), [])
+            self.assertIn("archive missing raw/", backup._check_coverage(placeholder_names, require_raw_content=True))
+            self.assertEqual(backup._content_counts(placeholder_names), (0, 1))
+
+            # Re-seed populated repo for upload, two-slot retention, and drift detection
+            src2 = base / "repo2"
+            src2.mkdir()
+            _seed_exportable_repo(src2)
+            (src2 / "deliverables/sample.txt").write_text("deliverable sample\n", encoding="utf-8")
+            zip_file, nbytes, sha, md5 = backup.build_export(src2)
+            args_log = base / "rclone-args.txt"
+            fake_rclone = base / "fake-rclone"
+            fake_rclone.write_text(
+                "#!/bin/sh\n"
+                f'echo "$@" >> "{args_log}"\n'
+                'case "$1" in\n'
+                "  copyto) exit 0 ;;\n"
+                f'  lsl) echo "{nbytes} 2026-12-25 00:00:00.000000000 wiki-export.zip" ;;\n'
+                f'  md5sum) echo "{md5}  wiki-export.zip" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_rclone.chmod(stat.S_IRWXU)
+            target = "gdrive:wiki-exports/wiki-export.zip"
+            backup.upload_and_verify(zip_file, target, nbytes, md5, str(fake_rclone))
+            logged = args_log.read_text(encoding="utf-8")
+            self.assertIn("--backup-dir gdrive:wiki-exports-previous --suffix -previous --suffix-keep-extension", logged)
+
+            rpath = base / "receipt.json"
+            msha = sha256_bytes((src2 / backup.RAW_MANIFEST_REPO_PATH).read_bytes())
+            head = backup._git_head(src2)
+            backup.write_receipt(rpath, nbytes, sha, target, raw_artifact_manifest_sha256=msha, git_head=head)
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src2)[0], "fresh")
+
+            # Changing raw-artifacts.json flips receipt status from fresh to outdated
+            (src2 / backup.RAW_MANIFEST_REPO_PATH).write_text(
+                (src2 / backup.RAW_MANIFEST_REPO_PATH).read_text(encoding="utf-8") + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src2)[0], "outdated")
+
+    def test_shrink_guard_blocks_partial_upload_and_receipt_uses_pre_upload_snapshot(self) -> None:
+        from eval_lib import git_run
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td).resolve()
+            src = base / "repo"
+            src.mkdir()
+            _seed_exportable_repo(src)
+            (src / "deliverables/sample.txt").write_text("first deliverable\n", encoding="utf-8")
+            (src / "deliverables/second.txt").write_text("second deliverable\n", encoding="utf-8")
+            (src / "deliverables/third.txt").write_text("third deliverable\n", encoding="utf-8")
+            rpath = base / "receipt.json"
+            target = "gdrive:wiki-exports/wiki-export.zip"
+            upload_calls: list[str] = []
+
+            fake_rclone = base / "fake-rclone"
+            # Dynamic fake rclone reads actual archive size and MD5 from disk so CLI export works across rebuilds
+            fake_rclone.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  copyto) echo "$2" > "' + str(base / "uploaded-path.txt") + '" ; exit 0 ;;\n'
+                '  lsl) p=$(cat "' + str(base / "uploaded-path.txt") + '"); sz=$(wc -c < "$p" | tr -d " "); echo "$sz 2026-12-25 00:00:00.000000000 wiki-export.zip" ;;\n'
+                '  md5sum) p=$(cat "' + str(base / "uploaded-path.txt") + '"); md=$(python3 -c "import hashlib,sys; print(hashlib.md5(open(sys.argv[1],\'rb\').read()).hexdigest())" "$p"); echo "$md  wiki-export.zip" ;;\n'
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_rclone.chmod(stat.S_IRWXU)
+
+            # 1. First upload records raw_count=1 and deliverables_count=3
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = backup.main([
+                    "export", "--repo-root", str(src), "--upload-target", target,
+                    "--rclone-bin", str(fake_rclone), "--receipt-path", str(rpath),
+                ])
+            self.assertEqual(rc, 0)
+            rec1 = json.loads(rpath.read_text("utf-8"))
+            self.assertEqual(rec1["raw_count"], 1)
+            self.assertEqual(rec1["deliverables_count"], 3)
+
+            # 2. Removing 2 of 3 deliverables must block upload before rclone AND preserve the previous good local ZIP
+            (src / "deliverables/second.txt").unlink()
+            (src / "deliverables/third.txt").unlink()
+            (base / "uploaded-path.txt").unlink()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err_buf):
+                rc_shrink = backup.main([
+                    "export", "--repo-root", str(src), "--upload-target", target,
+                    "--rclone-bin", str(fake_rclone), "--receipt-path", str(rpath),
+                ])
+            self.assertEqual(rc_shrink, 1)
+            self.assertIn("deliverables count shrank from 3 to 1", err_buf.getvalue())
+            self.assertFalse((base / "uploaded-path.txt").exists())
+            with zipfile.ZipFile(src / backup.EXPORT_ZIP_REL) as zf:
+                self.assertIn("deliverables/second.txt", zf.namelist())
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_allow = backup.main([
+                    "export", "--repo-root", str(src), "--upload-target", target,
+                    "--rclone-bin", str(fake_rclone), "--receipt-path", str(rpath), "--allow-shrink",
+                ])
+            self.assertEqual(rc_allow, 0)
+            self.assertEqual(json.loads(rpath.read_text("utf-8"))["deliverables_count"], 1)
+
+            # raw_count shrink is also rejected by _check_shrink_guard
+            with self.assertRaisesRegex(backup.BackupError, "raw count shrank from 1 to 0"):
+                backup._check_shrink_guard(rpath, 0, 1)
+
+            # Mid-zip HEAD drift (including one-sided None) fails _build_export_snapshot cleanly
+            from unittest import mock
+
+            with mock.patch.object(backup, "_git_head", side_effect=[backup._git_head(src), None]):
+                with self.assertRaisesRegex(backup.BackupError, "repository HEAD changed during export"):
+                    backup._build_export_snapshot(src, output=base / "race.zip")
+
+            # 3. Advancing HEAD and raw-artifacts.json mid-upload must not stamp post-upload state into receipt
+            pre_head = backup._git_head(src)
+            pre_msha = sha256_bytes((src / backup.RAW_MANIFEST_REPO_PATH).read_bytes())
+
+            def _mutating_upload(
+                archive: Path, tgt: str, nbytes: int, md5: str, rclone_bin: str = "rclone", *, init_drive_remote: str | None = None
+            ) -> None:
+                upload_calls.append(tgt)
+                (src / "README.md").write_text("# Updated during upload\n", encoding="utf-8")
+                (src / backup.RAW_MANIFEST_REPO_PATH).write_text(
+                    (src / backup.RAW_MANIFEST_REPO_PATH).read_text("utf-8") + "\n",
+                    encoding="utf-8",
+                )
+                git_run(src, "add", "README.md", backup.RAW_MANIFEST_REPO_PATH)
+                git_run(src, "commit", "-m", "concurrent commit during upload")
+
+            with mock.patch.object(backup, "upload_and_verify", side_effect=_mutating_upload), contextlib.redirect_stdout(io.StringIO()):
+                rc_race = backup.main([
+                    "export", "--repo-root", str(src), "--upload-target", target,
+                    "--receipt-path", str(rpath),
+                ])
+            self.assertEqual(rc_race, 0)
+            self.assertEqual(upload_calls, [target])
+            rec_race = json.loads(rpath.read_text("utf-8"))
+            self.assertEqual(rec_race["git_head"], pre_head)
+            self.assertEqual(rec_race["raw_artifact_manifest_sha256"], pre_msha)
+            self.assertNotEqual(backup._git_head(src), pre_head)
+            self.assertEqual(backup.receipt_status(rpath, repo_root=src)[0], "outdated")
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

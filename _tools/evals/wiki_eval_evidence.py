@@ -429,6 +429,177 @@ class EvidenceTests(unittest.TestCase):
             }
             self.assertTrue(any("STALE SNAPSHOT" in s for s in we._check_snapshot(root, fake_sample)))
 
+    def test_table_row_citations_and_decisive_quote_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            # Replace raw with timestamp-interrupted transcript text and update manifest + commit
+            raw_bytes = b"Alpha [00:42] fact is 42.\nBeta fact is 99.\n"
+            (root / "raw/notes/src.md").write_bytes(raw_bytes)
+            (root / "wiki/_state/raw-artifacts.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [{
+                        "captured_at": "2026-05-01",
+                        "source_slug": "src-one",
+                        "files": [{"path": "raw/notes/src.md", "size": len(raw_bytes), "sha256": sha256_bytes(raw_bytes)}],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            c1 = root / "wiki/concepts/c1.md"
+            c1.write_text(
+                c1.read_text("utf-8").replace(
+                    "## Related pages",
+                    "| Field | Value | Source |\n|---|---|---|\n| Answer | 42 | [Src](../sources/src-one.md) |\n\n## Related pages",
+                ),
+                encoding="utf-8",
+            )
+            init_git_repo(root)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(we.check_evidence(root), 0)
+            self.assertIn("claims=3", buf.getvalue())
+
+            mf = we.create_evidence_sample(root, "20260501-130000", requested_count=25)
+            sample = json.loads((mf.run_dir / "sample.json").read_text("utf-8"))
+            self.assertEqual(len(sample["claims"]), 3)
+            c0 = sample["claims"][0]
+            run_rel = mf.run_dir.relative_to(root)
+            we.publish_evidence_batches(
+                root, run_rel, 2, plant_claim_id=c0["claim_id"], plant_text="Overstated claim (source: [[src-one]])."
+            )
+            vdir = mf.run_dir / "verdicts"
+            vdir.mkdir()
+            for bp in sorted((mf.run_dir / "batches").glob("batch-*.json")):
+                b = json.loads(bp.read_text("utf-8"))
+                verdicts = [
+                    {
+                        "item_id": it["item_id"],
+                        "verdict": "OVEREXTENDED" if it["kind"] == "plant" else "VERIFIED",
+                        "decisive_quote": "Alpha fact is 42.",
+                        "evidence_paths": ["raw/notes/src.md"],
+                    }
+                    for it in b["items"]
+                ]
+                (vdir / bp.name).write_text(
+                    json.dumps({"schema_version": 1, "run_id": b["run_id"], "batch_id": b["batch_id"], "verdicts": verdicts}),
+                    encoding="utf-8",
+                )
+            # Timestamp-interrupted quote matches raw transcript cleanly
+            res_ok = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(res_ok.status, "PASSED")
+            self.assertEqual(res_ok.review, "CLEAR")
+
+            # Fabricated decisive_quote must fail validation and never pass as CLEAR
+            vp = vdir / "batch-01.json"
+            vobj = json.loads(vp.read_text("utf-8"))
+            vobj["verdicts"][0]["decisive_quote"] = "Completely invented quote never written in raw file"
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            res_bad = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(res_bad.status, "FAILED")
+            self.assertEqual(res_bad.review, "INCOMPLETE")
+            self.assertTrue(any("decisive_quote not found" in e for e in res_bad.errors))
+
+            # Quoting the claim page itself alongside a source path must also fail (S2 regression)
+            vobj["verdicts"][0]["decisive_quote"] = "Beta follows convention"
+            vobj["verdicts"][0]["evidence_paths"] = ["wiki/concepts/c1.md", "raw/notes/src.md"]
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            res_self_quote = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(res_self_quote.status, "FAILED")
+            self.assertEqual(res_self_quote.review, "INCOMPLETE")
+            self.assertTrue(any("decisive_quote not found" in e for e in res_self_quote.errors))
+
+    def test_binary_quote_tracking_and_unreadable_text_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _seed_repo(root)
+            pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+            corrupt_bytes = b"\xff\xfe\x00not utf8"
+            (root / "raw/notes/scan.pdf").write_bytes(pdf_bytes)
+            (root / "raw/notes/corrupt.txt").write_bytes(corrupt_bytes)
+            raw_bytes = (root / "raw/notes/src.md").read_bytes()
+            (root / "wiki/_state/raw-artifacts.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [{
+                        "captured_at": "2026-05-01",
+                        "source_slug": "src-one",
+                        "files": [
+                            {"path": "raw/notes/corrupt.txt", "size": len(corrupt_bytes), "sha256": sha256_bytes(corrupt_bytes)},
+                            {"path": "raw/notes/scan.pdf", "size": len(pdf_bytes), "sha256": sha256_bytes(pdf_bytes)},
+                            {"path": "raw/notes/src.md", "size": len(raw_bytes), "sha256": sha256_bytes(raw_bytes)},
+                        ],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            src_md = root / "wiki/sources/src-one.md"
+            src_md.write_text(
+                src_md.read_text("utf-8").replace(
+                    "sources: [raw/notes/src.md]",
+                    "sources: [raw/notes/corrupt.txt, raw/notes/scan.pdf, raw/notes/src.md]",
+                ),
+                encoding="utf-8",
+            )
+            init_git_repo(root)
+
+            mf = we.create_evidence_sample(root, "20260501-140000", requested_count=25)
+            sample = json.loads((mf.run_dir / "sample.json").read_text("utf-8"))
+            c0 = sample["claims"][0]
+            run_rel = mf.run_dir.relative_to(root)
+            we.publish_evidence_batches(
+                root, run_rel, 2, plant_claim_id=c0["claim_id"], plant_text="Overstated claim (source: [[src-one]])."
+            )
+            vdir = mf.run_dir / "verdicts"
+            vdir.mkdir()
+            for bp in sorted((mf.run_dir / "batches").glob("batch-*.json")):
+                b = json.loads(bp.read_text("utf-8"))
+                verdicts = [
+                    {
+                        "item_id": it["item_id"],
+                        "verdict": "OVEREXTENDED" if it["kind"] == "plant" else "VERIFIED",
+                        "decisive_quote": "Alpha fact is 42.",
+                        "evidence_paths": ["raw/notes/src.md", "raw/notes/scan.pdf"],
+                    }
+                    for it in b["items"]
+                ]
+                (vdir / bp.name).write_text(
+                    json.dumps({"schema_version": 1, "run_id": b["run_id"], "batch_id": b["batch_id"], "verdicts": verdicts}),
+                    encoding="utf-8",
+                )
+
+            # Non-matching quote paired with a PDF must be counted and warned as unverified_quotes, not silently treated as verified
+            vp = vdir / "batch-01.json"
+            vobj = json.loads(vp.read_text("utf-8"))
+            vobj["verdicts"][0]["decisive_quote"] = "Quote only present in binary PDF scan"
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = we.main(["verify", "--run-dir", str(run_rel), "--repo-root", str(root)])
+            self.assertEqual(rc, 0)
+            self.assertIn("unverified_quotes=1", buf.getvalue())
+            self.assertIn("could not be text-verified", buf.getvalue())
+            saved = json.loads((mf.run_dir / "validation.json").read_text("utf-8"))
+            self.assertEqual(saved["metrics"]["unverified_quotes"], 1)
+
+            # Pre-change saved validation.json lacking metrics.unverified_quotes must still report CURRENT (CLEAR)
+            del saved["metrics"]["unverified_quotes"]
+            (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "CURRENT (CLEAR)")])
+            # Explicit mismatched unverified_quotes must still be rejected as INVALID
+            saved["metrics"]["unverified_quotes"] = 0
+            (mf.run_dir / "validation.json").write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertEqual(list(we._review_statuses(root)), [("20260501-140000", "INVALID")])
+
+            # Corrupt non-UTF-8 text file cited alongside a PDF must fail verification instead of returning True
+            vobj["verdicts"][0]["evidence_paths"] = ["raw/notes/corrupt.txt", "raw/notes/scan.pdf"]
+            vp.write_text(json.dumps(vobj), encoding="utf-8")
+            res_corrupt = we.validate_evidence_run(root, run_rel)
+            self.assertEqual(res_corrupt.status, "FAILED")
+            self.assertTrue(any("unreadable or non-UTF-8 text" in e for e in res_corrupt.errors))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

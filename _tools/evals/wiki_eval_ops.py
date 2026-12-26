@@ -288,6 +288,115 @@ class OpsTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root)]), 1)
 
+    def test_wiki_eval_runner_exits_nonzero_on_suite_failure(self) -> None:
+        import sys
+        from unittest import mock
+
+        failing_suites = dict(wiki_eval.SUITES)
+        failing_suites["ops"] = [sys.executable, "-c", "import sys; print('intentional failure'); sys.exit(1)"]
+        buf = io.StringIO()
+        with mock.patch.dict(wiki_eval.SUITES, failing_suites, clear=True), contextlib.redirect_stdout(buf):
+            rc = wiki_eval.main(["--profile", "portable", "--suite", "ops"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Wiki eval failed:", buf.getvalue())
+        self.assertIn("ops exited 1", buf.getvalue())
+
+    def test_rotate_log_conserves_all_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "wiki/_maintenance").mkdir(parents=True)
+            original_headers = [f"## [2026-05-{i:02d}] ingest | Entry {i}" for i in range(1, 25)]
+            body = "\n".join(f"{h}\nLine 1\nLine 2\nLine 3\n" for h in original_headers)
+            (root / "wiki/_maintenance/log.md").write_text(
+                "---\ntitle: Log\ntype: log\ncreated: 2026-05-01\nupdated: 2026-05-01\n---\n\n# Log\n\n" + body,
+                encoding="utf-8",
+            )
+            plan = wiki_ops.build_rotation_plan(root, target_lines=45, rotation_date="2026-06-01")
+            self.assertFalse(plan.no_op)
+            wiki_ops.apply_rotation_plan(root, plan)
+            assert plan.archive_path is not None
+            archived = [ln for ln in plan.archive_path.read_text("utf-8").splitlines() if ln.startswith("## [")]
+            kept = [ln for ln in (root / "wiki/_maintenance/log.md").read_text("utf-8").splitlines() if ln.startswith("## [")]
+            self.assertTrue(archived)
+            self.assertTrue(kept)
+            self.assertEqual(archived + kept, [*original_headers, "## [2026-06-01] maintenance | Log rotation"])
+
+    def test_sync_refreshes_summary_on_updated_bump_and_prints_stale_owner_links(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            (root / "_meta").mkdir(parents=True)
+            for reg in ("entity-catalog.json", "schema-vocabularies.json"):
+                shutil.copy2(REPO_ROOT / "_meta" / reg, root / "_meta" / reg)
+            (root / "_meta/raw-buckets.json").write_text('{"buckets": {"notes": "n"}}', encoding="utf-8")
+            (root / "raw/notes").mkdir(parents=True)
+            (root / "raw/notes/.gitkeep").write_text("", encoding="utf-8")
+            (root / "wiki/_state").mkdir(parents=True)
+            (root / "wiki/_state/raw-artifacts.json").write_text('{"schema_version": 1, "artifacts": []}\n', encoding="utf-8")
+            (root / "wiki/_maintenance").mkdir(parents=True)
+            (root / "wiki/_maintenance/domain.md").write_text("---\nstatus: configured\n---\n# Domain\n", encoding="utf-8")
+            (root / "wiki/overview.md").write_text(
+                "---\ntitle: Overview\ntype: overview\nupdated: 2026-05-01\n---\n\n# Overview\n\n"
+                "- [Owner Role](decisions/owner-role.md)\n- [Dependent Plan](analyses/dependent-plan.md)\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/decisions").mkdir(parents=True)
+            (root / "wiki/analyses").mkdir(parents=True)
+            owner = root / "wiki/decisions/owner-role.md"
+            owner.write_text(
+                "---\ntitle: Owner Role\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "authority_kind: owner-page\nauthority_ref: wiki/decisions/owner-role.md\nauthority_freshness: current-state\n"
+                "agent_use_cases:\n  - role\n---\n\n# Owner Role\n\nOriginal role summary.\n\n## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            dep = root / "wiki/analyses/dependent-plan.md"
+            dep.write_text(
+                "---\ntitle: Dependent Plan\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "summary: Pinned custom summary.\n"
+                "agent_use_cases:\n  - plan\n---\n\n# Dependent Plan\n\nPlan referencing [Owner Role](../decisions/owner-role.md).\n\n"
+                "## Open questions / gaps\n\n- None.\n",
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("Original role summary.", (root / "wiki/index.md").read_text("utf-8"))
+            self.assertIn("Pinned custom summary.", (root / "wiki/index.md").read_text("utf-8"))
+
+            # Updating owner body and bumping updated: refreshes index & shelf summary and flags stale dependents
+            owner.write_text(
+                owner.read_text("utf-8")
+                .replace("updated: 2026-05-01", "updated: 2026-06-01")
+                .replace("Original role summary.", "Updated role summary after change."),
+                encoding="utf-8",
+            )
+            dep.write_text(
+                dep.read_text("utf-8").replace("Plan referencing", "Edited body referencing"),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            idx_text = (root / "wiki/index.md").read_text("utf-8")
+            shelf_text = (root / "wiki/decisions/_index.md").read_text("utf-8")
+            self.assertIn("Updated role summary after change.", idx_text)
+            self.assertNotIn("Original role summary.", idx_text)
+            self.assertIn("Updated role summary after change.", shelf_text)
+            self.assertIn("Pinned custom summary.", idx_text)
+            self.assertIn("Stale owner links (2):", buf.getvalue())
+            self.assertIn("analyses/dependent-plan.md", buf.getvalue())
+            self.assertIn("overview.md", buf.getvalue())
+            self.assertIn("### `stale_owner_links` (2)", (root / "wiki/_maintenance/status.md").read_text("utf-8"))
+
+            # Empty summary cell in wiki/index.md with same updated date falls back to auto-summary
+            (root / "wiki/index.md").write_text(
+                idx_text.replace("Updated role summary after change.", ""),
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root)]), 0)
+            self.assertIn("Updated role summary after change.", (root / "wiki/index.md").read_text("utf-8"))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

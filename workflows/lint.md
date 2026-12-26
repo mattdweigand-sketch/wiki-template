@@ -4,7 +4,7 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
 
 ## Load / Skip
 
-- **Load:** wiki pages as needed, `wiki/_maintenance/contradictions.md`, `wiki/_maintenance/sourcing-queue.md`, and [Ingest Step 4](ingest.md#steps) for superseded claims. Verifier agents may read only raw files cited by their assigned claims.
+- **Load:** wiki pages as needed, `wiki/_maintenance/contradictions.md#open` by default (check `#resolved` only when a clash matches), `wiki/_maintenance/sourcing-queue.md`, and [Ingest Step 4](ingest.md#steps) for superseded claims. Verifier agents may read only raw files cited by their assigned claims.
 - **Skip:** unrelated `raw/` sources and other workflow files.
 
 ## Steps
@@ -13,8 +13,8 @@ Use when the user asks to lint the wiki (`/wiki-lint`). Invoking `wiki-lint` aut
    - For a stale review, match the prior claims to their current lines. Use `sample --run-id <new-id> --line <page>:<number>` with one `--line` per claim. Record removed claims separately and rerun the independent review. Use two batches for a single claim. Skip sampling when there are no claims.
    - Run `_tools/wiki-run python3 _tools/wiki_evidence.py check` to trace citation chains and report old review results that no longer match the checkout. Fix live errors before sampling. Keep prior reviews for history. A clean chain alone does not prove the claim.
    - **Tier 1** exits non-zero; fix all Tier-1 failures. A `stale-path` finding names the file and line of a missing repo path in operational guidance. Check plain text and command examples as well as links.
-   - **Tier 2** (`TIER2_SIGNALS` in `_tools/lint_signals.py`) is a ranked review worklist. Adjudicate durable no-changes in `wiki/_state/lint-adjudications.json` only after the user confirms (with `reason` + `date`; `reviewed_recompile_candidates` binds `compiled_sha256` and `source_sha256` of `canonical_authored_text`).
-   - Signal routes: `unconsumed_sources` -> link from owner page or adjudicate; `recompile_candidates` -> classify (No change / Small update / Recompile / Contradiction / False positive); `bloated_entities` -> distill or adjudicate; `glossary_volatile_status` -> rewrite as dated fact or delegate to owner; `review_due` -> [Outcome Review](maintain.md#outcome-review); `log_rotation_due` -> [Rotate Log](maintain.md#rotate-log).
+   - **Tier 2** (`TIER2_SIGNALS` in `_tools/lint_signals.py`) is a ranked review worklist. Adjudicate durable no-changes in `wiki/_state/lint-adjudications.json` only after the user confirms (with `reason` + `date`; `reviewed_recompile_candidates` binds `compiled_sha256` and `source_sha256`, and `reviewed_stale_owner_links` binds `dependent_sha256` and `owner_sha256` of `canonical_authored_text`).
+   - Signal routes: `unconsumed_sources` -> link from owner page or adjudicate; `recompile_candidates` -> classify (No change / Small update / Recompile / Contradiction / False positive); `stale_owner_links` -> update stale present-tense claims on the dependent page or adjudicate; `bloated_entities` -> distill or adjudicate; `glossary_volatile_status` -> rewrite as dated fact or delegate to owner; `review_due` -> [Outcome Review](maintain.md#outcome-review); `log_rotation_due` -> [Rotate Log](maintain.md#rotate-log).
 2. **Judgment checks:** Contradictions between pages (flag in `wiki/_maintenance/contradictions.md` before changing claims), superseded claims presented as current, repeated concepts lacking a page, or inconsistent terminology.
 3. **Sampled claim-evidence check:**
    ```bash

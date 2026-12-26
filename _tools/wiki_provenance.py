@@ -76,6 +76,40 @@ def is_forbidden_tracked_raw(path: str) -> bool:
     return low.startswith("raw/") and low not in {"raw/.gitkeep", "raw/readme.md"} and not low.endswith("/.gitkeep")
 
 
+def is_ignored_raw_disk_file(path: str) -> bool:
+    """Finder metadata inside raw/ is ignored on disk while remaining forbidden if tracked in Git."""
+    return PurePosixPath(path).name.casefold() == ".ds_store"
+
+
+def load_manifest_raw_paths(repo_root: Path) -> set[str]:
+    """Return all registered raw/ file paths from wiki/_state/raw-artifacts.json."""
+    mpath = repo_root.resolve() / MANIFEST_PATH
+    if not mpath.is_file():
+        return set()
+    arts, errs = _parse_manifest_bytes(mpath.read_bytes())
+    if errs:
+        return set()
+    return {
+        str(m["path"])
+        for a in arts
+        if isinstance(a, dict) and isinstance(a.get("files"), list)
+        for m in a["files"]
+        if isinstance(m, dict) and isinstance(m.get("path"), str)
+    }
+
+
+def has_any_raw_artifact_file(repo_root: Path) -> bool:
+    raw_root = repo_root.resolve() / "raw"
+    if not raw_root.is_dir() or raw_root.is_symlink():
+        return False
+    for p in raw_root.rglob("*"):
+        if p.is_file() and not p.is_symlink():
+            rel = p.relative_to(repo_root.resolve()).as_posix()
+            if is_forbidden_tracked_raw(rel) and not is_ignored_raw_disk_file(rel):
+                return True
+    return False
+
+
 def tracked_raw_issues(repo_root: Path) -> list[str]:
     root = repo_root.resolve()
     if not any((c / ".git").exists() for c in (root, *root.parents)):
@@ -309,14 +343,14 @@ def _disk_raw_digests(
                 issues.append(f"{raw_rel}: {exc}")
                 continue
             p = repo_root / canon
-            if p.is_file() and is_forbidden_tracked_raw(canon):
+            if p.is_file() and is_forbidden_tracked_raw(canon) and not is_ignored_raw_disk_file(canon):
                 digests[canon] = (p.stat().st_size, sha256_file(p))
         return digests, issues
     for p in sorted(raw_root.rglob("*")):
         rel = p.relative_to(repo_root).as_posix()
         if p.is_symlink():
             issues.append(f"{rel}: symlink is not allowed")
-        elif p.is_file() and is_forbidden_tracked_raw(rel):
+        elif p.is_file() and is_forbidden_tracked_raw(rel) and not is_ignored_raw_disk_file(rel):
             digests[rel] = (p.stat().st_size, sha256_file(p))
     return digests, issues
 
@@ -388,6 +422,25 @@ def validate_live_provenance(
         raw_digests=raw_digests,
         baseline_bytes=baseline,
         initial_issues=raw_issues,
+    )
+    return issues
+
+
+def validate_manifest_provenance(
+    repo_root: Path,
+    *,
+    preloaded_sources: Mapping[str, bytes] | None = None,
+) -> tuple[str, ...]:
+    """Validate manifest, buckets, and working-tree source declarations without requiring raw/ bytes on disk."""
+    root = repo_root.resolve()
+    mpath, bpath = root / MANIFEST_PATH, root / RAW_BUCKETS_PATH
+    _, _, issues = _validate_view(
+        manifest_bytes=mpath.read_bytes() if mpath.is_file() else None,
+        missing_label="missing",
+        bucket_bytes=bpath.read_bytes() if bpath.is_file() else None,
+        sources_fn=lambda _s: _disk_sources(root, preloaded_sources),
+        raw_digests=None,
+        baseline_bytes=None,
     )
     return issues
 
@@ -523,7 +576,7 @@ def register_source_artifact(
         for p in raw_root.rglob("*"):
             if p.is_file() and not p.is_symlink():
                 rel = p.relative_to(root).as_posix()
-                if is_forbidden_tracked_raw(rel):
+                if is_forbidden_tracked_raw(rel) and not is_ignored_raw_disk_file(rel):
                     available.add(rel)
 
     raw_paths, s_issues = _extract_source_raw_paths(sbytes, canon_source, available)

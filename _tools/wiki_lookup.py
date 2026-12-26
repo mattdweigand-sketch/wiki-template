@@ -9,19 +9,20 @@ import os
 import re
 import sqlite3
 import tempfile
+import unicodedata
 from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from _fs import SHELF_INDEX_NAME, find_meta_path, load_folder_types, resolve_repo_path
+from _fs import META_PAGES, SHELF_INDEX_NAME, find_meta_path, load_folder_types, resolve_repo_path
 from _wiki_parse import HEADING_RE, TRAILING_HASH_RE, ParsedPage, extract_link_slugs, markdown_lines, mask_markdown
 from wiki_documents import INTENTS, document_marker, document_notice, resolve_documents
 
 MAX_RESULTS = 12
 MAX_OUTPUT_CHARS = 12_000
 MAX_EXCERPT_CHARS = 500
-_SCHEMA_VERSION = "9-relative-links-and-h1"
+_SCHEMA_VERSION = "10-glossary-backlinks"
 _CACHE_REL = Path("tmp/wiki-search.sqlite")
 _SEARCHABLE_META = frozenset({"overview", "contradictions", "sourcing-queue", "synthesis", "domain"})
 _POSSESSIVE_RE = re.compile(r"([a-z0-9])['’]s\b")
@@ -81,8 +82,13 @@ def _header(label: str, count: int, offset: int, returned: int) -> str:
     return h + (f" Use --offset {offset + returned} for the next page." if offset + returned < count else "")
 
 
+def _fold_text(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).casefold()
+
+
 def _tokenize(text: str, *, drop_stopwords: bool = True) -> list[str]:
-    raw = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", text.casefold()))
+    raw = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", _fold_text(text)))
     if not raw or not drop_stopwords:
         return raw
     return [t for t in raw if t not in _STOPWORDS] or raw
@@ -98,7 +104,7 @@ def _load_alias_groups(repo_root: Path) -> list[list[str]]:
         return [
             cleaned
             for g in groups
-            if isinstance(g, list) and len(cleaned := [str(x).strip().casefold() for x in g if str(x).strip()]) >= 2
+            if isinstance(g, list) and len(cleaned := [_fold_text(str(x).strip()) for x in g if str(x).strip()]) >= 2
         ]
     except (OSError, ValueError):
         return []
@@ -227,6 +233,13 @@ def _populate_db(conn: sqlite3.Connection, root: Path, watched: dict[str, tuple[
     link_rows: list[tuple[str, str, str, str]] = []
     for rel in sorted(watched):
         if rel == "wiki/glossary.md":
+            gpath = root / rel
+            gparsed = ParsedPage(gpath, gpath.read_text(encoding="utf-8"))
+            link_rows.extend(
+                (rel, "wiki root", "glossary", dst)
+                for dst in set(extract_link_slugs(gparsed.authored_link_view))
+                if dst != "glossary" and not dst.endswith("/")
+            )
             continue
         path = root / rel
         parsed = ParsedPage(path, path.read_text(encoding="utf-8"))
@@ -302,14 +315,11 @@ def _open_db(root: Path, folders: dict[str, str], *, allow_rebuild: bool) -> sql
 
 
 def _fts_fetchall(conn: sqlite3.Connection, sql: str, params: Sequence[Any]) -> list[tuple[Any, ...]]:
-    try:
-        return conn.execute(sql, params).fetchall()
-    except sqlite3.Error:
-        return []
+    return conn.execute(sql, params).fetchall()
 
 
 def _fts_term(phrase: str) -> str:
-    toks = _TOKEN_RE.findall(phrase.casefold())
+    toks = _TOKEN_RE.findall(_fold_text(phrase))
     if not toks:
         return ""
     if len(toks) == 1:
@@ -458,6 +468,8 @@ def _score_and_rank_docs(
     groups = _build_term_groups(tokens, alias_groups)
     and_expr = _groups_to_fts(groups, operator="AND")
     or_expr = _groups_to_fts(groups, operator="OR")
+    if not and_expr:
+        return [], False, groups
 
     where_parts, base_params = ["docs_fts MATCH ?"], []
     if folder:
@@ -506,7 +518,7 @@ def _score_and_rank_docs(
                     purpose_hits[matched_rel] = purpose_hits.get(matched_rel, 0) + 1
 
     norm_q = " ".join(tokens)
-    expanded_tokens = {tok for g in groups for m in g for tok in _TOKEN_RE.findall(m.casefold())}
+    expanded_tokens = {tok for g in groups for m in g for tok in _TOKEN_RE.findall(_fold_text(m))}
     n_groups = len(groups)
     # Short titles can also name a topic covered by a current owner.
     short_topic = n_groups == 2 and any(
@@ -526,8 +538,8 @@ def _score_and_rank_docs(
         # every matched concept over scattered mentions in the body.
         if matched_groups >= 2 and purpose_hits.get(rel) == matched_groups:
             score *= 1.5
-        stem_tokens = _TOKEN_RE.findall(stem.casefold())
-        title_tokens = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", title.casefold()))
+        stem_tokens = _TOKEN_RE.findall(_fold_text(stem))
+        title_tokens = _TOKEN_RE.findall(_POSSESSIVE_RE.sub(r"\1", _fold_text(title)))
         hh = hdr_hits.get(rel, 0)
         hdr_coverage = hh / n_groups
         stem_covered = bool(stem_tokens) and set(stem_tokens) <= expanded_tokens
@@ -546,7 +558,7 @@ def _score_and_rank_docs(
         if is_dep:
             score *= 0.70 if (hdr_coverage >= 0.5 or stem_covered) else 0.22
         if is_source and not folder:
-            if is_dep or n_groups < 2 or short_topic or query.strip().casefold() != title.strip().casefold():
+            if is_dep or n_groups < 2 or short_topic or _fold_text(query.strip()) != _fold_text(title.strip()):
                 score *= 0.42
         elif not is_dep:
             if is_meta:
@@ -614,6 +626,8 @@ def lookup_wiki_glossary(
         return _bounded([_header("Glossary matches", 0, offset, 0)])
     groups = _build_term_groups(tokens, _load_alias_groups(root))
     and_expr, or_expr = _groups_to_fts(groups, operator="AND"), _groups_to_fts(groups, operator="OR")
+    if not and_expr:
+        return _bounded([_header("Glossary matches", 0, offset, 0)])
     conn = _open_db(root, load_folder_types(root), allow_rebuild=allow_rebuild)
     try:
         sql = "SELECT line_no, section, term, body, bm25(glossary_fts, 0.0, 2.0, 12.0, 1.0) AS score FROM glossary_fts WHERE glossary_fts MATCH ? ORDER BY score"
@@ -626,7 +640,7 @@ def lookup_wiki_glossary(
         scored_gl: list[tuple[float, str]] = []
         for ln, sec, term, body, raw_score in rows:
             gscore = max(0.01, -float(raw_score))
-            norm_term = " ".join(_TOKEN_RE.findall(term.casefold()))
+            norm_term = " ".join(_TOKEN_RE.findall(_fold_text(term)))
             gscore *= 4.0 if norm_term == norm_q else (1.8 if norm_q in norm_term else 1.0)
             exc = body if len(body) <= MAX_EXCERPT_CHARS else body[: MAX_EXCERPT_CHARS - 20].rstrip() + " … [excerpt truncated]"
             scored_gl.append((gscore, f"wiki/glossary.md:{ln} | {sec} | {term}{marker}\n  {exc}"))
@@ -645,6 +659,10 @@ def lookup_wiki_backlinks(repo_root: Path, slug: str, *, allow_rebuild: bool = T
     root = repo_root.resolve()
     conn = _open_db(root, load_folder_types(root), allow_rebuild=allow_rebuild)
     try:
+        meta_path = find_meta_path(root / "wiki", clean, allow_legacy_root=True) if clean in META_PAGES else None
+        is_meta = meta_path is not None and meta_path.is_file() and not meta_path.is_symlink()
+        if not is_meta and conn.execute("SELECT 1 FROM docs WHERE stem = ? LIMIT 1", (clean,)).fetchone() is None:
+            raise ValueError(f"unknown wiki page slug: {clean}")
         rows = conn.execute("SELECT src_folder, src_stem FROM links WHERE dst_slug = ? ORDER BY src_folder, src_stem", (clean,)).fetchall()
     finally:
         conn.close()
@@ -688,6 +706,8 @@ def main(argv: list[str] | None = None) -> int:
             res = lookup_wiki_query(
                 root, args.query, args.folder, limit=args.limit, offset=args.offset, intent=args.intent, allow_rebuild=allow_rebuild,
             )
+    except sqlite3.Error as exc:
+        ap.error(f"search index error ({exc}); delete {_CACHE_REL} and retry")
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
     print(res, end="")

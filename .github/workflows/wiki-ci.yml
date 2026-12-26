@@ -46,3 +46,6 @@ jobs:
 
       - name: Run portable wiki eval suites
         run: _tools/wiki-run python3 _tools/wiki_eval.py --profile portable
+
+      - name: Run portable Tier-1 wiki lint
+        run: _tools/wiki-run python3 _tools/lint.py --tier1 --allow-missing-raw
