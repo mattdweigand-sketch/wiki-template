@@ -807,6 +807,81 @@ class LookupTests(unittest.TestCase):
             out_uc = wiki_lookup.lookup_wiki_query(root, "quarterly encrypted archive verification", limit=3)
             self.assertEqual(_extract_ranked_paths("query", out_uc)[0], "wiki/concepts/backup-runbook.md")
 
+    def test_accent_folding_and_corrupt_fts_index_error(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+            (root / "wiki/concepts/career-profile.md").write_text(
+                "---\ntitle: Career Profile\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [career]\nconfidence: high\n"
+                "agent_use_cases:\n  - career summary\n---\n"
+                "# Career Profile\n\nMaintains an updated resume and café notes.\n",
+                encoding="utf-8",
+            )
+            rendered, _, _, _, _ = wiki_ops.build_index_markdown(root)
+            (root / "wiki/index.md").write_text(rendered, encoding="utf-8")
+
+            plain = _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(root, "resume", limit=5))
+            accented = _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(root, "résumé", limit=5))
+            self.assertEqual(accented, plain)
+            self.assertEqual(accented[0], "wiki/concepts/career-profile.md")
+
+            plain_cafe = _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(root, "cafe", limit=5))
+            accented_cafe = _extract_ranked_paths("query", wiki_lookup.lookup_wiki_query(root, "café", limit=5))
+            self.assertEqual(accented_cafe, plain_cafe)
+
+            # Corrupt FTS shadow table while meta/files stay fresh; CLI must fail nonzero instead of returning 0 hits
+            db_path = root / "tmp/wiki-search.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute("DROP TABLE docs_fts_data")
+                conn.commit()
+            finally:
+                conn.close()
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                wiki_lookup.main(["query", "--query", "resume", "--repo-root", str(root)])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("tmp/wiki-search.sqlite", err_buf.getvalue())
+
+    def test_backlinks_include_glossary_and_reject_unknown_slug(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _build_fixture(root)
+            (root / "wiki/glossary.md").write_text(
+                (root / "wiki/glossary.md").read_text("utf-8")
+                + "\n### Linked Owner\n**Related:** [Agent Harness](concepts/agent-harness.md)\n",
+                encoding="utf-8",
+            )
+            (root / "wiki/concepts/isolated-page.md").write_text(
+                "---\ntitle: Isolated Page\ntype: concept\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\nagent_use_cases:\n  - test\n---\n"
+                "# Isolated Page\n\nNo inbound links.\n",
+                encoding="utf-8",
+            )
+            out_bl = wiki_lookup.lookup_wiki_backlinks(root, "agent-harness")
+            self.assertIn("wiki/: [[glossary]]", out_bl)
+            self.assertEqual(wiki_lookup.lookup_wiki_backlinks(root, "isolated-page"), "Backlinks for [[isolated-page]]: 0.\n")
+            self.assertEqual(wiki_lookup.lookup_wiki_backlinks(root, "glossary"), "Backlinks for [[glossary]]: 0.\n")
+            # Existing non-FTS META_PAGES (e.g. index, log) remain valid backlink targets
+            (root / "wiki/_maintenance/log.md").write_text("# Log\n", encoding="utf-8")
+            (root / "wiki/concepts/isolated-page.md").write_text(
+                (root / "wiki/concepts/isolated-page.md").read_text("utf-8")
+                + "\nSee [Index](../index.md) and [Log](../_maintenance/log.md).\n",
+                encoding="utf-8",
+            )
+            self.assertIn("concepts/: [[isolated-page]]", wiki_lookup.lookup_wiki_backlinks(root, "index"))
+            self.assertIn("concepts/: [[isolated-page]]", wiki_lookup.lookup_wiki_backlinks(root, "log"))
+            with self.assertRaises(ValueError):
+                wiki_lookup.lookup_wiki_backlinks(root, "nonexistent-slug")
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                wiki_lookup.main(["backlinks", "nonexistent-slug", "--repo-root", str(root)])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("unknown wiki page slug", err_buf.getvalue())
+
 
 def main(argv: list[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
     ap = argparse.ArgumentParser(description="Behavior tests and optional live benchmark for wiki_lookup.py")

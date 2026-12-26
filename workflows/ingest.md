@@ -17,12 +17,12 @@ Use when the user drops a file in `raw/` and asks to ingest it. Normal durable w
    ```
 4. **Update existing pages (distill, don't append):** Update affected owner pages (updating the opening summary paragraph first whenever a current status or decision changes or closes). When a new source reinforces an existing claim, add `(source: [<Source Title>](../sources/<slug>.md))` to the existing bullet instead of appending another summary paragraph; keep concept/entity pages crisp (<18 KB authored body; Tier-2 lint flags `bloated_entities`). If the source conflicts with an existing claim, resolve the narrow owner-page claim only when clearly superseded (leaving one brief dated note where an old claim could mislead); otherwise flag in `wiki/_maintenance/contradictions.md` first.
 5. **Create new entity pages (only when warranted):** Use `_meta/schema.md` (with leading `# <Title>` H1 and relative Markdown links). Never create a `wiki/analyses/` page as an incidental ingest output (use [Analysis Capture](ask.md#analysis-capture)).
-6. **Wiki-wide updates & stale-text sweep:** Update `wiki/glossary.md` only for new/refined terms (pointer to `[Concept](concepts/<slug>.md)` if a concept page owns it) and `wiki/overview.md` only if the big picture shifts (link owner pages; never copy volatile state). If the source changes an existing fact or resolves an open/pending claim, sweep old wording with `rg -n -i -F -- "<old wording>" wiki/` and fix stale present-tense claims on live compiled pages while preserving historical source pages and logs.
+6. **Wiki-wide updates & stale-text sweep:** Update `wiki/glossary.md` only for new/refined terms (pointer to `[Concept](concepts/<slug>.md)` if a concept page owns it) and `wiki/overview.md` only if the big picture shifts (link owner pages; never copy volatile state). If the source changes an existing fact or resolves an open/pending claim, check inbound links with `_tools/wiki-run python3 _tools/wiki_lookup.py backlinks <slug>` on each changed or superseded page (plus any `stale_owner_links` flagged by `wiki_ops.py sync --lint`), sweep unlinked mentions with `rg -n -i -F -g '!wiki/_archive/**' -- "<old wording>" wiki/`, and fix stale present-tense claims on live compiled pages while preserving historical source pages and logs.
 7. **Log, sync, and lint:**
    ```bash
    _tools/wiki-run python3 _tools/wiki_ops.py log-append --type ingest --title "<source title>" \
      --field "Pages created: ..." --field "Pages updated: ..." \
-     --field "Key additions: ..." --field "Stale-text sweep: ..." --field "Contradictions flagged: ..."
+     --field "Key additions: ..." --field "Stale-text sweep: <slugs checked, rg terms, pages fixed or none>" --field "Contradictions flagged: ..."
    _tools/wiki-run python3 _tools/wiki_ops.py sync --lint
    ```
    Fix all Tier-1 failures and any newly created orphan source page (link from a logical owner page, then rerun `wiki_ops.py sync --lint`).

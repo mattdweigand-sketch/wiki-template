@@ -561,6 +561,221 @@ class LintTests(unittest.TestCase):
             restored, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="restored")
             self.assertFalse(any(code == "stale-path" for code, _, _ in restored))
 
+    def test_quote_mismatch_checks_raw_only_strips_timestamps_and_counts_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            raw_bytes = b"The exact [00:47] quoted sentence from the raw source file appears verbatim here.\n"
+            (root / "raw/notes/sample.md").write_bytes(raw_bytes)
+            pdf_bytes = b"%PDF-1.4\n\xff\xfe\x00binary scan\n"
+            (root / "raw/notes/scan.pdf").write_bytes(pdf_bytes)
+            _write(
+                root,
+                "wiki/_state/raw-artifacts.json",
+                json.dumps({
+                    "schema_version": 1,
+                    "artifacts": [
+                        {
+                            "captured_at": "2026-05-01",
+                            "source_slug": "sample-source",
+                            "files": [{"path": "raw/notes/sample.md", "size": len(raw_bytes), "sha256": sha256_bytes(raw_bytes)}],
+                        },
+                        {
+                            "captured_at": "2026-05-01",
+                            "source_slug": "scan-source",
+                            "files": [{"path": "raw/notes/scan.pdf", "size": len(pdf_bytes), "sha256": sha256_bytes(pdf_bytes)}],
+                        },
+                    ],
+                }),
+            )
+            _write(
+                root,
+                "wiki/sources/scan-source.md",
+                "---\ntitle: Scan Source\ntype: source\nsource_type: receipt\ncreated: 2026-05-01\nupdated: 2026-05-01\n"
+                "sources: [raw/notes/scan.pdf]\ntags: [test]\nconfidence: high\n---\n\n# Scan Source\n\nScan summary.\n",
+            )
+            src = root / "wiki/sources/sample-source.md"
+            src.write_text(
+                src.read_text("utf-8") + '\nSummary adds "an altered quote that only lives in the wiki summary".\n',
+                encoding="utf-8",
+            )
+            alpha = root / "wiki/concepts/alpha-concept.md"
+            alpha.write_text(
+                alpha.read_text("utf-8").replace(
+                    "## Open questions / gaps",
+                    'Also "an altered quote that only lives in the wiki summary" (source: [Sample Source](../sources/sample-source.md)).\n'
+                    'And "a quote from a binary pdf scan file" (source: [Scan Source](../sources/scan-source.md)).\n\n'
+                    "## Open questions / gaps",
+                ),
+                encoding="utf-8",
+            )
+            _write(
+                root,
+                "wiki/index.md",
+                (root / "wiki/index.md").read_text("utf-8") + "| [scan-source.md](sources/scan-source.md) | Scan |\n",
+            )
+            t1, parsed, meta = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertEqual(t1, [])
+            skipped: dict[str, int] = {}
+            t2, _ = lint_signals.run_tier2_lint(
+                sorted(parsed),
+                lint.load_adjudications(parsed, repo_root=root),
+                repo_root=root,
+                parsed_pages=parsed,
+                meta_texts=meta,
+                skipped_out=skipped,
+            )
+            # Timestamped verbatim quote passes; wiki-summary-only quote fails; binary PDF quote is skipped
+            self.assertEqual(len(t2["quote_mismatch"]), 1)
+            self.assertIn("altered quote that only lives", t2["quote_mismatch"][0])
+            self.assertEqual(skipped.get("quote_mismatch"), 1)
+
+    def test_raw_ds_store_ignored_and_portable_allow_missing_raw_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            (root / "raw/.DS_Store").write_bytes(b"finder")
+            (root / "raw/notes/.DS_Store").write_bytes(b"finder")
+            t1_ds, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertEqual(t1_ds, [])
+
+            # Empty raw/ collapses cascading missing-raw failures into 1 raw-missing failure
+            (root / "raw/notes/sample.md").unlink()
+            t1_empty, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live")
+            self.assertEqual([c for c, _, _ in t1_empty], ["raw-missing"])
+
+            # --allow-missing-raw validates pages and manifest refs cleanly without raw/ on disk
+            t1_portable, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live", allow_missing_raw=True)
+            self.assertEqual(t1_portable, [])
+
+            # Planted real page errors still fail under allow_missing_raw
+            alpha = root / "wiki/concepts/alpha-concept.md"
+            alpha.write_text(
+                alpha.read_text("utf-8")
+                .replace("type: concept", "type: bogus")
+                .replace("## Open questions / gaps", "See [Ghost](../concepts/ghost.md).\n\n## Open questions / gaps"),
+                encoding="utf-8",
+            )
+            t1_planted, _, _ = lint.run_tier1_lint(repo_root=root, provenance_view="live", allow_missing_raw=True)
+            self.assertEqual(sorted(c for c, _, _ in t1_planted), ["dangling-link", "type"])
+
+    def test_stale_owner_links_flags_entity_overview_glossary_and_supports_adjudication(self) -> None:
+        from _wiki_parse import canonical_authored_text
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            _make_mini_wiki(root)
+            _write(
+                root,
+                "wiki/decisions/current-owner.md",
+                "---\ntitle: Current Owner\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-06-20\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "authority_kind: owner-page\nauthority_ref: wiki/decisions/current-owner.md\nauthority_freshness: current-state\n"
+                "agent_use_cases:\n  - owner\n---\n\n# Current Owner\n\nLive current fact.\n\n## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/decisions/retired-owner.md",
+                "---\ntitle: Retired Owner\ntype: decision\ncreated: 2026-05-01\nupdated: 2026-06-18\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "authority_kind: owner-page\nauthority_ref: wiki/decisions/retired-owner.md\nauthority_freshness: deprecated\n"
+                "agent_use_cases:\n  - retired\n---\n\n# Retired Owner\n\nSuperseded decision.\n\n## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/analyses/old-dependent.md",
+                "---\ntitle: Old Dependent\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-05-15\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "agent_use_cases:\n  - analysis\n---\n\n# Old Dependent\n\n"
+                "Links [Current Owner](../decisions/current-owner.md) and [Retired Owner](../decisions/retired-owner.md).\n\n"
+                "## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/analyses/fresh-dependent.md",
+                "---\ntitle: Fresh Dependent\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-06-25\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "agent_use_cases:\n  - analysis\n---\n\n# Fresh Dependent\n\n"
+                "Already refreshed [Current Owner](../decisions/current-owner.md).\n\n## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/analyses/deprecated-dependent.md",
+                "---\ntitle: Deprecated Dependent\ntype: analysis\ncreated: 2026-05-01\nupdated: 2026-05-10\n"
+                "sources: [experience: self]\ntags: [t]\nconfidence: high\n"
+                "authority_kind: owner-page\nauthority_ref: wiki/analyses/deprecated-dependent.md\nauthority_freshness: deprecated\n"
+                "agent_use_cases:\n  - old\n---\n\n# Deprecated Dependent\n\n"
+                "Historical link [Current Owner](../decisions/current-owner.md).\n\n## Open questions / gaps\n\n- None.\n",
+            )
+            _write(
+                root,
+                "wiki/overview.md",
+                "---\ntitle: Overview\ntype: overview\nupdated: 2026-06-01\n---\n\n# Overview\n\n"
+                "- [Alpha](concepts/alpha-concept.md)\n- [Current Owner](decisions/current-owner.md)\n",
+            )
+            _write(
+                root,
+                "wiki/glossary.md",
+                "---\ntitle: Glossary\ntype: glossary\nupdated: 2026-06-01\n---\n\n# Glossary\n\n"
+                "### Term\n**Related:** [Retired Owner](decisions/retired-owner.md)\n",
+            )
+            _write(
+                root,
+                "wiki/index.md",
+                (root / "wiki/index.md").read_text("utf-8")
+                + "| [current-owner.md](decisions/current-owner.md) | Current |\n"
+                + "| [retired-owner.md](decisions/retired-owner.md) | Retired |\n"
+                + "| [old-dependent.md](analyses/old-dependent.md) | Old |\n"
+                + "| [fresh-dependent.md](analyses/fresh-dependent.md) | Fresh |\n"
+                + "| [deprecated-dependent.md](analyses/deprecated-dependent.md) | Dep |\n",
+            )
+            t1, t2 = self._run_in(root, provenance_view="live")
+            self.assertEqual(t1, [])
+            stale = t2["stale_owner_links"]
+            self.assertEqual(len(stale), 3)
+            # Ranked newest triggering owner first (2026-06-20 ahead of 2026-06-18), tie-broken by path
+            self.assertTrue(stale[0].startswith("analyses/old-dependent.md "))
+            self.assertTrue(stale[1].startswith("overview.md "))
+            self.assertTrue(stale[2].startswith("glossary.md "))
+            self.assertLess(stale[0].index("decisions/current-owner.md"), stale[0].index("decisions/retired-owner.md"))
+            self.assertTrue(any("analyses/old-dependent.md" in s and "decisions/current-owner.md (current-state, 2026-06-20)" in s and "decisions/retired-owner.md (deprecated, 2026-06-18)" in s for s in stale))
+            self.assertFalse(any("fresh-dependent.md" in s or "deprecated-dependent.md" in s for s in stale))
+
+            # Digest-bound adjudication suppresses one reviewed pair cleanly
+            dep_sha = sha256_bytes(canonical_authored_text((root / "wiki/glossary.md").read_text("utf-8")).encode("utf-8"))
+            own_sha = sha256_bytes(canonical_authored_text((root / "wiki/decisions/retired-owner.md").read_text("utf-8")).encode("utf-8"))
+            _write(
+                root,
+                "wiki/_state/lint-adjudications.json",
+                json.dumps({
+                    "reviewed_stale_owner_links": [{
+                        "pair": ["glossary.md", "decisions/retired-owner.md"],
+                        "dependent_sha256": dep_sha,
+                        "owner_sha256": own_sha,
+                        "reason": "historical glossary reference verified",
+                        "date": "2026-06-20",
+                    }]
+                }),
+            )
+            t1_adj, t2_adj = self._run_in(root, provenance_view="live")
+            self.assertEqual(t1_adj, [])
+            self.assertFalse(any(s.startswith("glossary.md ") for s in t2_adj["stale_owner_links"]))
+
+            # Invalid target (sources page) is rejected by Tier-1 adjudication staleness
+            _write(
+                root,
+                "wiki/_state/lint-adjudications.json",
+                json.dumps({
+                    "reviewed_stale_owner_links": [{
+                        "pair": ["analyses/old-dependent.md", "sources/sample-source.md"],
+                        "reason": "wrong category",
+                        "date": "2026-06-20",
+                    }]
+                }),
+            )
+            t1_bad, _ = self._run_in(root, provenance_view="live")
+            self.assertTrue(any(c == "adjudication-stale" for c, _, _ in t1_bad))
+
 
 if __name__ == "__main__":
     raise SystemExit(run_unittest(__name__))

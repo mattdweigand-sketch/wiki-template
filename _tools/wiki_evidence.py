@@ -37,6 +37,7 @@ from _wiki_parse import (
     get_entity_pages,
     is_nonrepository_source_reference,
     markdown_lines,
+    normalize_quote,
 )
 from wiki_provenance import MANIFEST_PATH, SourceProvenanceSnapshot, load_live_provenance_snapshot
 
@@ -50,8 +51,12 @@ _SOURCE_LINK = rf"(?:{_MD_SOURCE_LINK}|{_WIKI_SOURCE_LINK})"
 _EXPLICIT_CITATION_START_RE = re.compile(r"\(\s*(?:[^()]*?[;,]\s*)?sources?\s*:", re.IGNORECASE)
 _EXPLICIT_CITATION_RE = re.compile(rf"\(\s*(?:[^()]*?[;,]\s*)?(?P<label>(?i:sources?)):\s*(?P<links>(?:{_SOURCE_LINK})(?:\s*,\s*(?:{_SOURCE_LINK}))*)\s*\)")
 _SOURCE_LINK_RE = re.compile(_SOURCE_LINK)
+_TABLE_SOURCE_LINK_RE = re.compile(rf"\[[^\[\]\r\n]+\]\((?:(?:\.\./)?sources/)({_SOURCE_SLUG})\.md(?:#[^()\s]+)?\)")
+_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]")
+_TEXT_EVIDENCE_EXTS = frozenset({".md", ".txt", ".json", ".csv", ".tsv", ".yaml", ".yml"})
 
 EvidenceRunStatus = Literal["PASSED", "FAILED", "STALE SNAPSHOT"]
+QuoteCheckStatus = Literal["matched", "mismatch", "unreadable", "unverified_binary"]
 
 
 class EvidenceError(ValueError):
@@ -74,6 +79,7 @@ class EvidenceRunMetrics:
     flagged: int
     missing: int
     plant_verdict: str
+    unverified_quotes: int = 0
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,8 @@ def _parse_citations(visible_line: str) -> tuple[list[str], list[str]]:
         if citation["label"].lower() == "source" and len(cited) != 1:
             issues.append("singular source citation must name exactly one source")
         slugs.extend(cited)
+    if visible_line.lstrip().startswith("|"):
+        slugs.extend(m.group(1) for m in _TABLE_SOURCE_LINK_RE.finditer(visible_line))
     return list(dict.fromkeys(slugs)), issues
 
 
@@ -570,6 +578,49 @@ def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidati
     return res
 
 
+def _evidence_files_match_snapshot(root: Path, paths: Sequence[str], expected: dict[str, str]) -> bool:
+    for rel in paths:
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            return False
+        try:
+            if sha256_file(p) != expected.get(rel):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _quote_matches_evidence(root: Path, quote: str, evidence_paths: Sequence[str]) -> QuoteCheckStatus:
+    """Verify decisive_quote against cited text evidence files; distinguish unreadable files and binary-only evidence."""
+    haystacks: list[str] = []
+    has_binary = False
+    for rel in evidence_paths:
+        p = root / rel
+        if not p.is_file() or p.is_symlink():
+            return "unreadable"
+        if p.suffix.lower() not in _TEXT_EVIDENCE_EXTS:
+            has_binary = True
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return "unreadable"
+        haystacks.append(normalize_quote(_TIMESTAMP_RE.sub(" ", text)))
+    parts = [normalize_quote(_TIMESTAMP_RE.sub(" ", part)) for part in re.split(r"\.\.\.|…|\[[^\]]*\]", quote)]
+    frags = [f for f in parts if len(f.split()) >= 2]
+    if not frags:
+        whole = normalize_quote(_TIMESTAMP_RE.sub(" ", quote))
+        if not whole:
+            return "mismatch"
+        frags = [whole]
+    if any(all(f in h for f in frags) for h in haystacks):
+        return "matched"
+    if has_binary:
+        return "unverified_binary"
+    return "mismatch"
+
+
 def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
     run_id = resolved.name
     errors: list[str] = []
@@ -633,6 +684,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
     plant_verdict: str | None = None
     real_verdicts: list[str] = []
     flagged_ids: list[str] = []
+    unverified_quotes = 0
     for bp in bpaths:
         if not (vp := vdir / bp.name).is_file():
             errors.append(f"missing verdict file {bp.name}")
@@ -661,15 +713,37 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
                 continue
             if (cobj := by_cid.get(str(plant.get("source_claim_id", "")) if item["kind"] == "plant" else str(item.get("source_id", "")))) is not None:
                 cpath = str(cobj["path"])
-                src_paths = {p for sc in cobj["source_closure"] for p in (sc["source_path"], *(m["path"] for m in sc["files"]))} - {cpath}
+                src_digests: dict[str, str] = {}
+                for sc in cobj["source_closure"]:
+                    if sc["source_path"] != cpath:
+                        src_digests[str(sc["source_path"])] = str(sc["source_sha256"])
+                    for m in sc["files"]:
+                        if m["path"] != cpath:
+                            src_digests[str(m["path"])] = str(m["sha256"])
+                src_paths = set(src_digests)
                 ev = v.get("evidence_paths")
                 if not isinstance(ev, list) or not ev or not all(isinstance(p, str) for p in ev):
                     errors.append(f"{bp.name}: {iid}: evidence_paths must be a nonempty list of strings")
                 else:
                     if outside := [p for p in ev if p not in (src_paths | {cpath})]:
                         errors.append(f"{bp.name}: {iid}: evidence_paths outside closure: {outside}")
-                    if not any(p in src_paths for p in ev):
+                    cited_ev = [p for p in ev if p in src_paths]
+                    if not cited_ev:
                         errors.append(f"{bp.name}: {iid}: evidence_paths must cite a source closure file")
+                    elif (
+                        not outside
+                        and verdict != "NOT-FOUND"
+                        and isinstance(v.get("decisive_quote"), str)
+                        and v["decisive_quote"].strip()
+                        and _evidence_files_match_snapshot(root, cited_ev, src_digests)
+                    ):
+                        qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
+                        if qstatus == "unreadable":
+                            errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
+                        elif qstatus == "mismatch":
+                            errors.append(f"{bp.name}: {iid}: decisive_quote not found in cited evidence_paths")
+                        elif qstatus == "unverified_binary":
+                            unverified_quotes += 1
             if item["kind"] == "plant":
                 plant_verdict = verdict
             else:
@@ -679,7 +753,15 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
 
     if plant_verdict in {None, "VERIFIED"}:
         errors.append("plant: returned VERIFIED instead of being caught" if plant_verdict == "VERIFIED" else "plant: no verdict returned")
-    metrics = EvidenceRunMetrics(len(by_cid), len(bpaths), sum(v == "VERIFIED" for v in real_verdicts), sum(v != "VERIFIED" for v in real_verdicts), sum(1 for it in all_items if it.get("kind") == "claim" and returned[it["item_id"]] != 1), plant_verdict or "MISSING")
+    metrics = EvidenceRunMetrics(
+        len(by_cid),
+        len(bpaths),
+        sum(v == "VERIFIED" for v in real_verdicts),
+        sum(v != "VERIFIED" for v in real_verdicts),
+        sum(1 for it in all_items if it.get("kind") == "claim" and returned[it["item_id"]] != 1),
+        plant_verdict or "MISSING",
+        unverified_quotes,
+    )
     return _finish(run_id, msha, errors, _check_snapshot(root, sample), flagged_ids, metrics)
 
 
@@ -702,10 +784,25 @@ def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
                 if original.get("diagnostics") is None:
                     original.pop("diagnostics", None)
             result = _inspect_evidence_run(root, resolved)
+            has_snapshot_drift = any(e.startswith("STALE SNAPSHOT:") for e in result.errors)
+            metrics_for_prior = result.metrics
+            if isinstance(original, dict) and isinstance(original.get("metrics"), dict) and metrics_for_prior is not None:
+                original["metrics"].setdefault("unverified_quotes", metrics_for_prior.unverified_quotes)
+                orig_uq = original["metrics"].get("unverified_quotes")
+                if has_snapshot_drift and is_strict_int(orig_uq) and 0 <= orig_uq <= metrics_for_prior.sampled + 1:
+                    metrics_for_prior = EvidenceRunMetrics(
+                        metrics_for_prior.sampled,
+                        metrics_for_prior.batches,
+                        metrics_for_prior.verified,
+                        metrics_for_prior.flagged,
+                        metrics_for_prior.missing,
+                        metrics_for_prior.plant_verdict,
+                        orig_uq,
+                    )
             # Only snapshot changes and earlier prompt formats can make a valid review stale.
             # Compare the remaining verdicts and metrics with the original passing record first.
             faults = [e for e in result.errors if not e.startswith("STALE SNAPSHOT:") and not e.endswith(": legacy batch prompt")]
-            prior = _finish(run.name, result.manifest_sha256, faults, [], list(result.flagged_ids), result.metrics)
+            prior = _finish(run.name, result.manifest_sha256, faults, [], list(result.flagged_ids), metrics_for_prior)
             if faults or json.dumps(original, sort_keys=True) != json.dumps({"schema_version": 1, **asdict(prior)}, sort_keys=True):
                 status = "INVALID"
             elif result.errors:
@@ -856,7 +953,10 @@ def main(argv: list[str] | None = None) -> int:
     print("Evidence run: VALID (FLAGGED claims require adjudication)" if (v.status == "PASSED" and v.review == "FLAGGED") else f"Evidence fidelity: {v.status}")
     print(f"Review: {v.review}")
     if v.metrics:
-        print(f"{'Counts' if v.status == 'PASSED' else 'Diagnostics'}: sampled={v.metrics.sampled} verified={v.metrics.verified} flagged={v.metrics.flagged} missing={v.metrics.missing} plant={v.metrics.plant_verdict}")
+        uq = f" unverified_quotes={v.metrics.unverified_quotes}" if v.metrics.unverified_quotes else ""
+        print(f"{'Counts' if v.status == 'PASSED' else 'Diagnostics'}: sampled={v.metrics.sampled} verified={v.metrics.verified} flagged={v.metrics.flagged} missing={v.metrics.missing} plant={v.metrics.plant_verdict}{uq}")
+        if v.metrics.unverified_quotes:
+            print(f"Warning: {v.metrics.unverified_quotes} decisive_quote(s) cited binary evidence and could not be text-verified")
     for cid in v.flagged_ids:
         print(f"Flagged claim: {cid}")
     for err in v.errors:
