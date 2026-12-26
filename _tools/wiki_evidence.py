@@ -586,7 +586,7 @@ def _finish(
 def validate_evidence_run(repo_root: Path, run_dir: Path) -> EvidenceRunValidation:
     root = repo_root.resolve()
     resolved = _safe_run_dir(root, run_dir.as_posix())
-    res = _inspect_evidence_run(root, resolved)
+    res, _ = _inspect_evidence_run(root, resolved)
     _write_json(resolved / "validation.json", {"schema_version": 1, **asdict(res)})
     return res
 
@@ -643,14 +643,14 @@ def _quote_matches_evidence(root: Path, quote: str, evidence_paths: Sequence[str
     return "mismatch"
 
 
-def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
+def _inspect_evidence_run(root: Path, resolved: Path) -> tuple[EvidenceRunValidation, int]:
     run_id = resolved.name
     errors: list[str] = []
     sample, plant = _load_obj(resolved / "sample.json", "sample.json", errors), _load_obj(resolved / "plant.json", "plant.json", errors)
     if sample is None or not isinstance(sample.get("claims"), list):
         if sample is not None:
             errors.append("sample.json: claims must be a list")
-        return _finish(run_id, None, errors, [], [], None)
+        return _finish(run_id, None, errors, [], [], None), 0
 
     msha = str(sample.get("manifest_sha256", ""))
     exp_msha = sha256_bytes(json.dumps({k: v for k, v in sample.items() if k != "manifest_sha256"}, sort_keys=True, separators=(",", ":")).encode("utf-8"))
@@ -659,7 +659,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
 
     by_cid = {c["claim_id"]: c for c in sample["claims"] if isinstance(c, dict) and isinstance(c.get("claim_id"), str)}
     if plant is None:
-        return _finish(run_id, msha, errors, _check_snapshot(root, sample), [], None)
+        return _finish(run_id, msha, errors, _check_snapshot(root, sample), [], None), 0
     if _validate_plant(plant, by_cid) is None:
         errors.append("plant.json: invalid schema or source claim binding")
 
@@ -707,6 +707,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
     real_verdicts: list[str] = []
     flagged_ids: list[str] = []
     unverified_quotes = 0
+    skipped_binary_quotes = 0
     for bp in bpaths:
         if not (vp := vdir / bp.name).is_file():
             errors.append(f"missing verdict file {bp.name}")
@@ -757,15 +758,17 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
                         and verdict != "NOT-FOUND"
                         and isinstance(v.get("decisive_quote"), str)
                         and v["decisive_quote"].strip()
-                        and _evidence_files_match_snapshot(root, cited_ev, src_digests)
                     ):
-                        qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
-                        if qstatus == "unreadable":
-                            errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
-                        elif qstatus == "mismatch":
-                            errors.append(f"{bp.name}: {iid}: decisive_quote not found in cited evidence_paths")
-                        elif qstatus == "unverified_binary":
-                            unverified_quotes += 1
+                        if _evidence_files_match_snapshot(root, cited_ev, src_digests):
+                            qstatus = _quote_matches_evidence(root, v["decisive_quote"], cited_ev)
+                            if qstatus == "unreadable":
+                                errors.append(f"{bp.name}: {iid}: cited evidence_paths unreadable or non-UTF-8 text")
+                            elif qstatus == "mismatch":
+                                errors.append(f"{bp.name}: {iid}: decisive_quote not found in cited evidence_paths")
+                            elif qstatus == "unverified_binary":
+                                unverified_quotes += 1
+                        elif any(Path(p).suffix.lower() not in _TEXT_EVIDENCE_EXTS for p in cited_ev):
+                            skipped_binary_quotes += 1
             if item["kind"] == "plant":
                 plant_verdict = verdict
             else:
@@ -784,7 +787,7 @@ def _inspect_evidence_run(root: Path, resolved: Path) -> EvidenceRunValidation:
         plant_verdict or "MISSING",
         unverified_quotes,
     )
-    return _finish(run_id, msha, errors, _check_snapshot(root, sample), flagged_ids, metrics)
+    return _finish(run_id, msha, errors, _check_snapshot(root, sample), flagged_ids, metrics), skipped_binary_quotes
 
 
 def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
@@ -805,13 +808,18 @@ def _review_statuses(root: Path) -> Iterator[tuple[str, str]]:
                 del original["snapshot"], original["structure"]
                 if original.get("diagnostics") is None:
                     original.pop("diagnostics", None)
-            result = _inspect_evidence_run(root, resolved)
+            result, skipped_binary_quotes = _inspect_evidence_run(root, resolved)
             has_snapshot_drift = any(e.startswith("STALE SNAPSHOT:") for e in result.errors)
             metrics_for_prior = result.metrics
             if isinstance(original, dict) and isinstance(original.get("metrics"), dict) and metrics_for_prior is not None:
                 original["metrics"].setdefault("unverified_quotes", metrics_for_prior.unverified_quotes)
                 orig_uq = original["metrics"].get("unverified_quotes")
-                if has_snapshot_drift and is_strict_int(orig_uq) and 0 <= orig_uq <= metrics_for_prior.sampled + 1:
+                if (
+                    has_snapshot_drift
+                    and skipped_binary_quotes > 0
+                    and is_strict_int(orig_uq)
+                    and metrics_for_prior.unverified_quotes <= orig_uq <= metrics_for_prior.unverified_quotes + skipped_binary_quotes
+                ):
                     metrics_for_prior = EvidenceRunMetrics(
                         metrics_for_prior.sampled,
                         metrics_for_prior.batches,

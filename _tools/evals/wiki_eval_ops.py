@@ -414,6 +414,8 @@ class OpsTests(unittest.TestCase):
             (root / "deliverables/project-bundle/README.md").write_text("# Project Bundle\nDetails.\n", encoding="utf-8")
             (root / "deliverables/no-h1-bundle").mkdir(parents=True)
             (root / "deliverables/no-h1-bundle/README.md").write_text("Plain notes without a heading.\n", encoding="utf-8")
+            (root / "deliverables/no-h1-bundle/.hidden").mkdir(parents=True)
+            (root / "deliverables/no-h1-bundle/.hidden/ignored.txt").write_text("ignored\n", encoding="utf-8")
             (root / "wiki/_state").mkdir(parents=True)
             (root / "wiki/_state/raw-artifacts.json").write_text('{"schema_version": 1, "artifacts": []}\n', encoding="utf-8")
             (root / "wiki/_maintenance").mkdir(parents=True)
@@ -451,6 +453,12 @@ class OpsTests(unittest.TestCase):
                     0,
                 )
             self.assertIn("See Beta.", (root / "wiki/concepts/_index.md").read_text("utf-8"))
+            idx_path = root / "wiki/index.md"
+            idx_path.write_text(idx_path.read_text("utf-8").replace("See Beta.", "See [Legacy Beta](concepts/beta.md)."), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(wiki_ops.main(["sync", "--repo-root", str(root), "--lint"]), 0)
+            self.assertIn("See Legacy Beta.", idx_path.read_text("utf-8"))
+            self.assertIn("See Legacy Beta.", (root / "wiki/concepts/_index.md").read_text("utf-8"))
 
             (root / "wiki/sources").mkdir(parents=True)
             (root / "wiki/sources/s-one.md").write_text(

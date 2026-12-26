@@ -354,7 +354,7 @@ def build_index_markdown(
             elif fm_sum:
                 summary = _neutralize_links(fm_sum)
             elif existing_summaries.get(rel) and existing_updated.get(rel) == upd:
-                summary = existing_summaries[rel]
+                summary = _neutralize_links(existing_summaries[rel])
             else:
                 summary = _extract_auto_summary(parsed)
             if rel in existing_summaries and summary != existing_summaries[rel]:
@@ -500,7 +500,7 @@ def _deliverable_description(path: Path) -> str:
 def _deliverable_dir_stats(path: Path) -> tuple[int, int, float]:
     count, total_bytes, latest = 0, 0, path.stat().st_mtime
     for child in path.rglob("*"):
-        if child.is_symlink() or not child.is_file() or child.name.startswith("."):
+        if child.is_symlink() or not child.is_file() or any(part.startswith(".") for part in child.relative_to(path).parts):
             continue
         st = child.stat()
         count += 1
