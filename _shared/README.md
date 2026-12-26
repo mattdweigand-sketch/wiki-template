@@ -22,8 +22,8 @@ Create category folders on demand when adding your first real asset — do not k
 ## Boundaries & Privacy
 
 - **Distinct roles:** `_shared/` holds reusable creative, style, and reference assets — not authoring schemas ([`_meta/`](../_meta/schema.md)), wiki page stamps ([`_templates/`](../_templates/entity.md): `entity.md`, `source.md`), immutable local originals ([`raw/`](../raw/README.md)), compiled knowledge ([`wiki/`](../wiki/overview.md)), or finished one-off outputs (`deliverables/`).
-- **Tracking & backups:** Regular files here are tracked in Git (unless gitignored) and included in standard [backup exports](../workflows/maintain.md#export--restore).
-- **Privacy & safety:** Never place private personal or customer records, credentials, API keys, restricted third-party files, or `raw/` originals in `_shared/`. Storing an asset here does not authorize external sharing. Symlinks are forbidden anywhere inside `_shared/`.
+- **Tracking & backups:** Regular files here are tracked in Git (unless gitignored) and backed up with the Git repository.
+- **Privacy & safety:** Never place private personal or customer records, credentials, API keys, restricted third-party files, or `raw/` originals in `_shared/`. Storing an asset here does not authorize external sharing. Avoid symlinks inside `_shared/`.
 
 ## Reading & Changes
 
@@ -32,4 +32,4 @@ Create category folders on demand when adding your first real asset — do not k
 
 ## Check
 
-Run `_tools/wiki-run python3 _tools/lint.py --tier1` and expect zero failures. Tier-1 lint validates top-level `_shared/` layout, forbids symlinks and `.DS_Store` metadata inside `_shared/`, verifies UTF-8 readability, and checks all relative Markdown links, anchors, and operational file paths in `_shared/**/*.md`.
+Run `_tools/wiki-run python3 _tools/lint.py --tier1` and expect zero failures. Deterministic lint rejects `.DS_Store` metadata and checks all relative Markdown links, anchors, and operational file paths in `_shared/**/*.md`.

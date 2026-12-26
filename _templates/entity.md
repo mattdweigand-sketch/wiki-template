@@ -5,7 +5,7 @@ created: YYYY-MM-DD
 updated: YYYY-MM-DD
 sources: [<source-slug-or-provenance>]
 tags: [<tag-1>, <tag-2>]
-confidence: <high | medium | low | contested>
+confidence: <high | medium | low>
 agent_use_cases:
   - <Question type this page helps answer>
 ---

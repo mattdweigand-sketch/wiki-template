@@ -1,6 +1,6 @@
 {
   "description": "Canonical raw/ source-artifact bucket taxonomy. _tools/lint.py reads this tracked file to validate that every raw/ subfolder is a known bucket.",
-  "policy": "raw/ holds immutable local-only source artifacts. Git tracks their exact manifest and source pages, never the source bytes. Complete backups use the export workflow.",
+  "policy": "raw/ holds immutable local-only source artifacts and is never committed. Git tracks raw/README.md, .gitkeep placeholders, and wiki/sources/ summaries. Off-device backups sync raw/ and deliverables/ via rclone (workflows/maintain.md#export--restore); _tools/hooks/pre-commit and _tools/lint.py block private raw/ files from entering Git.",
   "buckets": {
     "documents": "Text documents, notes, transcripts, exports, and structured data",
     "imports": "Source bundles or exports awaiting classification during ingest",

@@ -13,7 +13,7 @@ Use when the user says "capture decision [topic]" or "capture experience [topic]
 2. Capture by route:
    - **Decision:** decision made, reasoning, rejected alternatives and why, date, optional `review_by: YYYY-MM-DD` checkpoint, entities affected.
    - **Experience:** what happened, what was learned, what would be done differently, when it occurred, connections.
-3. Add reciprocal links from affected pages in `## Related pages`. If the decision or experience changes an existing fact, status, or open/pending claim, check inbound links with `_tools/wiki-run python3 _tools/wiki_lookup.py backlinks <slug>` on each changed or superseded page (plus any `stale_owner_links` flagged by `wiki_ops.py sync --lint`), sweep unlinked mentions with `rg -n -i -F -g '!wiki/_archive/**' -- "<old wording>" wiki/`, and fix stale present-tense claims on live compiled pages while preserving historical source pages and logs.
+3. Add reciprocal links from affected pages in `## Related pages`. If the decision or experience changes an existing fact, status, or open/pending claim, check inbound links with `_tools/wiki-run python3 _tools/wiki_lookup.py backlinks <slug>` on each changed or superseded page, sweep unlinked mentions with `rg -n -i -F -- "<old wording>" wiki/`, and fix stale present-tense claims on live compiled pages while preserving historical source pages and logs.
 4. Log, sync, and verify:
    ```bash
    _tools/wiki-run python3 _tools/wiki_ops.py log-append --type decision --title "<summary>" \

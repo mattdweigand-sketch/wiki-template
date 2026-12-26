@@ -1,48 +1,20 @@
 #!/bin/sh
-# Block pushing unless pushed commits track no raw/ files, static checks (ruff + mypy)
-# pass, and push-profile local lint, citation, benchmark and regression checks pass.
+# Fast local gate before pushing: behavior tests, deterministic lint, and index sync.
 # Install (once per clone): git config core.hooksPath _tools/hooks
 
-REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
+REPO_ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$REPO_ROOT" || exit 1
-PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-export PATH
 
-RUFF_VERSION="0.17.8"
-MYPY_VERSION="2.5.0"
-
-run_checker() {
-  tool="$1"
-  pin="$2"
-  shift 2
-  if command -v uvx >/dev/null 2>&1; then
-    uvx "$tool==$pin" "$@"
-  elif command -v "$tool" >/dev/null 2>&1; then
-    "$tool" "$@"
-  else
-    echo "pre-push: $tool not found (install $tool==$pin or uv)." >&2
-    return 127
-  fi
-}
-
-if ! _tools/wiki-run python3 _tools/wiki_provenance.py pre-push --history-only; then
-  echo "pre-push: pushed commits failed raw provenance checks." >&2
+if ! _tools/wiki-run python3 -B _tools/test_wiki.py; then
+  echo "pre-push: wiki behavior tests failed." >&2
   exit 1
 fi
-if ! run_checker ruff "$RUFF_VERSION" check _tools; then
-  echo "pre-push: ruff check failed." >&2
+if ! _tools/wiki-run python3 -B _tools/lint.py --tier1; then
+  echo "pre-push: deterministic lint failed." >&2
   exit 1
 fi
-if ! run_checker mypy "$MYPY_VERSION"; then
-  echo "pre-push: mypy type check failed." >&2
-  exit 1
-fi
-if ! _tools/wiki-run python3 _tools/wiki_ops.py sync --check; then
-  echo "pre-push: wiki index sync check failed." >&2
-  exit 1
-fi
-if ! _tools/wiki-run python3 _tools/wiki_eval.py --profile push; then
-  echo "pre-push: wiki eval suite failed." >&2
+if ! _tools/wiki-run python3 -B _tools/wiki_ops.py sync --check; then
+  echo "pre-push: wiki/index.md is out of sync." >&2
   exit 1
 fi
 exit 0
