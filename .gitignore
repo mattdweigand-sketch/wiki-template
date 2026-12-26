@@ -4,22 +4,18 @@
 *.swp
 *.swo
 
-# Python evaluation caches are local runtime artifacts.
+# Python bytecode caches
 __pycache__/
 *.py[cod]
-.mypy_cache/
-.ruff_cache/
 
-# Export bundles, runtime locks, backup receipts, and scratch artifacts are not wiki content.
-# deliverables/ and wiki/_archive/ ship with tracked .gitkeep placeholders so fresh
-# clones satisfy export prefix checks out of the box.
+# Backup config, receipts, SQLite search cache, archives, and local deliverables stay untracked.
 *.zip
 deliverables/*
 !deliverables/.gitkeep
 /tmp/
 
-# Raw source bytes stay local. Git tracks the folder guide and bucket placeholders;
-# wiki/_state/raw-artifacts.json binds each local file by path, size, and SHA-256.
+# Raw source bytes stay local and are backed up off-device via rclone sync
+# (workflows/maintain.md#export--restore). Git tracks only the folder guide and bucket placeholders.
 raw/*
 !raw/.gitkeep
 !raw/README.md

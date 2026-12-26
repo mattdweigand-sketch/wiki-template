@@ -20,35 +20,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
-      - name: Static lint and type check (ruff + mypy)
-        run: |
-          python3 -m pip install --quiet ruff==0.17.8 mypy==2.5.0
-          ruff check _tools
-          mypy
+      - name: Run wiki behavior tests
+        run: _tools/wiki-run python3 -B _tools/test_wiki.py
 
-      - name: Validate raw provenance
-        env:
-          TRUSTED_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before || '' }}
-        run: |
-          if [[ -z "$TRUSTED_BASE" ]]; then
-            TRUSTED_BASE="0000000000000000000000000000000000000000"
-          fi
-          _tools/wiki-run python3 _tools/wiki_provenance.py staged
-          _tools/wiki-run python3 _tools/wiki_provenance.py ci --trusted-base "$TRUSTED_BASE"
+      - name: Run deterministic wiki lint
+        run: _tools/wiki-run python3 -B _tools/lint.py --tier1 --allow-missing-raw
 
-      - name: Run portable wiki eval suites
-        run: _tools/wiki-run python3 _tools/wiki_eval.py --profile portable
-
-      - name: Run portable Tier-1 wiki lint
-        run: _tools/wiki-run python3 _tools/lint.py --tier1 --allow-missing-raw
-
-      - name: Check index and shelf synchronization
-        run: _tools/wiki-run python3 _tools/wiki_ops.py sync --check
+      - name: Check wiki/index.md synchronization
+        run: _tools/wiki-run python3 -B _tools/wiki_ops.py sync --check

@@ -6,9 +6,7 @@ created: YYYY-MM-DD
 updated: YYYY-MM-DD
 sources: [raw/<bucket>/<filename>]
 tags: [<tag-1>, <tag-2>]
-confidence: <high | medium | low | contested>
-authority_kind: raw-source
-authority_ref: raw/<bucket>/<filename>
+confidence: <high | medium | low>
 ---
 
 # <Source Title>

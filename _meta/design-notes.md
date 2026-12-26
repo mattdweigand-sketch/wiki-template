@@ -2,72 +2,52 @@
 title: Design Notes
 type: maintenance
 created: 2026-05-17
-updated: 2026-12-22
+updated: 2026-12-25
 ---
 
 # Design Notes
 
-Durable reasons for the live wiki design.
+Durable reasons for the live wiki design, adapted from the [Karpathy LLM-wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f).
 
 ## Factory apart from product (ICM layout)
 
-`AGENTS.md` is the sole Layer-0 entry catalog and task router (replacing the former separate root router), while `README.md` serves as the human-first front door. Factory references and static JSON schemas live in `_meta/` (with cross-referencing, lookup, approval-gate, and maintenance entry formats consolidated into `_meta/schema.md`), tracked reusable assets live in `_shared/` (governed by [`_shared/README.md`](../_shared/README.md) with on-demand category subfolders), copy-ready page stamps live in `_templates/`, pure deterministic tools and evaluation suites live in `_tools/` (`_tools/evals/`), and flat task contracts live in `workflows/`. Inside `wiki/`, human-facing orientation (`overview.md`, `glossary.md`, `index.md`) and entity shelves stay cleanly separated from operational maintenance pages (`wiki/_maintenance/`), machine ledgers (`wiki/_state/`), and rotated log slices (`wiki/_archive/`), while local immutable inputs stay in `raw/`, finished one-off outputs stay in `deliverables/`, and runtime caches/scratch stay in gitignored `tmp/`.
+`AGENTS.md` is the sole Layer-0 entry catalog and task router, while `README.md` serves as the human-first front door. Factory references and static JSON schemas live in `_meta/`, tracked reusable assets live in `_shared/` (governed by [`_shared/README.md`](../_shared/README.md) with on-demand category subfolders), copy-ready page stamps live in `_templates/`, pure Python 3.13+ standard-library tools live in `_tools/`, and flat task contracts live in `workflows/`. Inside `wiki/`, human-facing orientation (`overview.md`, `glossary.md`, `index.md`) and on-demand entity shelves stay cleanly separated from operational maintenance pages (`wiki/_maintenance/`). Local immutable inputs stay in `raw/`, finished one-off outputs stay in `deliverables/`, and local caches, optional backup config, and backup receipts stay in gitignored `tmp/`.
 
 ## Ready-to-use clone
 
-A fresh clone is operational immediately with `status: configured` in [`wiki/_maintenance/domain.md`](../wiki/_maintenance/domain.md) so deterministic layout checks work out of the box. The user customizes the placeholder fields in `wiki/_maintenance/domain.md` through `wiki-setup` or ordinary edits instead of running a structural migration.
+A fresh clone is operational immediately with `status: configured` in [`wiki/_maintenance/domain.md`](../wiki/_maintenance/domain.md) so deterministic layout checks run out of the box. Customize the placeholder fields in `wiki/_maintenance/domain.md` through `wiki-setup` or direct edits instead of running a structural migration.
 
 ## Governed entity catalog
 
-`_meta/entity-catalog.json` owns supported entity types, folder mappings, and default authoring semantics. `_tools/_fs.py` loads and validates it.
+`_meta/entity-catalog.json` owns supported entity types and folder mappings, loaded by `_tools/_wiki.py`.
 
-The template starts with a clean slate: four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and zero pre-created empty entity folders in `wiki/` (aligned with ICM's no-empty-folders rule). Entity folders are created on demand when their first page is added, and domain-specific entity types are proposed and registered in `_meta/entity-catalog.json` (plus `AGENTS.md`) as the wiki grows.
+The template starts with a clean slate: four universal core types (`analyses`, `concepts`, `decisions`, `sources`) and zero pre-created empty entity folders in `wiki/`. Entity folders are created on demand when their first page is added, and domain-specific entity types are added to `_meta/entity-catalog.json` (and mirrored in `AGENTS.md`) as the wiki grows.
 
-## Raw artifacts stay immutable
+## Lean standard-library toolset
 
-Raw source bytes stay local and read-only after placement. Git tracks exact path, size, and SHA-256 identities in `wiki/_state/raw-artifacts.json` (written deterministically by `_tools/wiki_provenance.py register` as canonical sorted multi-line JSON) and source summaries in `wiki/sources/`, never private source bytes. Every live lint run verifies full raw SHA-256 digests directly without an mtime/size cache.
+`_tools/` consists of 7 Python 3.13+ standard-library files with zero third-party dependencies:
 
-## Source pages are the citation surface
+- **Shared helpers (`_tools/_wiki.py`).** Frontmatter parsing, Markdown masking, atomic file writes, catalog/vocabulary loaders, and raw-path guards.
+- **Deterministic lint (`_tools/lint.py`).** Enforces Git `raw/` exclusion, repo/wiki structure, frontmatter, leading H1 title match, relative Markdown links and anchors, operational doc paths, contradictions section placement, and `wiki/index.md` coverage, plus non-blocking `review_by` and `synthesis_due` reminders.
+- **SQLite FTS5 lookup (`_tools/wiki_lookup.py`).** Serves ranked `query`, `glossary`, and `backlinks` from a lazy local SQLite FTS5 cache (`tmp/wiki-search.sqlite`) with bidirectional aliases from `_meta/aliases.json` and `--no-rebuild` read-only safety.
+- **Maintenance ops (`_tools/wiki_ops.py`).** Regenerates `wiki/index.md` (`sync`), appends chronological entries to `wiki/_maintenance/log.md` (`log-append`), and lists overdue `review_by` pages (`review-due`). Git history preserves full log history without separate archive folders or duplicate per-shelf indexes.
+- **Claim sampling (`_tools/wiki_sample.py`).** Random-samples cited lines and resolves their cited `wiki/sources/` pages and `raw/` paths for manual `/wiki-lint` and `/wiki-research` verifier runs.
+- **Incremental private backup (`_tools/backup.py`).** Syncs gitignored `raw/` and `deliverables/` via `rclone sync` to a user-configured private target (`--target`, `WIKI_BACKUP_TARGET`, or gitignored `tmp/backup-config.json`), with optional Google Drive folder ID pinning (`--drive-folder-id` / `WIKI_BACKUP_DRIVE_FOLDER_ID`), `--backup-dir` version retention, empty-folder guard, and shrink guard. Git and a private Git remote already back up `wiki/`, `_shared/`, `_meta/`, `workflows/`, and `_tools/`.
+- **Behavior tests (`_tools/test_wiki.py`).** Focused `unittest` checks covering the `raw/` pre-commit block, lint faults, FTS5 search/glossary/backlinks, index sync/log-append/review-due, claim sampling, and backup guards, plus optional `--live-bench` against `_meta/lookup-benchmark.json` once real pages exist.
 
-Entity pages cite `wiki/sources/` pages where possible. Source pages give agents a dense evidence view before they open raw files.
-
-## Confidence and contradictions are first class
-
-Pages state confidence. Conflicting claims go in `wiki/_maintenance/contradictions.md` before an owner page changes.
-
-## Single-source current-state convention
-
-Statuses, dates, prices, targets, rates, and other volatile values for an evolving thread live on one owner page with a dated `**Status (YYYY-MM-DD):**` note. Other pages, `wiki/index.md` summaries, `wiki/overview.md`, and `wiki/glossary.md` link to that owner with stable pointer language instead of restating live values.
-
-## Deterministic writers & live backlinks
-
-Agents curate outbound `## Related pages` with standard relative Markdown links (`[Title](../folder/slug.md)`); `_tools/wiki_lookup.py backlinks <slug>` serves inbound links live from the SQLite index so entity files do not churn with generated `## Referenced by` blocks. `_tools/wiki_ops.py sync` synchronizes `wiki/index.md`, grouped per-shelf `wiki/<folder>/_index.md` directories, local `deliverables/_index.md`, and (with `--lint`) an on-disk `wiki/_maintenance/status.md` health snapshot. `_tools/wiki_ops.py log-append` (which refreshes `updated:` in `wiki/_maintenance/log.md`) and `_tools/wiki_provenance.py register` own chronological log and provenance manifest writes deterministically.
-
-## Minimal atomic writes and chat approval gate
-
-`_tools/_fs.py` provides canonical repo-path containment and atomic temp-file `os.replace` writes shared by log rotation, index rebuilds, log/provenance writers, and backup receipts. The three durable approval boundaries (new analyses, artifact promotions, synthesis promotions) show the exact proposed diff/content in chat and wait for explicit `approve`, using Git commit history as the durable audit log.
-
-## SQLite FTS5 search and live evals
-
-`_tools/wiki_lookup.py` (`query`, `glossary`, `backlinks`) uses SQLite FTS5 with BM25 ranking, Porter-stemmed section highlighting, full table-row excerpts, `[partial match]` / `[historical]` labels, and longest-match aliases from `_meta/aliases.json`.
-
-- **Lean search contract:** Ordinary `query` (default, `--intent general`, and legacy `--intent auto`) is always ranked FTS5 search, never scans `wiki/_state/raw-artifacts.json`, and makes no file, slug, or title guesses. Explicit `query --intent document` takes the name alone for strict exact path, filename, title, or slug matches (honoring `--folder`) plus registered original paths/filenames (when unscoped or `--folder sources`), never silently substitutes on a miss, and directs callers to try ranked `--intent general` across all shelves for partial titles. Explicit `--intent originals` lists registered paths for a source page without opening `raw/`. Ambiguous matches are listed without guessing and symlinks are rejected. No separate question parser or routing service sits ahead of `query`; `workflows/ask.md` leaves name extraction and a single general fallback to the agent while `wiki-research` stays independent.
-- **Persistent cache & read-only safety:** The CLI reuses `tmp/wiki-search.sqlite` (owner-only atomic temp-file replacement, rejecting missing or symlinked `wiki/`, `wiki/_maintenance/`, and cache paths) and refreshes it when missing or stale. With `--no-rebuild`, any rebuild stays in memory without writing to disk.
-- **Eval profiles & hooks:** `_tools/wiki-run` enforces Python 3.13+ execution. `_tools/wiki_eval.py` defaults to `--profile full` (all regression suites plus `tier1`, `citations`, `recovery`, `benchmark`, and `document_live`). `_tools/hooks/pre-push` runs `_tools/wiki_provenance.py pre-push --history-only`, `ruff check _tools`, `mypy` (strict mode), and `_tools/wiki_eval.py --profile push` (all `full` checks except `recovery` and `document_live`, which remain mandatory in `full`). CI runs `--profile portable`, Ruff, mypy, and provenance checks.
-
-## Guardrails summary
+## Guardrails
 
 | Mechanism | Purpose |
 |---|---|
-| Ready clone & CI | Clean-slate `wiki/`, four universal core types, and neutral raw buckets ship with the clone. GitHub Actions runs portable checks on Python 3.13. |
+| Ready clone & CI | Clean-slate `wiki/`, four universal core types, and neutral `raw/` buckets ship with the clone. `.github/workflows/wiki-ci.yml` runs `_tools/test_wiki.py`, `_tools/lint.py --tier1 --allow-missing-raw`, and `_tools/wiki_ops.py sync --check` on Python 3.13. |
 | Route-first workflows | `AGENTS.md` routes directly to flat task contracts in `workflows/` so agents load only task-relevant rules. |
-| Three-tier lint | `_tools/lint.py` enforces Tier-1 structure (including `_shared/` symlink bans), links, anchors, operational path references across governance and shared guidance, skill wrappers, and full-hash raw provenance; `_tools/lint_signals.py` surfaces Tier-2 review candidates (`>18 KB` `bloated_entities`, etc.); Tier-3 judgment runs via `/wiki-lint`. |
-| SQLite FTS5 lookup | `_tools/wiki_lookup.py` serves ranked `query` (default / `general` / legacy `auto`, never touching the raw registry), strict explicit `--intent document` and `--intent originals`, `glossary`, and `backlinks` with atomic cached FTS5 (`--no-rebuild` in-memory safety) and `_meta/aliases.json`. |
-| Raw provenance | `wiki/_state/raw-artifacts.json` binds every local `raw/` file to one source page, size, SHA-256 hash, and capture date; hooks and CI block deletion, mutation, rebinding, or tracked `raw/` bytes. |
-| Evidence review | Full `/wiki-lint` and explicit `/wiki-research` run `_tools/wiki_evidence.py` with a hidden calibration plant and independent verifiers. |
+| Raw privacy block | `_tools/hooks/pre-commit` and `_tools/lint.py` block private `raw/` files from entering Git while verifying cited `raw/` paths exist locally. |
+| Deterministic lint | `_tools/lint.py` validates structure, frontmatter, H1 titles, relative links, anchors, operational doc paths, skill wrappers, contradictions layout, and `wiki/index.md` coverage. |
+| SQLite FTS5 lookup | `_tools/wiki_lookup.py` serves `query`, `glossary`, and `backlinks` from a lazy local FTS5 cache with `--no-rebuild` read-only safety. |
+| Sampled claim review | `_tools/wiki_sample.py` supplies cited claims for independent verifier passes during `/wiki-lint` and explicit `/wiki-research`. |
 | Approval gate | New `wiki/analyses/` pages, artifact promotions, and synthesis promotions require an exact chat preview and explicit `approve`; Git history is the durable audit log. |
-| Verified backup & restore | `_tools/backup.py` builds/verifies `tmp/wiki-export.zip` with a per-file SHA-256 manifest, optional `rclone` upload (`--upload-target`), `tmp/backup-receipt.json`, and clean restore into an absent destination. |
-| Live evals & CI | `_tools/wiki_eval.py` defaults to `--profile full` (all suites including `recovery` and `document_live`). `_tools/hooks/pre-push` runs provenance history checks, Ruff, mypy, and `--profile push` (all `full` checks except `recovery` and `document_live`). CI runs `--profile portable`, Ruff, mypy, and provenance checks. |
+| Incremental private backup | `_tools/backup.py` syncs gitignored `raw/` and `deliverables/` via `rclone` to the configured private target with empty-folder, shrink, and optional Drive folder ID guards. |
+| Fast local hook | `_tools/hooks/pre-push` runs `_tools/test_wiki.py`, `_tools/lint.py --tier1`, and `_tools/wiki_ops.py sync --check`. |
 
 ## Customization
 

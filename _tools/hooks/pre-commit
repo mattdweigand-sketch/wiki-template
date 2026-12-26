@@ -1,13 +1,28 @@
 #!/bin/sh
-# Block committing raw/ source artifacts or out-of-sync raw provenance.
-# raw/ is never committed; only raw/.gitkeep is tracked.
+# Block committing private raw/ source artifacts.
+# Only raw/.gitkeep, raw/README.md, and subfolder .gitkeep files may enter Git.
 # Install (once per clone): git config core.hooksPath _tools/hooks
 
-REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd) || exit 1
+REPO_ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$REPO_ROOT" || exit 1
 
-if ! _tools/wiki-run python3 _tools/wiki_provenance.py pre-commit; then
-  echo "pre-commit: local raw provenance or staged index validation failed." >&2
+tracked=$(git -c core.quotepath=false ls-files -- ':(icase)raw') || {
+  echo "pre-commit: failed to inspect git index for raw/ paths." >&2
+  exit 1
+}
+
+[ -n "$tracked" ] || exit 0
+
+bad=$(printf '%s\n' "$tracked" | grep -viE '^raw/(\.gitkeep|readme\.md)$|(^|/)(\.gitkeep)$')
+rc=$?
+if [ "$rc" -gt 1 ]; then
+  echo "pre-commit: failed to filter raw/ paths." >&2
+  exit 1
+fi
+
+if [ -n "$bad" ]; then
+  echo "pre-commit: refusing commit with raw/ artifacts tracked or staged:" >&2
+  echo "$bad" >&2
   exit 1
 fi
 exit 0

@@ -2,7 +2,7 @@
 title: Overview
 type: overview
 created: 2026-05-17
-updated: 2026-12-21
+updated: 2026-12-25
 ---
 
 # Overview
@@ -17,4 +17,4 @@ See [`domain.md`](_maintenance/domain.md) for the configured scope and target qu
 
 ## Open Questions & Maintenance
 
-[Wiki status](_maintenance/status.md) · [Disputed claims](_maintenance/contradictions.md) · [Missing evidence](_maintenance/sourcing-queue.md) · [Synthesis ledger](_maintenance/synthesis.md) · [Activity log](_maintenance/log.md) · [Domain config](_maintenance/domain.md)
+[Disputed claims](_maintenance/contradictions.md) · [Missing evidence](_maintenance/sourcing-queue.md) · [Synthesis ledger](_maintenance/synthesis.md) · [Activity log](_maintenance/log.md) · [Domain config](_maintenance/domain.md)

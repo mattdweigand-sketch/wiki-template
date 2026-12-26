@@ -4,12 +4,8 @@ Source artifacts live here, organized by source type. Drop a file into the right
 
 `raw/` is immutable. Never edit a file already here. New sources append; existing files stay as the canonical artifact that wiki citations point back to.
 
-Source artifacts stay on the local machine and must never be committed. Git
-tracks this guide, the raw bucket taxonomy, source pages, and
-`wiki/_state/raw-artifacts.json`. The manifest binds every source file by exact
-path, size, and SHA-256. Use `wiki-export` for a complete local or explicitly
-approved private off-device backup.
+Source artifacts stay on the local machine and must never be committed. Git tracks this guide, the raw bucket taxonomy, `.gitkeep` placeholders, and `wiki/sources/` summaries, never private source bytes. `_tools/hooks/pre-commit` and `_tools/lint.py` enforce this. Use `wiki-export` (`_tools/backup.py sync`) for private off-device backups via `rclone`.
 
 ## Subfolders
 
-[`_meta/raw-buckets.json`](../_meta/raw-buckets.json) is the sole tracked taxonomy. `_tools/lint.py --tier1` verifies that every `raw/` subfolder is registered there and rejects registered buckets that are missing from the tree. Read the registry to choose a destination. Change the registry and tracked bucket placeholders together only when a different source taxonomy is useful.
+[`_meta/raw-buckets.json`](../_meta/raw-buckets.json) is the sole tracked taxonomy. `_tools/lint.py --tier1` verifies that every `raw/` subfolder is registered there. Read the registry to choose a destination, and update the registry alongside tracked bucket placeholders if a different source taxonomy fits better.

@@ -1,27 +1,9 @@
 {
-  "schema_version": 1,
-  "authority_freshness": [
-    "immutable-source",
-    "stable-meaning",
-    "current-state",
-    "event-log",
-    "predictive",
-    "deprecated"
-  ],
-  "authority_kinds": [
-    "raw-source",
-    "source-page",
-    "owner-page",
-    "external-url",
-    "local-resource",
-    "mixed",
-    "none"
-  ],
+  "schema_version": 2,
   "confidence": [
     "high",
     "medium",
-    "low",
-    "contested"
+    "low"
   ],
   "related_labels": [
     {
