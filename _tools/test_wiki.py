@@ -285,43 +285,63 @@ class WikiBehaviorTests(unittest.TestCase):
     def test_backup_guards_config_and_rclone_commands(self) -> None:
         folder_id = "test-drive-folder-id-123"
         target = "remote-drive:wiki-backups"
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(backup.ENV_TARGET, None)
-            os.environ.pop(backup.ENV_DRIVE_FOLDER_ID, None)
-            root = Path(td)
-            log_file = root / "rclone.log"
-            mock_bin = root / "mock-rclone"
-            _write(mock_bin, (
-                "#!/bin/sh\n"
-                f'echo "$@" >> "{log_file}"\n'
-                'if [ "$1" = "listremotes" ]; then echo "remote-drive: drive"; echo "s3-private: s3"; exit 0; fi\n'
-                'if [ "$1" = "lsjson" ]; then echo \'[{"Name":"wiki-backups","IsDir":true,"ID":"'
-                + folder_id
-                + '"}]\'; exit 0; fi\n'
-                "exit 0\n"
-            ))
-            mock_bin.chmod(mock_bin.stat().st_mode | stat.S_IXUSR)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop(backup.ENV_TARGET, None)
+        os.environ.pop(backup.ENV_DRIVE_FOLDER_ID, None)
+        mock_bin = str(root / "mock-rclone")
+        transfers: list[list[str]] = []
 
+        def fake_rclone(binary: str, action: str, *args: str) -> str:
+            self.assertEqual(binary, mock_bin)
+            if action == "listremotes":
+                return "remote-drive: drive\ns3-private: s3"
+            if action == "lsjson":
+                return json.dumps([{"Name": "wiki-backups", "IsDir": True, "ID": folder_id}])
+            transfers.append([action, *args])
+            return ""
+
+        def check_transfers(action: str, *, dry_run: bool, destination: str = target) -> None:
+            expected = []
+            for folder in ("raw", "deliverables"):
+                local, remote = str(root / folder), f"{destination}/{folder}"
+                expected.append([action, local, remote] if action == "sync" else [action, remote, local])
+            self.assertCountEqual([cmd[:3] for cmd in transfers], expected)
+            for cmd in transfers:
+                self.assertEqual("--dry-run" in cmd, dry_run)
+                if action == "sync":
+                    self.assertIn("--backup-dir", cmd)
+                if str(root / "raw") in cmd[1:3]:
+                    self.assertIn("/README.md", cmd)
+            transfers.clear()
+
+        with mock.patch.object(backup, "_run_rclone", fake_rclone):
             # Unconfigured target fails closed
             with self.assertRaises(backup.BackupError):
-                backup.sync_backup(root, rclone_bin=str(mock_bin))
+                backup.sync_backup(root, rclone_bin=mock_bin)
+            self.assertEqual(transfers, [])
 
             # Configure via local gitignored tmp/backup-config.json
             _write(root / backup.CONFIG_REL, json.dumps({"target": target, "drive_folder_id": folder_id}))
 
             # Dry-run restore does not create missing folders
-            backup.restore_backup(root, dry_run=True, rclone_bin=str(mock_bin))
+            backup.restore_backup(root, dry_run=True, rclone_bin=mock_bin)
+            check_transfers("copy", dry_run=True)
             self.assertFalse((root / "raw").exists())
+            self.assertFalse((root / "deliverables").exists())
 
             # Empty raw/ or deliverables/ must refuse sync unless --allow-empty
             with self.assertRaises(backup.BackupError):
-                backup.sync_backup(root, rclone_bin=str(mock_bin))
+                backup.sync_backup(root, rclone_bin=mock_bin)
+            self.assertEqual(transfers, [])
 
             _write(root / "raw/documents/a.txt", "one")
             _write(root / "raw/documents/b.txt", "two")
             with self.assertRaises(backup.BackupError):
-                backup.sync_backup(root, rclone_bin=str(mock_bin))
-            dest, counts = backup.sync_backup(root, dry_run=True, allow_empty=True, rclone_bin=str(mock_bin))
+                backup.sync_backup(root, rclone_bin=mock_bin)
+            self.assertEqual(transfers, [])
+            dest, counts = backup.sync_backup(root, dry_run=True, allow_empty=True, rclone_bin=mock_bin)
+            check_transfers("sync", dry_run=True)
             self.assertEqual((dest, counts), (target, {"raw": 2, "deliverables": 0}))
 
             _write(root / "deliverables/out.pdf", "pdf")
@@ -340,29 +360,31 @@ class WikiBehaviorTests(unittest.TestCase):
             (root / backup.RECEIPT_REL).unlink()
 
             # Dry run succeeds without writing receipt
-            dest, counts = backup.sync_backup(root, dry_run=True, rclone_bin=str(mock_bin))
+            dest, counts = backup.sync_backup(root, dry_run=True, rclone_bin=mock_bin)
+            check_transfers("sync", dry_run=True)
             self.assertEqual((dest, counts), (target, {"raw": 2, "deliverables": 1}))
             self.assertFalse((root / backup.RECEIPT_REL).exists())
 
             # Real sync writes receipt and passes --backup-dir
-            backup.sync_backup(root, rclone_bin=str(mock_bin))
+            backup.sync_backup(root, rclone_bin=mock_bin)
+            check_transfers("sync", dry_run=False)
             self.assertTrue((root / backup.RECEIPT_REL).is_file())
-            log_text = log_file.read_text(encoding="utf-8")
-            self.assertIn("--backup-dir", log_text)
-            self.assertIn("/README.md", log_text)
             self.assertEqual(backup.backup_status(root)[0], "fresh")
 
             # Shrink guard blocks sync when files drop, unless --allow-shrink
             (root / "raw/documents/b.txt").unlink()
             self.assertEqual(backup.backup_status(root)[0], "outdated")
             with self.assertRaises(backup.BackupError):
-                backup.sync_backup(root, rclone_bin=str(mock_bin))
-            backup.sync_backup(root, allow_shrink=True, rclone_bin=str(mock_bin))
+                backup.sync_backup(root, rclone_bin=mock_bin)
+            self.assertEqual(transfers, [])
+            backup.sync_backup(root, allow_shrink=True, rclone_bin=mock_bin)
+            check_transfers("sync", dry_run=False)
 
             # Non-drive remote works via env var when no drive_folder_id is pinned
             with mock.patch.dict(os.environ, {backup.ENV_TARGET: "s3-private:team-wiki"}):
                 self.assertEqual(backup.backup_status(root)[0], "outdated")
-                dest2, _ = backup.sync_backup(root, dry_run=True, rclone_bin=str(mock_bin))
+                dest2, _ = backup.sync_backup(root, dry_run=True, rclone_bin=mock_bin)
+                check_transfers("sync", dry_run=True, destination="s3-private:team-wiki")
                 self.assertEqual(dest2, "s3-private:team-wiki")
 
             # Env drive_folder_id does not leak onto a different CLI --target, and explicit "" clears pin
@@ -375,7 +397,8 @@ class WikiBehaviorTests(unittest.TestCase):
                     backup.resolve_backup_config(root, target=target, drive_folder_id=""),
                     (target, None),
                 )
-                dest3, _ = backup.sync_backup(root, target="s3-private:other-wiki", dry_run=True, rclone_bin=str(mock_bin))
+                dest3, _ = backup.sync_backup(root, target="s3-private:other-wiki", dry_run=True, rclone_bin=mock_bin)
+                check_transfers("sync", dry_run=True, destination="s3-private:other-wiki")
                 self.assertEqual(dest3, "s3-private:other-wiki")
 
             # Unknown keys in local backup config fail closed so mistyped pins never silently skip verification
@@ -390,17 +413,17 @@ class WikiBehaviorTests(unittest.TestCase):
                 ("s3-private:other-wiki", None),
             )
 
-            # Wrong Drive folder ID refuses sync
-            bad_bin = root / "bad-rclone"
-            _write(bad_bin, (
-                "#!/bin/sh\n"
-                'if [ "$1" = "listremotes" ]; then echo "remote-drive: drive"; exit 0; fi\n'
-                'if [ "$1" = "lsjson" ]; then echo \'[{"Name":"wiki-backups","IsDir":true,"ID":"wrong-id"}]\'; exit 0; fi\n'
-                "exit 0\n"
-            ))
-            bad_bin.chmod(bad_bin.stat().st_mode | stat.S_IXUSR)
-            with self.assertRaises(backup.BackupError):
-                backup.sync_backup(root, rclone_bin=str(bad_bin))
+        # Wrong Drive folder ID refuses sync
+        bad_bin = root / "bad-rclone"
+        _write(bad_bin, (
+            "#!/bin/sh\n"
+            'if [ "$1" = "listremotes" ]; then echo "remote-drive: drive"; exit 0; fi\n'
+            'if [ "$1" = "lsjson" ]; then echo \'[{"Name":"wiki-backups","IsDir":true,"ID":"wrong-id"}]\'; exit 0; fi\n'
+            "exit 0\n"
+        ))
+        bad_bin.chmod(bad_bin.stat().st_mode | stat.S_IXUSR)
+        with self.assertRaisesRegex(backup.BackupError, "wrong-id"):
+            backup.sync_backup(root, rclone_bin=str(bad_bin))
 
 
 def run_live_benchmark(repo_root: Path) -> int:
